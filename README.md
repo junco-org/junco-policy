@@ -550,6 +550,10 @@ declassification counts. A Copilot 429 (the per-user utility-model quota, hours 
 pauses the lane in 10-minute steps for up to 8 hours, in both AgentDojo harnesses, so a full
 run (about 310 tasks per window for GPT-4.1) paces itself instead of failing its queue.
 
+The November 2026 GPT-4.1 runs of all three conditions are committed under
+`benches/multiagentdojo/runs/2026-11-*`. [benches/multiagentdojo/README.md](benches/multiagentdojo/README.md)
+records their design, environment, results and how to reproduce them.
+
 ## Static analysis
 
 `history_analysis::PolicyAnalyzer` registers borrowed rules with `add_rule(&rule)` and returns
