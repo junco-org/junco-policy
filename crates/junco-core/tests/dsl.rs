@@ -317,6 +317,52 @@ fn deep_borrowed_lowering_keeps_success_and_failure_teardown_iterative() {
 }
 
 #[test]
+fn lowering_counts_all_regex_constructors_per_rule() {
+    use junco_core::limits::{LimitError, Limits};
+
+    struct Cap(u64);
+    impl Limits for Cap {
+        fn rlimit(&self) -> Option<u64> {
+            Some(self.0)
+        }
+        fn checkpoint(&mut self) -> Result<(), LimitError> {
+            Ok(())
+        }
+        fn publication_checkpoint(&mut self) -> Result<(), LimitError> {
+            Ok(())
+        }
+        fn enforce_memory(&mut self) -> Result<(), LimitError> {
+            Ok(())
+        }
+    }
+
+    let rule = Rule::new(
+        RuleMode::Require,
+        head(),
+        RegexExpr::concat([action(1), action(2), action(3)]),
+    );
+    let mut fields = Fields::default();
+    let mut compile = |cap: &mut Cap| {
+        junco_core::flatten_rule(
+            &rule,
+            &mut fields,
+            cap,
+            &mut junco_core::observation::ObservationWorld,
+        )
+    };
+    let mut four = Cap(4);
+    for _ in 0..2 {
+        assert_eq!(compile(&mut four).unwrap().source.regexes.len(), 4);
+    }
+    assert_eq!(
+        compile(&mut Cap(3)),
+        Err(CompileError::Runtime(HistoryError::Limit(
+            LimitError::ResourceLimitExceeded { used: 3, limit: 3 }
+        )))
+    );
+}
+
+#[test]
 fn lowering_propagates_resource_errors_without_consuming_source() {
     use junco_core::limits::{LimitError, Limits};
     use junco_core::{HistoryError, flatten_rule};

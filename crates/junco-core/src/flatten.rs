@@ -3,7 +3,7 @@
 use crate::compile::FieldResolver;
 use crate::errors::{CompileError, HistoryError};
 use crate::flat::{FlatBuilder, FlatHead, FlatPair, FlatRegex, FlatRule, FlatTerm, FlatTest};
-use crate::limits::Limits;
+use crate::limits::{Limits, NodeBudget};
 use crate::observation::ObservationWorld;
 use crate::scope::VariableScope;
 use alloc::vec::Vec;
@@ -563,6 +563,7 @@ pub fn flatten_rule_parts<R: FieldResolver, L: Limits>(
 ) -> Result<FlatRule<Value>, CompileError> {
     proof_decl! { let ghost rule = Rule { mode, head: *source_head, tail: *source_tail }; }
     limits.checkpoint().map_err(HistoryError::from)?;
+    let mut nodes = NodeBudget::new(limits.rlimit());
     let capacity = resolver.capacity();
     let mut scope = VariableScope::new(capacity);
     proof_decl! { let ghost initial=resolver.fields(); let ghost rv=rule@; let ghost ctx=(initial,rv); }
@@ -647,6 +648,9 @@ pub fn flatten_rule_parts<R: FieldResolver, L: Limits>(
             reveal_with_fuel(history_syntax::spec::records::test_view, 2);
             reveal(regex_cost);
             reveal(test_cost);
+        }
+        if let Work::Regex(_) = task {
+            nodes.spend(1).map_err(HistoryError::from)?;
         }
         match task {
             Work::Regex(regex) => match regex {
