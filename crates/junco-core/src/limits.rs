@@ -17,6 +17,8 @@ pub enum LimitError {
         /// Configured time limit.
         limit: Duration,
     },
+    /// An operation already consumed its configured number of checkpoints.
+    ResourceLimitExceeded { used: u64, limit: u64 },
     /// Reported when the memory tracker estimates usage beyond the configured limit.
     MemoryLimitExceeded {
         /// Estimated bytes in use when the limit was detected.
@@ -37,6 +39,11 @@ impl fmt::Debug for LimitError {
             Self::TimeLimitExceeded { elapsed, limit } => f
                 .debug_struct("TimeLimitExceeded")
                 .field("elapsed", elapsed)
+                .field("limit", limit)
+                .finish(),
+            Self::ResourceLimitExceeded { used, limit } => f
+                .debug_struct("ResourceLimitExceeded")
+                .field("used", used)
                 .field("limit", limit)
                 .finish(),
             Self::MemoryLimitExceeded { usage, limit } => f
@@ -64,6 +71,10 @@ impl fmt::Display for LimitError {
                     elapsed_ns, limit_ns
                 )
             }
+            Self::ResourceLimitExceeded { used, limit } => write!(
+                f,
+                "execution exceeded resource limit (used={used} units, limit={limit} units)"
+            ),
             Self::MemoryLimitExceeded { usage, limit } => {
                 write!(
                     f,
@@ -91,12 +102,19 @@ vstd::prelude::verus! {
 #[verus_verify]
 pub const MAX_GRAPH_BYTES: usize = 100 * 1024;
 
+/// Byte arena capacity per coordinate of a shared numeric store.
+#[verus_verify]
+pub const MAX_DOMAIN_BYTES: usize = 1024 * 1024;
+
 /// Host resource observations used by the shared history engine.
 #[verus_verify]
 pub trait Limits {
     fn checkpoint(&mut self) -> Result<(), LimitError>;
     fn publication_checkpoint(&mut self) -> Result<(), LimitError>;
     fn enforce_memory(&mut self) -> Result<(), LimitError>;
+    fn charge(&mut self, _bytes: usize) -> Result<(), LimitError> {
+        Ok(())
+    }
 }
 
 /// No configured host budget; allocation and structural bounds still apply.

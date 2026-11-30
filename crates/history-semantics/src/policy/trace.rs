@@ -414,10 +414,11 @@ impl TracePolicy {
         candidate: &Record,
     ) -> Result<PolicyDecision, HistoryError> {
         proof_decl! { let ghost before = *self; }
+        let mut limits = history.store().limiter();
         let selection = self.compiled.first_violation_with(
             history,
             candidate,
-            &mut junco_core::limits::Unmetered,
+            &mut limits,
             &mut junco_core::observation::ObservationWorld,
         );
         let result = match selection {

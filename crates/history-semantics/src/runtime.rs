@@ -26,6 +26,8 @@ use history_store::cache::{CursorCache, HistoryCursor};
 use history_store::history::StoredHistory;
 #[cfg(verus_keep_ghost)]
 use history_store::history::verify as raw;
+use history_store::limits::GraphReservation;
+use history_store::record::Store;
 use history_store::store::{Event, HistoryStore};
 use junco_core::errors::HistoryError;
 use junco_core::flat::FlatPair;
@@ -504,6 +506,8 @@ pub struct RuleRuntime {
     #[cfg(feature = "bench-cursor-cache")]
     pub(crate) skip_cursor_cache: bool,
     pub(crate) store: Arc<HistoryStore>,
+    // Drop the arena chunks before returning their bytes to the owning store.
+    pub(crate) _graph_reservation: Option<GraphReservation>,
     #[cfg(verus_keep_ghost)]
     pub(crate) snapshots: Ghost<verify::HistorySnapshots>,
 }
@@ -543,6 +547,20 @@ impl RuleRuntime {
             prior_slot: None,
             residual: self.pair.root,
         }
+    }
+
+    #[verus_spec(result => ensures constructor_result(result, history_store::record::verify::numeric_owner(*owner), *template))]
+    pub(crate) fn new_for_rule<L: Limits>(
+        owner: &Store,
+        template: &FlatPair<u64>,
+        precompile: bool,
+        limits: &mut L,
+        world: &mut ObservationWorld,
+    ) -> Result<Self, HistoryError> {
+        let reservation = owner.reserve_graph_arena()?;
+        let mut runtime = Self::new(owner.numeric_store(), template, precompile, limits, world)?;
+        runtime._graph_reservation = Some(reservation);
+        Ok(runtime)
     }
 
     #[verus_spec(result => ensures constructor_result(result, *store, *template),
@@ -596,6 +614,7 @@ impl RuleRuntime {
             #[cfg(feature = "bench-cursor-cache")]
             skip_cursor_cache: false,
             store: Arc::clone(store),
+            _graph_reservation: None,
             #[cfg(verus_keep_ghost)]
             snapshots: verus_exec_expr! { Ghost(Map::empty()) },
         };

@@ -4,6 +4,7 @@
 mod bytes;
 pub mod fields;
 
+use crate::limits::{LimitState, Metered};
 use crate::store::{Event as NumericEvent, HistoryStore};
 use alloc::{string::String, sync::Arc, vec::Vec};
 use bytes::{BorrowedEncoder, ByteBook};
@@ -299,12 +300,22 @@ impl NativeRegistry {
     }
 }
 
+/// Store-wide memory ceiling in bytes and per-operation work ceiling in checkpoints.
+/// `None` leaves that resource unlimited.
+#[verifier::external_derive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StoreLimits {
+    pub mlimit: Option<usize>,
+    pub rlimit: Option<u64>,
+}
+
 /// A field registry and history owner over the shared byte store of this capacity.
 /// Sharing this store also shares the first-use type of every registered field.
 pub struct Store {
     pub(crate) id: u64,
     pub(crate) registry: NativeRegistry,
     pub(crate) numeric_store: Arc<HistoryStore>,
+    pub(crate) limits: Arc<LimitState>,
     #[cfg(verus_keep_ghost)]
     pub(crate) history_registry: Ghost<vstd::resource::Loc>,
     #[cfg(verus_keep_ghost)]
@@ -372,6 +383,20 @@ impl Store {
     /// `capacity` is the maximum number of distinct field names, shared by rules and records.
     pub fn new(capacity: usize) -> (result: Result<Self, HistoryError>)
         ensures result matches Ok(store) ==> store_wf(store) && store.capacity_spec() == capacity,
+            result matches Ok(store) ==> store.config().mlimit is None && store.config().rlimit is None,
+            if 1 <= capacity <= MAX_ARITY {
+                result matches Err(e) ==> e == (HistoryError::IdExhausted { domain: "store" })
+            } else {
+                result matches Err(HistoryError::InvalidPolicy { path, message })
+                    && path@ == "store"@ && message == "field capacity must be between 1 and MAX_ARITY"
+            },
+    {
+        Self::with_limits(capacity, StoreLimits { mlimit: None, rlimit: None })
+    }
+
+    /// Constructs a store with immutable limits, shared by every history and rule using it.
+    pub fn with_limits(capacity: usize, limits: StoreLimits) -> (result: Result<Self, HistoryError>)
+        ensures result matches Ok(store) ==> store_wf(store) && store.capacity_spec() == capacity && store.config() == limits,
             if 1 <= capacity <= MAX_ARITY {
                 result matches Err(e) ==> e == (HistoryError::IdExhausted { domain: "store" })
             } else {
@@ -390,6 +415,7 @@ impl Store {
         let state = State::new(capacity, Ghost(id), Tracked(authority));
         let mutex = NativeRegistry::new(state, Tracked(&birth));
         Ok(Self { id, registry: mutex, numeric_store: HistoryStore::new(capacity),
+            limits: Arc::new(LimitState::new(limits)),
             #[cfg(verus_keep_ghost)]
             history_registry: Ghost(registry),
             #[cfg(verus_keep_ghost)]
@@ -398,6 +424,16 @@ impl Store {
             registry_birth: Tracked(birth),
         })
     }
+
+    pub open(crate) spec fn config(&self) -> StoreLimits { self.limits.config }
+
+    pub fn limits(&self) -> (r: StoreLimits) ensures r == self.config() { self.limits.config }
+
+    pub fn graph_bytes(&self) -> usize { self.limits.graph.get() }
+
+    pub fn history_bytes(&self) -> usize { self.limits.history.get() }
+
+    pub fn limiter(&self) -> Metered { Metered { used: 0, state: Arc::clone(&self.limits) } }
 
     pub closed spec fn capacity_spec(&self) -> nat { self.numeric_store.arity_spec() }
 

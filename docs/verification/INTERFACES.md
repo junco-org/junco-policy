@@ -48,8 +48,8 @@ in the monitor, analyzer, `verify/paper.rs` and both `reviewer.rs` tests.
 1. Records (`crates/history-syntax/src/spec/records.rs`): how fields, types and rule syntax are represented.
 2. Semantics (`crates/junco-core/src/spec/semantics.rs`): `lang`, `rule_violated`, `least_violation`; check against `def:violates` and
    `def:policy-violates`.
-3. Monitor specification (`crates/history-semantics/src/spec/monitor.rs`): `check_step` is Theorem `thm:matcher` for `Validator::check`; `trace_safe` is what a
-   committed history satisfies.
+3. Monitor specification (`crates/history-semantics/src/spec/monitor.rs`): `check_step` is Theorem `thm:matcher` for
+   `Validator::check`, evaluated before eviction. `trace_safe` holds for the full trace until the first eviction.
 4. Analysis questions (`crates/junco-core/src/spec/questions.rs`) and analyzer specification
    (`crates/history-analysis/src/spec/analyzer.rs`): the questions and what `Holds`/`Counterexample` promise; `counterexample_spec` and
    `minimal_in_case` are the per-case minimality notions over events.

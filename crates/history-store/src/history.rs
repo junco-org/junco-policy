@@ -6,9 +6,10 @@
 //! mutation preserves identity evidence, while a fork retains its newly issued key receipt.
 //! Arc sharing retains native referent identity separately from registry and encoding receipts.
 //! Actual source checkpoints and retained owner receipts prove foreign rollback rejection.
-//! Exact iterator conversion facts retain the original event sequence when the input supplies
-//! the shared conversion law. Truncation is a no-op at or beyond length, otherwise consumes
-//! one revision or fails unchanged at exhaustion; rollback checks owner, then length first.
+//! Iterator conversion retains an ordered suffix. Eviction and truncation invalidate cached
+//! decisions by advancing the revision; checkpoints name absolute positions within their owner.
+
+mod retention;
 
 #[cfg(verus_keep_ghost)]
 use self::verify::*;
@@ -21,7 +22,7 @@ use alloc::vec::Vec;
 use core::fmt;
 use history_syntax::Record;
 use junco_core::errors::HistoryError;
-use junco_core::limits::{Limits, Unmetered};
+use junco_core::limits::Limits;
 use junco_core::observation::ObservationWorld;
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
@@ -55,6 +56,7 @@ pub proof fn lemma_stored_history_view(stored: StoredHistory)
 pub struct StoredHistory {
     pub(crate) events: Vec<Event>,
     pub(crate) revision: u64,
+    pub(crate) evicted: usize,
     pub(crate) id: usize,
 }
 
@@ -104,11 +106,12 @@ impl StoredHistory {
 
     #[verus_spec(result => ensures result.events@ == Seq::<Event>::empty(), result.revision == 0,
         verify::stored_events(&result) == Seq::<Event>::empty(), result.spec_revision() == 0,
-        result.id == id, result.spec_id() == id)]
+        result.id == id, result.spec_id() == id, result.evicted == 0)]
     pub(crate) const fn new(id: usize) -> Self {
         Self {
             events: Vec::new(),
             revision: 0,
+            evicted: 0,
             id,
         }
     }
@@ -181,14 +184,14 @@ impl StoredHistory {
     }
 }
 
-/// Opaque length marker accepted only by the history that produced it.
+/// An absolute position bound to its history, including events since evicted.
 #[verus_verify]
 #[verus_verify(external_derive)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Checkpoint {
     pub(crate) store_id: u64,
     pub(crate) history: usize,
-    pub(crate) len: usize,
+    pub(crate) len: u128,
 }
 
 /// Raw committed events and their store-bound numeric encoding.
@@ -198,6 +201,7 @@ pub struct Checkpoint {
 #[verus_verify]
 pub struct History {
     pub(crate) events: Vec<Record>,
+    pub(crate) bytes: usize,
     pub(crate) numeric: StoredHistory,
     pub(crate) store: Arc<Store>,
     #[cfg(verus_keep_ghost)]
@@ -264,15 +268,12 @@ impl History {
         requires history_wf(*old(self)), prepared.owner() == store_spec::store_id(*store_of(*old(self))) ==>
             store_spec::transaction_frame(&*store_of(*old(self)), history_snapshot(*old(self)), history_snapshot(*old(self)), prepared.transaction()),
         ensures history_wf(*final(self)), owner_frame(*old(self), *final(self)),
-            final(self).spec_numeric().spec_revision() == old(self).spec_numeric().spec_revision(),
             (result == Err(HistoryError::WrongHistoryOwner)) == (prepared.owner() != store_spec::store_id(*store_of(*old(self)))),
             result matches Err(e) ==> state_frame(*old(self), *final(self)) &&
                 (e == HistoryError::WrongHistoryOwner || junco_core::spec::semantics::resource_error(e)),
             result is Ok ==> history_transaction(*final(self)) == prepared.transaction()
-                && raw_events(*final(self)).len() == raw_events(*old(self)).len() + 1
-                && raw_events(*final(self)).drop_last() == raw_events(*old(self))
-                && raw_events(*final(self)).last().field_seq() == prepared.record_model().field_seq()
-                && stored_append_result(*old(self).spec_numeric(), *final(self).spec_numeric(), seq![prepared.numeric_model()], result),
+                && retained_append(*old(self), *final(self), prepared.numeric_model())
+                && raw_events(*final(self)).last().field_seq() == prepared.record_model().field_seq(),
             store_spec::snapshot_extends(history_snapshot(*old(self)), history_snapshot(*final(self))),
             history_transaction(*final(self)) == history_transaction(*old(self)) ||
                 (prepared.owner() == store_spec::store_id(*store_of(*old(self))) && history_transaction(*final(self)) == prepared.transaction()),
@@ -294,9 +295,9 @@ impl History {
         requires history_wf(*old(self)), committed_row(history_snapshot(*old(self)), event, encoded),
         ensures history_wf(*final(self)), owner_frame(*old(self), *final(self)),
             history_transaction(*final(self)) == history_transaction(*old(self)),
-            stored_append_result(old(self).numeric, final(self).numeric, seq![encoded], result),
             result matches Err(e) ==> state_frame(*old(self), *final(self)) && junco_core::spec::semantics::resource_error(e),
-            result is Ok ==> final(self).events@ == old(self).events@.push(event),
+            result is Ok ==> retained_append(*old(self), *final(self), encoded)
+                && final(self).events@ == old(self).events@.skip(evicted(*final(self)) - evicted(*old(self))).push(event),
     {
         proof {
             reveal(<StoredHistory as View>::view);
@@ -304,6 +305,7 @@ impl History {
             reveal(StoredHistory::spec_revision);
         }
         let ghost before = *self;
+        let (bytes, count, freed) = self.prepare_append(&event)?;
         self.numeric.append_events(&[encoded], limits, world)?;
         self.events.push(event);
         proof {
@@ -317,6 +319,12 @@ impl History {
                 } else { assert(self.events@[i] == event && self.numeric.events@[i] == encoded); }
             }
             self.lifecycle.borrow_mut().advance(self.numeric@);
+        }
+        self.commit_retention(bytes, count, freed);
+        proof {
+            assert(self.events@ =~= before.events@.skip(count as int).push(event));
+            assert(self.events@.drop_last() =~= before.events@.skip(count as int));
+            assert(self.numeric.events@ =~= before.numeric.events@.skip(count as int).push(encoded));
         }
         Ok(())
     }
@@ -376,6 +384,7 @@ impl History {
         proof_decl! { let ghost snapshot = store_spec::empty_snapshot(store.capacity_spec()); }
         Ok(Self {
             events: Vec::new(),
+            bytes: 0,
             numeric,
             store,
             #[cfg(verus_keep_ghost)]
@@ -394,7 +403,8 @@ impl History {
         requires store_spec::store_wf(*store),
         ensures result matches Ok(history) ==> history_wf(history) && initialized_history(history, store)
             && forall|items: Seq<Record>| junco_core::verify::history_specs::into_iter_yields(events, items)
-                ==> raw_events(history) == items,
+                ==> evicted(history) <= items.len() && raw_events(history) == items.skip(evicted(history) as int)
+                    && (evicted(history) == 0 ==> raw_events(history) == items),
             result matches Err(e) ==> junco_core::spec::semantics::resource_error(e) ||
                 exists|r: Record, tx: store_spec::Transaction| #[trigger] rejected_input(store, r, tx, e)
                     && forall|items: Seq<Record>| junco_core::verify::history_specs::into_iter_yields(events, items)
@@ -414,9 +424,11 @@ impl History {
             if let Ok(history) = &result {
                 assert forall|items: Seq<Record>|
                     junco_core::verify::history_specs::into_iter_yields(input, items)
-                    implies raw_events(*history) == items by {
+                    implies evicted(*history) <= items.len() && raw_events(*history) == items.skip(evicted(*history) as int)
+                        && (evicted(*history) == 0 ==> raw_events(*history) == items) by {
                     assert(converted.obeys_prophetic_iter_laws());
                     assert(converted.remaining() == items);
+                    if evicted(*history) == 0 { assert(items.skip(0) =~= items); }
                 }
             } else if let Err(e) = &result {
                 if !junco_core::spec::semantics::resource_error(*e) {
@@ -438,9 +450,9 @@ impl History {
     #[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
     #[verus_spec(result =>
         requires store_spec::store_wf(*store),
-        ensures result matches Ok(history) ==> history_wf(history)
-            && history.numeric.revision == 0 && history.store == store
-            && (iterator.obeys_prophetic_iter_laws() ==> history.events@ == iterator.remaining()),
+        ensures result matches Ok(history) ==> history_wf(history) && initialized_history(history, store)
+            && (iterator.obeys_prophetic_iter_laws() ==> evicted(history) <= iterator.remaining().len()
+                && history.events@ == iterator.remaining().skip(evicted(history) as int)),
             result matches Err(e) ==> junco_core::spec::semantics::resource_error(e) ||
                 exists|r: Record, tx: store_spec::Transaction| #[trigger] rejected_input(store, r, tx, e)
                     && (iterator.obeys_prophetic_iter_laws() ==> iterator.remaining().contains(r)),
@@ -451,40 +463,53 @@ impl History {
     ) -> Result<Self, HistoryError> {
         proof_decl! { let ghost original_iterator = iterator; }
         let mut remaining = iterator;
+        let mut limits = store.limiter();
         let mut history = Self::new(store)?;
+        proof! { assert(original_iterator.remaining().skip(0) =~= original_iterator.remaining()); }
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant history_wf(history),
-            history.numeric.revision == 0, history.store == store,
+            initialized_history(history, store),
             original_iterator == iterator,
             remaining.obeys_prophetic_iter_laws() == original_iterator.obeys_prophetic_iter_laws(),
             remaining.obeys_prophetic_iter_laws() ==>
-                history.events@ + remaining.remaining() == original_iterator.remaining()))]
+                evicted(history) <= original_iterator.remaining().len() &&
+                history.events@ + remaining.remaining() == original_iterator.remaining().skip(evicted(history) as int)))]
         loop {
             proof_decl! { let ghost prefix = history.events@; }
+            proof_decl! { let ghost start = evicted(history); }
             proof_decl! { let ghost tail = remaining; }
             match remaining.next() {
                 Some(event) => {
-                    if let Err(e) = history.push(event) {
+                    if let Err(e) = history.push_with(event, &mut limits, &mut ObservationWorld) {
                         proof! {
                             if !junco_core::spec::semantics::resource_error(e) {
                                 assert(rejected_input(store, event, history_transaction(history), e));
                                 if original_iterator.obeys_prophetic_iter_laws() {
                                     assert(tail.remaining()[0] == event);
-                                    assert(original_iterator.remaining()[prefix.len() as int] == event);
+                                    let source = original_iterator.remaining();
+                                    assert((prefix + tail.remaining())[prefix.len() as int] == event);
+                                    assert(source.skip(start as int)[prefix.len() as int] == event);
+                                    assert(original_iterator.remaining()[(start + prefix.len()) as int] == event);
                                 }
                             }
                         }
                         return Err(e);
                     }
+                    proof! {
+                        if original_iterator.obeys_prophetic_iter_laws() {
+                            let k = evicted(history) - start;
+                            assert(tail.remaining() =~= seq![event] + remaining.remaining());
+                            assert(history.events@ + remaining.remaining() =~= (prefix + tail.remaining()).skip(k));
+                            assert(history.events@ + remaining.remaining() =~=
+                                original_iterator.remaining().skip(evicted(history) as int));
+                        }
+                    }
                 }
                 None => {
                     proof! {
                         assert(history_wf(history));
-                        assert(history.numeric.revision == 0);
-                        assert(history.store == store);
                         if original_iterator.obeys_prophetic_iter_laws() {
                             assert(remaining.remaining().len() == 0);
-                            assert(history.events@ =~= original_iterator.remaining());
-                            assert(history.events@ == iterator.remaining());
+                            assert(history.events@ =~= original_iterator.remaining().skip(evicted(history) as int));
                         }
                     }
                     return Ok(history);
@@ -499,7 +524,7 @@ impl History {
         ensures history_wf(*final(self)), push_result(*old(self), *final(self), event, result),
     )]
     pub fn push(&mut self, event: Record) -> Result<(), HistoryError> {
-        self.push_with(event, &mut Unmetered, &mut ObservationWorld)
+        self.push_with(event, &mut self.store.limiter(), &mut ObservationWorld)
     }
 
     #[verus_spec(result =>
@@ -549,6 +574,9 @@ impl History {
         proof_decl! { let ghost before = *self; }
         proof! { reveal(<StoredHistory as View>::view); }
         self.numeric.truncate_events(len)?;
+        if len < self.events.len() {
+            self.uncharge_tail(len);
+        }
         self.events.truncate(len);
         proof! {
             if len < before.events@.len() {
@@ -577,7 +605,7 @@ impl History {
         Ok(())
     }
 
-    /// Restores a marker's length after checking store, owner, then length.
+    /// Restores an owned checkpoint still within the retained window.
     #[verus_spec(result =>
         requires history_wf(*old(self)),
         ensures history_wf(*final(self)), rollback_result(*old(self), *final(self), checkpoint, result),
@@ -586,10 +614,15 @@ impl History {
         if checkpoint.store_id != self.store.id() || checkpoint.history != self.numeric.id {
             return Err(HistoryError::WrongCheckpointOwner);
         }
-        if checkpoint.len > self.events.len() {
+        let start = self.numeric.evicted as u128;
+        if checkpoint.len < start {
+            return Err(HistoryError::CheckpointEvicted);
+        }
+        let target = checkpoint.len - start;
+        if target > self.events.len() as u128 {
             return Err(HistoryError::CheckpointBeyondHistory);
         }
-        self.truncate(checkpoint.len)
+        self.truncate(target as usize)
     }
 
     /// Clones the records and copies their existing encodings, without interning them again.
@@ -599,7 +632,7 @@ impl History {
         ensures result matches Ok(history) ==> history_wf(history) && clone_result(*self, history),
     )]
     pub fn try_clone(&self) -> Result<Self, HistoryError> {
-        self.try_clone_with(&mut Unmetered, &mut ObservationWorld)
+        self.try_clone_with(&mut self.store.limiter(), &mut ObservationWorld)
     }
 
     #[verus_spec(result =>
@@ -649,11 +682,13 @@ impl History {
         let numeric = StoredHistory {
             events: numeric_events,
             revision: 0,
+            evicted: 0,
             id,
         };
         proof! { reveal(<StoredHistory as View>::view); }
         let clone = Self {
             events,
+            bytes: self.bytes,
             numeric,
             store: share_store(&self.store),
             #[cfg(verus_keep_ghost)]
@@ -665,6 +700,7 @@ impl History {
             #[cfg(verus_keep_ghost)]
             global_registration,
         };
+        clone.charge_clone();
         proof! {
             assert(same_rows(clone.events@, self.events@));
             assert forall|i: int| 0 <= i < clone.events@.len() implies
@@ -712,7 +748,7 @@ impl History {
         Checkpoint {
             store_id: self.store.id(),
             history: self.numeric.id,
-            len: self.events.len(),
+            len: self.numeric.evicted as u128 + self.events.len() as u128,
         }
     }
 
@@ -762,10 +798,13 @@ pub mod verify {
 
     pub open(super) spec fn stored_events(stored: &StoredHistory) -> Seq<Event> { stored.events@ }
 
+    pub open(super) spec fn stored_evicted(stored: StoredHistory) -> nat { stored.evicted as nat }
+
     /// Failure-atomic numeric append, retaining record identity and lifecycle compatibility.
     pub open spec fn stored_append_result(before: StoredHistory, after: StoredHistory,
         events: Seq<Event>, result: Result<(), HistoryError>) -> bool {
         after.spec_id() == before.spec_id() && after.spec_revision() == before.spec_revision()
+        && stored_evicted(after) == stored_evicted(before)
         && history_mutation(before@, after@)
         && match result {
             Ok(()) => stored_events(&after) == stored_events(&before) + events,
@@ -777,6 +816,7 @@ pub mod verify {
     pub open spec fn stored_truncate_result(before: StoredHistory, after: StoredHistory,
         len: usize, result: Result<(), HistoryError>) -> bool {
         after.spec_id() == before.spec_id() && history_mutation(before@, after@)
+        && stored_evicted(after) == stored_evicted(before)
         && if len >= stored_events(&before).len() {
             result == Ok(()) && after@ == before@
             && stored_events(&after) == stored_events(&before) && after.spec_revision() == before.spec_revision()
@@ -963,22 +1003,26 @@ pub mod verify {
         history.events@
     }
 
+    /// Number of events removed from the front since construction (or fork).
+    pub open(super) spec fn evicted(history: History) -> nat { stored_evicted(history.numeric) }
+
     pub open(super) spec fn store_of(history: History) -> Arc<Store> {
         history.store
     }
 
     pub open(super) spec fn initialized_history(history: History, store: Arc<Store>) -> bool {
-        history.numeric.revision == 0 && history.store == store
+        history.store == store && history.numeric.revision <= evicted(history)
+            && (store.config().mlimit is None ==> evicted(history) == 0)
     }
 
     pub open(super) spec fn empty_history(history: History, store: Arc<Store>) -> bool {
         initialized_history(history, store) && history.events@ == Seq::empty()
-            && history.numeric.events@ == Seq::<Event>::empty()
+            && history.numeric.events@ == Seq::<Event>::empty() && evicted(history) == 0
     }
 
     pub open(super) spec fn checkpoint_matches(history: History, checkpoint: Checkpoint) -> bool {
         checkpoint.store_id == store_spec::store_id(*history.store)
-            && checkpoint.history == history.numeric.id && checkpoint.len == history.events@.len()
+            && checkpoint.history == history.numeric.id && checkpoint.len == evicted(history) + history.events@.len()
     }
 
     pub open(super) spec fn rollback_result(before: History, after: History,
@@ -987,10 +1031,12 @@ pub mod verify {
         && (result is Err ==> state_frame(before, after))
         && if checkpoint.store_id != store_spec::store_id(*before.store) || checkpoint.history != before.numeric.id {
             result == Err(HistoryError::WrongCheckpointOwner) && state_frame(before, after)
-        } else if checkpoint.len > before.events@.len() {
+        } else if checkpoint_target(before, checkpoint) < 0 {
+            result == Err(HistoryError::CheckpointEvicted) && state_frame(before, after)
+        } else if checkpoint_target(before, checkpoint) > before.events@.len() {
             result == Err(HistoryError::CheckpointBeyondHistory) && state_frame(before, after)
         } else {
-            truncate_result(before, after, checkpoint.len, result)
+            truncate_result(before, after, checkpoint_target(before, checkpoint) as usize, result)
         }
     }
 
@@ -1064,6 +1110,7 @@ pub mod verify {
         owner_frame(before, after) && after.events@ == before.events@
             && after.numeric.events@ == before.numeric.events@
             && after.numeric.revision == before.numeric.revision
+            && evicted(after) == evicted(before) && after.bytes == before.bytes
     }
 
     /// A resource failure can precede encoding, interrupt encoding, or prevent committing an encoded row.
@@ -1076,22 +1123,28 @@ pub mod verify {
                 || (resource && exists|n: Event| #[trigger] store_spec::encode_result(tx, event, Ok(n)))))
     }
 
+    /// Oldest-first eviction followed by one commit; only a nonempty eviction changes the revision.
+    pub open spec fn retained_append(before: History, after: History, encoded: Event) -> bool {
+        let k = evicted(after) - evicted(before);
+        0 <= k <= raw_events(before).len() && (store_of(before).config().mlimit is None ==> k == 0)
+            && raw_events(after).len() == raw_events(before).len() - k + 1
+            && raw_events(after).drop_last() == raw_events(before).skip(k)
+            && stored_events(after.spec_numeric()) == stored_events(before.spec_numeric()).skip(k).push(encoded)
+            && after.spec_numeric().spec_revision() == before.spec_numeric().spec_revision() + (if k == 0 { 0int } else { 1int })
+    }
+
     pub open(super) spec fn push_result(
         before: History, after: History, event: Record, result: Result<(), HistoryError>,
     ) -> bool {
         history_wf(after) && owner_frame(before, after)
         && junco_core::verify::history_specs::no_invariant_failure(result)
-        && after.numeric.revision == before.numeric.revision
-        && junco_core::verify::history_specs::history_mutation(before.numeric@, after.numeric@)
         && store_spec::snapshot_extends(history_snapshot(before), history_snapshot(after))
         && match result {
             Err(e) => state_frame(before, after) && failed_push_encoding(before, after, event, e),
             Ok(()) => store_spec::transaction_frame(&*before.store, history_snapshot(before), history_snapshot(before), history_transaction(after))
                 && store_spec::encode_result(history_transaction(after), event, Ok(after.numeric.events@.last()))
-                && after.events@ == before.events@.push(event)
-                && after.numeric.events@.len() > 0
-                && stored_append_result(before.numeric, after.numeric,
-                    seq![after.numeric.events@.last()], result),
+                && retained_append(before, after, after.numeric.events@.last())
+                && after.events@ == before.events@.skip(evicted(after) - evicted(before)).push(event),
         }
     }
 
@@ -1100,11 +1153,12 @@ pub mod verify {
         ensures raw_events(after) == raw_events(before), store_of(after) == store_of(before),
             stored_events(after.spec_numeric()) == stored_events(before.spec_numeric()),
             after.spec_numeric().spec_revision() == before.spec_numeric().spec_revision(),
+            evicted(after) == evicted(before),
     {}
 
     pub proof fn lemma_checkpoint_matches(history: History, checkpoint: Checkpoint)
         requires checkpoint_matches(history, checkpoint),
-        ensures checkpoint_owned(history, checkpoint), checkpoint_len(checkpoint) == raw_events(history).len(),
+        ensures checkpoint_owned(history, checkpoint), checkpoint_len(checkpoint) == evicted(history) + raw_events(history).len(),
     {}
 
     pub proof fn lemma_checkpoint_owner_preserved(before: History, after: History, checkpoint: Checkpoint)
@@ -1122,7 +1176,7 @@ pub mod verify {
     pub fn revision_boundary_record(id: usize, events: Vec<Event>) -> (stored: StoredHistory)
         ensures stored.spec_id() == id, stored.spec_revision() == u64::MAX,
             stored_events(&stored) == events@,
-    { StoredHistory { id, revision: u64::MAX, events } }
+    { StoredHistory { id, revision: u64::MAX, evicted: 0, events } }
 
     #[doc(hidden)]
     pub fn truncate_boundary_record(stored: &mut StoredHistory, len: usize) -> (result: Result<(), HistoryError>)
@@ -1131,31 +1185,32 @@ pub mod verify {
 
     pub proof fn lemma_initialized_history_facts(history: History, store: Arc<Store>)
         requires initialized_history(history, store),
-        ensures store_of(history) == store, history.spec_numeric().spec_revision() == 0,
+        ensures store_of(history) == store, history.spec_numeric().spec_revision() <= evicted(history),
+            store.config().mlimit is None ==> evicted(history) == 0 && history.spec_numeric().spec_revision() == 0,
     {}
 
     pub proof fn lemma_clone_facts(before: History, after: History, checkpoint: Checkpoint)
         requires clone_result(before, after), checkpoint_matches(before, checkpoint),
         ensures same_rows(raw_events(after), raw_events(before)), store_of(after) == store_of(before),
-            after.spec_numeric().spec_revision() == 0, after.spec_id() != before.spec_id(),
+            after.spec_numeric().spec_revision() == 0, evicted(after) == 0, after.spec_id() != before.spec_id(),
             !checkpoint_owned(after, checkpoint),
     {}
 
     pub proof fn lemma_empty_history(history: History, store: Arc<Store>)
         requires history_wf(history), empty_history(history, store),
         ensures raw_events(history) == Seq::empty(), store_of(history) == store,
-            store_spec::store_wf(*store), history.spec_numeric().spec_revision() == 0,
+            store_spec::store_wf(*store), history.spec_numeric().spec_revision() == 0, evicted(history) == 0,
     {}
 
     pub proof fn lemma_push_result(before: History, after: History, event: Record,
         result: Result<(), HistoryError>)
         requires push_result(before, after, event, result),
         ensures history_wf(after), owner_frame(before, after), store_of(after) == store_of(before),
-            after.spec_numeric().spec_revision() == before.spec_numeric().spec_revision(),
             junco_core::verify::history_specs::no_invariant_failure(result),
             store_spec::snapshot_extends(history_snapshot(before), history_snapshot(after)),
             result matches Err(e) ==> state_frame(before, after) && failed_push_encoding(before, after, event, e),
-            result is Ok ==> raw_events(after) == raw_events(before).push(event)
+            result is Ok ==> retained_append(before, after, stored_events(after.spec_numeric()).last())
+                && raw_events(after) == raw_events(before).skip(evicted(after) - evicted(before)).push(event)
                 && store_spec::transaction_frame(&*store_of(before), history_snapshot(before), history_snapshot(before), history_transaction(after))
                 && store_spec::encode_result(history_transaction(after), event, Ok(stored_events(after.spec_numeric()).last())),
     {}
@@ -1176,6 +1231,7 @@ pub mod verify {
     pub proof fn lemma_history_frame_facts(before: History, after: History)
         ensures state_frame(before, before), owner_frame(before, before),
             owner_frame(before, after) ==> store_of(before) == store_of(after),
+            state_frame(before, after) ==> evicted(after) == evicted(before),
             state_frame(before, after) ==> raw_events(before) == raw_events(after),
             history_wf(before) ==> store_spec::store_wf(*store_of(before)),
     {}
@@ -1183,33 +1239,45 @@ pub mod verify {
     pub closed spec fn checkpoint_owned(history: History, checkpoint: Checkpoint) -> bool {
         checkpoint.store_id == store_spec::store_id(*history.store) && checkpoint.history == history.numeric.id
     }
-    pub closed spec fn checkpoint_len(checkpoint: Checkpoint) -> usize { checkpoint.len }
+    pub open(super) spec fn checkpoint_len(checkpoint: Checkpoint) -> u128 { checkpoint.len }
+
+    /// Signed index in the current window: a negative target has already been evicted.
+    pub open spec fn checkpoint_target(history: History, checkpoint: Checkpoint) -> int {
+        checkpoint_len(checkpoint) - evicted(history)
+    }
 
     pub proof fn lemma_rollback_result(before: History, after: History, checkpoint: Checkpoint,
         result: Result<(), HistoryError>)
         requires history_wf(after), rollback_result(before, after, checkpoint, result),
         ensures owner_frame(before, after), store_of(before) == store_of(after),
             history_transaction(after) == history_transaction(before),
+            evicted(after) == evicted(before), raw_events(after).is_prefix_of(raw_events(before)),
             result is Err ==> state_frame(before, after),
             !checkpoint_owned(before, checkpoint) ==> result == Err(HistoryError::WrongCheckpointOwner),
-            checkpoint_owned(before, checkpoint) && checkpoint_len(checkpoint) > raw_events(before).len()
+            checkpoint_owned(before, checkpoint) && checkpoint_target(before, checkpoint) < 0
+                ==> result == Err(HistoryError::CheckpointEvicted),
+            checkpoint_owned(before, checkpoint) && checkpoint_target(before, checkpoint) > raw_events(before).len()
                 ==> result == Err(HistoryError::CheckpointBeyondHistory),
-            checkpoint_owned(before, checkpoint) && checkpoint_len(checkpoint) <= raw_events(before).len()
-                ==> truncate_result(before, after, checkpoint_len(checkpoint), result),
-            checkpoint_owned(before, checkpoint) && checkpoint_len(checkpoint) == raw_events(before).len()
+            checkpoint_owned(before, checkpoint) && 0 <= checkpoint_target(before, checkpoint) <= raw_events(before).len()
+                ==> truncate_result(before, after, checkpoint_target(before, checkpoint) as usize, result),
+            checkpoint_owned(before, checkpoint) && checkpoint_target(before, checkpoint) == raw_events(before).len()
                 ==> result == Ok(()) && state_frame(before, after),
-            checkpoint_owned(before, checkpoint) && checkpoint_len(checkpoint) < raw_events(before).len()
+            checkpoint_owned(before, checkpoint) && 0 <= checkpoint_target(before, checkpoint) < raw_events(before).len()
                 && before.spec_numeric().spec_revision() == u64::MAX
                 ==> result == Err(HistoryError::RevisionExhausted) && state_frame(before, after),
-            checkpoint_owned(before, checkpoint) && checkpoint_len(checkpoint) < raw_events(before).len()
+            checkpoint_owned(before, checkpoint) && 0 <= checkpoint_target(before, checkpoint) < raw_events(before).len()
                 && before.spec_numeric().spec_revision() < u64::MAX
-                ==> result == Ok(()) && raw_events(after) == raw_events(before).take(checkpoint_len(checkpoint) as int)
-                    && stored_events(after.spec_numeric()) == stored_events(before.spec_numeric()).take(checkpoint_len(checkpoint) as int)
+                ==> result == Ok(()) && raw_events(after) == raw_events(before).take(checkpoint_target(before, checkpoint))
+                    && stored_events(after.spec_numeric()) == stored_events(before.spec_numeric()).take(checkpoint_target(before, checkpoint))
                     && after.spec_numeric().spec_revision() == before.spec_numeric().spec_revision() + 1,
     {
-        if checkpoint_owned(before, checkpoint) && checkpoint_len(checkpoint) <= raw_events(before).len() {
-            lemma_truncate_result(before, after, checkpoint_len(checkpoint), result);
+        let target = checkpoint_target(before, checkpoint);
+        if checkpoint_owned(before, checkpoint) && 0 <= target <= raw_events(before).len() {
+            vstd::std_specs::vec::axiom_spec_len(&before.events);
+            assert(target as usize == target);
+            lemma_truncate_result(before, after, target as usize, result);
         }
+        assert(raw_events(after) =~= raw_events(before).take(raw_events(after).len() as int));
     }
 
     pub open(super) spec fn truncate_result(
@@ -1229,6 +1297,7 @@ pub mod verify {
         requires truncate_result(before, after, len, result),
         ensures history_wf(after), owner_frame(before, after), store_of(before) == store_of(after),
             history_transaction(after) == history_transaction(before),
+            evicted(after) == evicted(before),
             stored_truncate_result(*before.spec_numeric(), *after.spec_numeric(), len, result),
             result is Err ==> state_frame(before, after),
             len >= raw_events(before).len() ==> result == Ok(()) && state_frame(before, after),
@@ -1253,7 +1322,7 @@ pub mod verify {
     pub open(super) spec fn clone_result(before: History, after: History) -> bool {
         history_wf(after) && after.store == before.store && after.numeric.id > before.numeric.id
         && same_rows(after.events@, before.events@) && after.numeric.events@ == before.numeric.events@
-        && after.numeric.revision == 0 && after.transaction@ == before.transaction@
+        && after.numeric.revision == 0 && evicted(after) == 0 && after.transaction@ == before.transaction@
     }
 
     pub proof fn lemma_clone_raw_word(before: History, after: History)
@@ -1521,7 +1590,7 @@ mod tests {
 mod record_tests {
     use super::*;
     use core::time::Duration;
-    use junco_core::limits::LimitError;
+    use junco_core::limits::{LimitError, Unmetered};
     use junco_core::observation::fail_reservations_after;
 
     use history_syntax::{Ty, Value};
@@ -1845,6 +1914,38 @@ mod record_tests {
     }
 
     #[test]
+    fn eviction_counter_boundaries_fail_before_committing() {
+        let store = Arc::new(
+            Store::with_limits(
+                1,
+                crate::StoreLimits {
+                    mlimit: Some(1),
+                    rlimit: None,
+                },
+            )
+            .unwrap(),
+        );
+        let row = Record::new([] as [(&str, Value); 0]);
+        let mut history = History::from_events(store.clone(), [row.clone()]).unwrap();
+        let bytes = store.history_bytes();
+        for (start, revision) in [(usize::MAX, 0), (0, u64::MAX)] {
+            history.numeric.evicted = start;
+            history.numeric.revision = revision;
+            let marker = history.checkpoint();
+            assert_eq!(marker.len, start as u128 + 1);
+            assert_eq!(
+                history.push(row.clone()),
+                Err(HistoryError::RevisionExhausted)
+            );
+            assert_eq!(history.checkpoint(), marker);
+            assert_eq!(history.numeric.revision, revision);
+            assert_eq!(history.as_slice(), core::slice::from_ref(&row));
+            assert_eq!(store.history_bytes(), bytes);
+            history.rollback(marker).unwrap();
+        }
+    }
+
+    #[test]
     fn prepared_commit_is_failure_atomic_and_uses_the_checked_row() {
         let mut history = History::new(store()).unwrap();
         let candidate = read(3);
@@ -1891,6 +1992,7 @@ mod arity_tests {
     use super::*;
     use crate::store::HistoryStore;
     use alloc::collections::BTreeSet;
+    use junco_core::limits::Unmetered;
 
     #[test]
     fn history_keys_do_not_alias_across_store_capacities() {

@@ -36,6 +36,7 @@ fn named_projection<'a>(record: &'a Record, field: &str) -> (result: Option<&'a 
 fn vec_history(events: Vec<Record>) -> (result: Result<History, HistoryError>)
     ensures result matches Ok(value) ==> history::history_wf(value)
         && history::raw_events(value) == events@
+        && history::store_of(value).config().mlimit is None && history::evicted(value) == 0
         && value.spec_numeric().spec_revision() == 0,
 {
     let store = Arc::new(Store::new(MAX_ARITY)?);
@@ -347,6 +348,7 @@ fn trace_observations(rules: Vec<TraceRule>, events: Vec<Record>, candidate: &Re
         history_specs::lemma_vec_into_iter_yields(rules);
     }
     let value = History::from_events(owner, events)?;
+    proof { history::lemma_initialized_history_facts(value, owner); }
     let ghost items = rules@;
     let mut state = TracePolicy::new(store, rules)?;
     proof {
@@ -531,22 +533,25 @@ fn record_rollback_table(value: &mut History, checkpoint: history_store::history
         !history::checkpoint_owned(*old(value), checkpoint) ==>
             result == Err(HistoryError::WrongCheckpointOwner),
         history::checkpoint_owned(*old(value), checkpoint)
-            && history::checkpoint_len(checkpoint) > history::raw_events(*old(value)).len() ==>
+            && history::checkpoint_target(*old(value), checkpoint) < 0 ==>
+                result == Err(HistoryError::CheckpointEvicted),
+        history::checkpoint_owned(*old(value), checkpoint)
+            && history::checkpoint_target(*old(value), checkpoint) > history::raw_events(*old(value)).len() ==>
                 result == Err(HistoryError::CheckpointBeyondHistory),
         history::checkpoint_owned(*old(value), checkpoint)
-            && history::checkpoint_len(checkpoint) == history::raw_events(*old(value)).len() ==>
+            && history::checkpoint_target(*old(value), checkpoint) == history::raw_events(*old(value)).len() ==>
                 result == Ok(())
                     && history::raw_events(*final(value)) == history::raw_events(*old(value))
                     && history::stored_events(final(value).spec_numeric()) == history::stored_events(old(value).spec_numeric())
                     && final(value).spec_numeric().spec_revision() == old(value).spec_numeric().spec_revision(),
         history::checkpoint_owned(*old(value), checkpoint)
-            && history::checkpoint_len(checkpoint) < history::raw_events(*old(value)).len() ==>
+            && 0 <= history::checkpoint_target(*old(value), checkpoint) < history::raw_events(*old(value)).len() ==>
                 if old(value).spec_numeric().spec_revision() == u64::MAX {
                     result == Err(HistoryError::RevisionExhausted)
                 } else {
                     result == Ok(())
-                        && history::raw_events(*final(value)) == history::raw_events(*old(value)).take(history::checkpoint_len(checkpoint) as int)
-                        && history::stored_events(final(value).spec_numeric()) == history::stored_events(old(value).spec_numeric()).take(history::checkpoint_len(checkpoint) as int)
+                        && history::raw_events(*final(value)) == history::raw_events(*old(value)).take(history::checkpoint_target(*old(value), checkpoint))
+                        && history::stored_events(final(value).spec_numeric()) == history::stored_events(old(value).spec_numeric()).take(history::checkpoint_target(*old(value), checkpoint))
                         && final(value).spec_numeric().spec_revision() == old(value).spec_numeric().spec_revision() + 1
                 },
         result is Err ==> history::raw_events(*final(value)) == history::raw_events(*old(value))
@@ -558,7 +563,7 @@ fn record_rollback_table(value: &mut History, checkpoint: history_store::history
     proof {
         history::lemma_rollback_result(before, *value, checkpoint, result);
         if result is Err || (history::checkpoint_owned(before, checkpoint)
-            && history::checkpoint_len(checkpoint) == history::raw_events(before).len()) {
+            && history::checkpoint_target(before, checkpoint) == history::raw_events(before).len()) {
             history::lemma_state_frame_facts(before, *value);
         }
     }

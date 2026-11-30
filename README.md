@@ -110,6 +110,34 @@ Tail variables refer to the head binding at the same named field.
 Portable heads are vectors in the version-10 format. Numeric events and bindings keep
 up to eight coordinates inline; a slot containing zero denotes an absent field.
 
+## Store limits
+
+`Store::with_limits(n, StoreLimits { rlimit, mlimit })` fixes the limits for that
+store. `Store::new(n)` leaves both unset.
+
+- `rlimit: Option<u64>` counts work and publication checkpoints, not elapsed time.
+  Each public operation starts fresh. A bulk constructor shares one budget across
+  its input; compilation itself consumes work. Exhaustion returns `ResourceLimitExceeded`.
+- `mlimit: Option<usize>` splits accounted bytes between the graph (`mlimit / 2`)
+  and committed history (the remainder). This is not a process RSS limit.
+  Each compiled rule reserves 614,400 graph bytes, including a replacement while
+  the old rule is still live. The first store to intern a byte value on a coordinate
+  pays its length plus 24 bytes; reuse costs nothing. A charge beyond the graph
+  budget fails with `MemoryLimitExceeded`. Independent of this budget, each
+  coordinate of the shared arity interner has a fixed 1 MiB arena.
+- The history budget is soft. A grant is decided against the history **before**
+  eviction. Committing it may remove the oldest records from that history only;
+  under pressure it sheds toward 75% of the budget. A single oversized record is
+  retained. Cloning can also take a store over budget; sibling histories are never
+  drained to pay for an append. `Store::history_bytes()` counts the retained numeric
+  events, records, fields and string contents, not unused vector capacity.
+
+Eviction can remove evidence for either a `Require` or a `Forbid` rule and change
+future verdicts. Leave `mlimit` unset if decisions must depend on the complete trace.
+`Store::graph_bytes()` reports reservations and interner charges, not the unused
+space in the process-wide domain arenas. A failed insertion after its charge
+can leave that charge recorded.
+
 ## What Verus proves
 
 ### The top-level `pair_language` property
@@ -195,7 +223,7 @@ a matching head whose tail rejects the history.
 Checked `CompiledPolicy` and `Validator` bodies skip nonmatching heads and select the
 first violating Require or Forbid rule: `Validator::check` ensures `check_step` and
 `check_frame` ([`crates/history-semantics/src/spec/monitor.rs`](crates/history-semantics/src/spec/monitor.rs)),
-and every reachable validator state is trace safe
+and every reachable validator state **before the first eviction** is trace safe
 ([`theorem_trace_safe`](crates/history-semantics/tests/reviewer.rs)). Their constructors
 preserve source order; policy construction also preserves each source's diagnostic pairing. The
 [composition clients](crates/history-semantics/src/verify/record_decision.rs)
@@ -648,8 +676,8 @@ History construction and mutation are fallible: `History::new`, `from_events`, `
 a fresh history identity; there is no infallible `Clone`, `Default` or `FromIterator`
 constructor. A foreign-store history returns `HistoryError::WrongHistoryOwner`.
 Checkpoints belong to one store and history: a foreign checkpoint returns
-`WrongCheckpointOwner`, and one beyond the current length returns
-`CheckpointBeyondHistory`, without mutation. Compilation uses `CompileError`,
+`WrongCheckpointOwner`, one older than the retained prefix returns `CheckpointEvicted`,
+and one beyond the current end returns `CheckpointBeyondHistory`, without mutation. Compilation uses `CompileError`,
 evaluation and history operations use `HistoryError`. An error never becomes a successful append.
 
 For lower-level consumers, `history_store::graph::CanonicalStore::new()` owns concrete

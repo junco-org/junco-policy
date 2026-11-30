@@ -20,6 +20,8 @@ pub mod history;
 #[cfg_attr(docsrs, doc(cfg(feature = "runtime")))]
 pub mod keyed;
 #[cfg(feature = "runtime")]
+pub mod limits;
+#[cfg(feature = "runtime")]
 #[cfg_attr(docsrs, doc(cfg(feature = "runtime")))]
 pub mod record;
 #[cfg(feature = "runtime")]
@@ -28,4 +30,6 @@ pub mod store;
 #[cfg(feature = "runtime")]
 pub use history::{Checkpoint, History};
 #[cfg(feature = "runtime")]
-pub use record::Store;
+pub use limits::Metered;
+#[cfg(feature = "runtime")]
+pub use record::{Store, StoreLimits};

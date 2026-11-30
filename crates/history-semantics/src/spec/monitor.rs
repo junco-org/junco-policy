@@ -19,6 +19,9 @@ verus! {
 pub struct ValidatorView {
     pub rules: Seq<RuleView>,
     pub history: Seq<Record>,
+    /// Number of oldest committed records removed by memory pressure.
+    pub evicted: nat,
+    pub mlimit: Option<usize>,
     pub store_ty: TyMap,
     pub store_fields: Set<FieldView>,
     pub capacity: nat,
@@ -45,14 +48,22 @@ pub open spec fn input_outcome<T>(tx: Transaction, q: Record, result: Result<T, 
     }
 }
 
+/// A grant may remove oldest rows before appending, but only on a memory-limited store.
+pub open spec fn retained(before: ValidatorView, after: ValidatorView) -> bool {
+    let k = after.evicted - before.evicted;
+    &&& 0 <= k <= before.history.len()
+    &&& (before.mlimit is None ==> k == 0)
+    &&& after.history.len() == before.history.len() - k + 1
+    &&& after.history.drop_last() == before.history.skip(k)
+}
+
 pub open spec fn check_frame<M>(before: ValidatorView, after: ValidatorView, request: Request<M>,
     result: Result<Decision<M>, HistoryError>) -> bool {
-    after.rules == before.rules && match result {
+    after.rules == before.rules && after.mlimit == before.mlimit && match result {
         Ok(Decision::Grant(grant)) => grant.event == request.event && grant.metadata == request.metadata
-            && after.history.len() == before.history.len() + 1 && after.history.drop_last() == before.history
-            && after.history.last().field_seq() == request.event.field_seq(),
-        Ok(Decision::Denied(denial)) => denial.event == request.event && after.history == before.history,
-        Err(_) => after.history == before.history,
+            && retained(before, after) && after.history.last().field_seq() == request.event.field_seq(),
+        Ok(Decision::Denied(denial)) => denial.event == request.event && after.history == before.history && after.evicted == before.evicted,
+        Err(_) => after.history == before.history && after.evicted == before.evicted,
     }
 }
 
@@ -82,7 +93,7 @@ pub open spec fn permits_result(before: ValidatorView, tx: Transaction, candidat
 
 pub open spec fn rollback_step(before: ValidatorView, after: ValidatorView, result: Result<(), HistoryError>) -> bool {
     after.rules == before.rules && after.store_ty == before.store_ty && after.store_fields == before.store_fields
-        && after.capacity == before.capacity && match result {
+        && after.capacity == before.capacity && after.mlimit == before.mlimit && after.evicted == before.evicted && match result {
             Ok(()) => after.history.is_prefix_of(before.history), Err(_) => after.history == before.history,
         }
 }

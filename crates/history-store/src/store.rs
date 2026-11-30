@@ -6,11 +6,13 @@
 //! Const/static installation, reference identity, and lock/guard mechanics remain
 //! narrow native leaves; concurrent observations use retained lifecycle snapshots.
 
-use crate::graph::allocation;
+mod byte_interner;
+
 use crate::history::StoredHistory;
-use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::collections::BTreeSet;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use byte_interner::ByteInterner;
 use history_syntax::{Component, MAX_ARITY};
 use junco_core::errors::HistoryError;
 use junco_core::limits::Limits;
@@ -41,7 +43,7 @@ verus! {
 impl View for Domain {
     type V = DomainView;
     closed spec fn view(&self) -> DomainView {
-        DomainView { paths: path_map(self.paths), ids: self.ids@ }
+        DomainView { paths: self.paths@, ids: self.ids@ }
     }
 }
 
@@ -152,7 +154,7 @@ impl core::hash::Hash for Event {
 #[verus_verify(external_derive)]
 #[derive(Debug)]
 struct Domain {
-    paths: BTreeMap<Vec<u8>, u64>,
+    paths: ByteInterner,
     ids: BTreeSet<u64>,
     #[cfg(verus_keep_ghost)]
     issued: Tracked<Option<ComponentReceipts>>,
@@ -164,10 +166,10 @@ struct Domain {
 impl Default for Domain {
     #[verus_spec(result => ensures domain_wf(result@), domain_unissued(result), domain_bindings_wf(result))]
     fn default() -> Self {
-        proof! { reveal(path_map); reveal(<Domain as View>::view); }
+        proof! { reveal(<Domain as View>::view); }
         proof_decl! { let tracked bindings = ByteBindings::empty(); }
         let result = Self {
-            paths: BTreeMap::new(),
+            paths: ByteInterner::new(),
             ids: BTreeSet::new(),
             #[cfg(verus_keep_ghost)]
             issued: verus_exec_expr! { Tracked(None) },
@@ -176,7 +178,6 @@ impl Default for Domain {
         };
         proof! {
             reveal(domain_bindings_wf);
-            assert(path_map(result.paths) =~= Map::<Seq<u8>, nat>::empty());
             assert(result@.paths == Map::<Seq<u8>, nat>::empty());
             assert(result@.ids == Set::<u64>::empty());
             assert(domain_bindings_wf(result));
@@ -208,34 +209,6 @@ impl Domain {
         };
         *next = following;
         Ok(id)
-    }
-
-    // Borrowed byte-slice keys and native BTree ordering are outside the pinned vstd model.
-    #[verus_verify(external_body)]
-    #[verus_spec(result => ensures match result {
-        Some(id) => path_map(*paths).contains_key(path@)
-            && path_map(*paths)[path@] == id as nat,
-        None => !path_map(*paths).contains_key(path@),
-    })]
-    #[inline]
-    fn path_lookup(paths: &BTreeMap<Vec<u8>, u64>, path: &[u8]) -> Option<u64> {
-        paths.get(path).copied()
-    }
-
-    #[verus_verify(external_body)]
-    #[verus_spec(ensures path_map(*final(paths)) == path_map(*old(paths)).insert(
-        path@, id as nat))]
-    #[inline]
-    fn path_insert(paths: &mut BTreeMap<Vec<u8>, u64>, path: Vec<u8>, id: u64) {
-        paths.insert(path, id);
-    }
-
-    #[verus_verify(external_body)]
-    #[verus_spec(ensures path_map(*final(paths)) == path_map(*old(paths)).remove(
-        path@))]
-    #[inline]
-    fn path_remove(paths: &mut BTreeMap<Vec<u8>, u64>, path: &[u8]) {
-        paths.remove(path);
     }
 
     #[verus_spec(result =>
@@ -274,10 +247,11 @@ impl Domain {
         world: &mut ObservationWorld,
         numeric_store: &HistoryStore,
     ) -> Result<(u64, Tracked<ByteBindingReceipt>), HistoryError> {
-        proof! { reveal(<Domain as View>::view); reveal(domain_wf); }
+        proof! { reveal(<Domain as View>::view); reveal(domain_wf); reveal(domain_bindings_wf); }
         proof_decl! { let ghost entry = self@; }
         proof_decl! { let ghost entry_bindings = self.bindings@; }
-        if let Some(id) = Self::path_lookup(&self.paths, path) {
+        let hash = ByteInterner::hash(path);
+        if let Some(id) = self.paths.lookup(path, hash) {
             proof_decl! { let tracked binding; }
             proof! {
                 reveal(domain_bindings_wf);
@@ -310,10 +284,10 @@ impl Domain {
             }
             return Ok((id, verus_exec_expr! { Tracked(binding) }));
         }
-        let mut owned = Vec::new();
-        allocation(world.try_reserve_vec(&mut owned, path.len()))?;
-        owned.extend_from_slice(path);
         limits.enforce_memory()?;
+        // Account for the payload plus 24 bytes per slice descriptor and numeric ID.
+        // shortcut: reservation is retained on issuance/allocation failure until charges support refunds.
+        limits.charge(path.len().saturating_add(24))?;
         proof_decl! { let tracked prior = match self.issued.borrow() { Some(previous) => Some(previous), None => None }; }
         proof_decl! { let ghost prior_view = prior; }
         let (id, _receipt) = numeric_store.allocate_after(
@@ -324,7 +298,6 @@ impl Domain {
             verus_exec_expr! { Tracked(prior) },
         )?;
         proof! {
-            assert(owned@ == path@);
             assert(entry.ids == self.ids@);
             assert forall|old_path: Seq<u8>| entry.paths.contains_key(old_path)
                 implies 0 < entry.paths[old_path] < id as nat by {
@@ -344,18 +317,8 @@ impl Domain {
             junco_core::verify::history_specs::lemma_interner_fresh_nonreuse(entry.paths, id as nat,
                 path@, id as nat);
         }
-        Self::path_insert(&mut self.paths, owned, id);
+        self.paths.insert(path, hash, id, world)?;
         self.ids.insert(id);
-        if let Err(error) = limits.enforce_memory() {
-            // Roll back the mapping, never the allocator: an issued ID must never be reused.
-            Self::path_remove(&mut self.paths, path);
-            self.ids.remove(&id);
-            proof! {
-                assert(self@.paths =~= entry.paths);
-                assert(self@.ids =~= entry.ids);
-            }
-            return Err(error.into());
-        }
         proof_decl! { let tracked binding; }
         proof! {
             junco_core::verify::history_specs::lemma_interner_raise_frontier(self@.paths,
@@ -1519,19 +1482,6 @@ pub mod verify {
         pub ids: Set<u64>,
     }
 
-    #[verifier::opaque]
-    pub(super) open spec fn path_map(paths: BTreeMap<Vec<u8>, u64>) -> Map<Seq<u8>, nat> {
-        Map::new(
-            paths@.dom().map(|path: Vec<u8>| path@),
-            |bytes: Seq<u8>| {
-                let path = choose|path: Vec<u8>| paths@.contains_key(path)
-                    && path@ == bytes;
-                paths@[path] as nat
-            },
-        )
-    }
-
-
     pub open spec fn domain_wf(domain: DomainView) -> bool {
         language::interner_wf(domain.paths, u64::MAX as nat)
             && (forall|id: u64| domain.ids.contains(id)
@@ -1556,7 +1506,8 @@ pub mod verify {
     }
     pub open(super) spec fn domain_bindings_wf(domain: Domain) -> bool {
         let bindings = domain.bindings@;
-        bindings.paths.id() == bindings.forward.id() && bindings.ids.id() == bindings.reverse.id()
+        domain.paths.wf()
+            && bindings.paths.id() == bindings.forward.id() && bindings.ids.id() == bindings.reverse.id()
             && bindings.paths@ == bindings.forward@ && bindings.ids@ == bindings.reverse@
             && bindings.forward@.dom() == domain@.paths.dom()
             && (forall|path: Seq<u8>| domain@.paths.contains_key(path)
@@ -2690,6 +2641,41 @@ mod tests {
     }
 
     #[test]
+    fn interner_charges_each_new_value_once_and_rejects_oversized_paths() {
+        let store = crate::Store::new(MAX_ARITY).unwrap();
+        let mut limits = store.limiter();
+        let mut intern = |bytes: &[u8]| {
+            store.numeric_store().intern(
+                Component((MAX_ARITY - 1) as u8),
+                bytes,
+                &mut limits,
+                &mut ObservationWorld,
+            )
+        };
+        let ids: Vec<_> = (0..2000)
+            .map(|i| intern(&(u64::MAX - i).to_le_bytes()).unwrap())
+            .collect();
+        assert_eq!(store.graph_bytes(), 2000 * (8 + 24));
+        for (i, id) in ids.into_iter().enumerate() {
+            assert_eq!(intern(&(u64::MAX - i as u64).to_le_bytes()).unwrap(), id);
+        }
+        assert_eq!(store.graph_bytes(), 2000 * (8 + 24));
+
+        let oversized = alloc::vec![0; junco_core::limits::MAX_DOMAIN_BYTES + 1];
+        assert!(matches!(
+            intern(&oversized),
+            Err(HistoryError::ArenaExhausted)
+        ));
+        let retry = b"after failed arena insert";
+        {
+            let _failure = junco_core::observation::fail_reservations_after(0);
+            assert!(matches!(intern(retry), Err(HistoryError::AllocationFailed)));
+        }
+        let id = intern(retry).unwrap();
+        assert_eq!(intern(retry).unwrap(), id);
+    }
+
+    #[test]
     fn checked_full_width_allocator() {
         let mut next = u64::from(u32::MAX) + 1;
         assert_eq!(
@@ -2896,7 +2882,7 @@ mod tests {
     }
 
     #[test]
-    fn interning_and_history_creation_roll_back_memory_failures() {
+    fn memory_failures_do_not_publish_interned_values_or_histories() {
         struct FailMemory {
             calls: usize,
             fail_at: usize,
@@ -2915,6 +2901,9 @@ mod tests {
                 } else {
                     Ok(())
                 }
+            }
+            fn charge(&mut self, _bytes: usize) -> Result<(), junco_core::limits::LimitError> {
+                self.enforce_memory()
             }
         }
         let store = HistoryStore::new(3);
@@ -2938,11 +2927,9 @@ mod tests {
                 Err(HistoryError::Limit(_))
             ));
             let domain = store.domains[0].inner.lock();
-            assert_eq!(
-                domain.paths.get(b"rollback-test/known".as_slice()),
-                Some(&known)
-            );
-            assert!(!domain.paths.contains_key(b"rollback-test/new".as_slice()));
+            let lookup = |path| domain.paths.lookup(path, ByteInterner::hash(path));
+            assert_eq!(lookup(b"rollback-test/known"), Some(known));
+            assert_eq!(lookup(b"rollback-test/new"), None);
             drop(domain);
 
             let mut limits = FailMemory { calls: 0, fail_at };

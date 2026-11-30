@@ -62,7 +62,7 @@ pub fn allocation<T>(result: Result<T, impl core::fmt::Debug>) -> KernelResult<T
     Err(AllocErr::Exhausted) => Err(HistoryError::ArenaExhausted),
     Err(_) => Err(HistoryError::AllocationFailed),
 }, outcome matches Err(error) ==> junco_core::spec::semantics::resource_error(error))]
-fn arena<T>(result: Result<T, AllocErr>) -> KernelResult<T> {
+pub(crate) fn arena<T>(result: Result<T, AllocErr>) -> KernelResult<T> {
     match result {
         Ok(value) => Ok(value),
         Err(AllocErr::Exhausted) => Err(HistoryError::ArenaExhausted),
@@ -81,6 +81,11 @@ fn arena<T>(result: Result<T, AllocErr>) -> KernelResult<T> {
 // allocation cost matters.
 #[verus_verify]
 pub(crate) const ARENA_CAPACITY: usize = MAX_GRAPH_BYTES;
+
+/// Bytes reserved by the six chunks of a compiled rule, regardless of occupancy.
+#[verus_verify]
+pub const GRAPH_ARENA_BYTES: usize = 6 * MAX_GRAPH_BYTES;
+
 // Premises of the capacity argument, checked on every compile target. `%` rather than
 // `is_multiple_of` so Verus can reason about the same expression at runtime below.
 #[allow(clippy::manual_is_multiple_of)]

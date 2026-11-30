@@ -13,7 +13,7 @@ use history_syntax::spec::records::*;
 use history_syntax::{Record, Rule, RuleMode};
 use junco_core::errors::{CompileError, HistoryError};
 use junco_core::event::{Grant, Request};
-use junco_core::limits::{Limits, Unmetered};
+use junco_core::limits::Limits;
 use junco_core::observation::ObservationWorld;
 #[cfg(verus_keep_ghost)]
 use junco_core::{
@@ -114,11 +114,15 @@ impl ValidatorBuilder {
         },
     {
         let ghost before = *self;
-        if ObservationWorld.try_reserve_vec(&mut self.rules, 1).is_err() {
+        let mut world = ObservationWorld;
+        if world.try_reserve_vec(&mut self.rules, 1).is_err() {
             source.dispose();
             return Err(HistoryError::AllocationFailed.into());
         }
-        let (rule, tx) = CompiledRule::new_observed(self.store.clone(), source, Ghost(self.tx@.after));
+        let mut limits = self.store.limiter();
+        let (rule, tx) = CompiledRule::new_observed(
+            self.store.clone(), source, &mut limits, &mut world, Ghost(self.tx@.after),
+        );
         self.tx = tx;
         proof { verify::lift_table(before.rules@, self.store, before.tx@.after, tx@.after); }
         let rule = rule?;
@@ -139,6 +143,7 @@ impl ValidatorBuilder {
         requires self.wf(),
         ensures no_invariant_failure(result), result matches Err(e) ==> sem::resource_error(e),
             result matches Ok(v) ==> v.wf() && v@.rules == self.rules() && v@.history == Seq::<Record>::empty()
+                && v@.evicted == 0 && v@.mlimit == self.registry_store().config().mlimit
                 && v.transaction() == self.transaction(),
     {
         let history = History::new(self.store)?;
@@ -152,6 +157,7 @@ impl View for Validator {
     type V = ValidatorView;
     closed spec fn view(&self) -> ValidatorView {
         ValidatorView { rules: sem::rule_views(compiled::compiled_sources(self.rules@)), history: raw::raw_events(self.history),
+            evicted: raw::evicted(self.history), mlimit: raw::store_of(self.history).config().mlimit,
             store_ty: registry_ty(self.tx@.after.fields), store_fields: registry_names(self.tx@.after.fields),
             capacity: raw::store_of(self.history).capacity_spec() }
     }
@@ -169,7 +175,8 @@ impl Validator {
         ensures result.wf(), result.rules() == Seq::<RuleView>::empty(), result.registry_store() == store,
     { ValidatorBuilder::new(store) }
 
-    /// Authorizes and appends only on grant. The caller's exact metadata is returned untouched.
+    /// Authorizes against the retained history before any eviction. Only a grant can evict
+    /// old records and append the request; it returns the caller's metadata untouched.
     pub fn check<M>(&mut self, request: Request<M>) -> (result: Result<Decision<M>, HistoryError>)
         requires old(self).wf(),
         ensures final(self).wf(), verify::acquisition(*old(self), *final(self)), typed_frame(old(self)@, final(self)@),
@@ -177,7 +184,10 @@ impl Validator {
             check_total(old(self)@, final(self).transaction(), request, result),
             result matches Ok(Decision::Denied(d)) ==> verify::denial_message(d),
             raw::owner_frame(verify::validator_history(*old(self)), verify::validator_history(*final(self))),
-    { self.check_with(request, &mut Unmetered, &mut ObservationWorld) }
+    {
+        let mut limits = self.history.store().limiter();
+        self.check_with(request, &mut limits, &mut ObservationWorld)
+    }
 
     fn check_with<M, L: Limits>(&mut self, request: Request<M>, limits: &mut L, world: &mut ObservationWorld)
         -> (result: Result<Decision<M>, HistoryError>)
@@ -205,9 +215,12 @@ impl Validator {
             raw::lemma_history_frame_facts(entry.history, self.history);
             let h = raw::raw_events(self.history);
             if result is Ok {
+                let k = raw::evicted(self.history) - raw::evicted(entry.history);
                 assert forall|j: int| 0 <= j < h.len() implies ty_le(record_ty((#[trigger] h[j])@), self@.store_ty) by {
-                    if j < h.len()-1 { assert(h[j] == entry@.history[j]); }
-                    else { assert(h[j].field_seq() == request.event.field_seq()); }
+                    if j < h.len()-1 {
+                        assert(h.drop_last()[j] == entry@.history.skip(k)[j]);
+                        assert(h[j] == entry@.history[j + k]);
+                    } else { assert(h[j].field_seq() == request.event.field_seq()); }
                 }
             }
         }
@@ -220,12 +233,14 @@ impl Validator {
         requires old(self).wf(),
         ensures final(self).wf(), verify::acquisition(*old(self), *final(self)), typed_frame(old(self)@, final(self)@),
             final(self)@.rules == old(self)@.rules, final(self)@.history == old(self)@.history,
+            final(self)@.evicted == old(self)@.evicted, final(self)@.mlimit == old(self)@.mlimit,
             permits_result(old(self)@, final(self).transaction(), *candidate, result), no_invariant_failure(result),
             raw::owner_frame(verify::validator_history(*old(self)), verify::validator_history(*final(self))),
     {
         let ghost entry = *self;
         proof { raw::lemma_history_frame_facts(entry.history, entry.history); }
-        let (_, first) = self.inspect(candidate, &mut Unmetered, &mut ObservationWorld)?;
+        let mut limits = self.history.store().limiter();
+        let (_, first) = self.inspect(candidate, &mut limits, &mut ObservationWorld)?;
         proof { if let Some(index) = first {
             assert(sem::rule_violated(entry@.rules[index as int], *candidate, entry@.history));
             assert(sem::policy_denies(entry@.rules, *candidate, entry@.history));
@@ -299,7 +314,7 @@ impl Validator {
         Ok((prepared, None))
     }
 
-    /// Committed grants, oldest first.
+    /// Retained committed grants, oldest first.
     pub fn history(&self) -> (result: &[Record]) ensures result@ == self@.history,
     { self.history.as_slice() }
 
@@ -318,8 +333,6 @@ impl Validator {
             raw::lemma_rollback_result(entry.history, self.history, checkpoint, result);
             raw::lemma_history_frame_facts(entry.history, self.history);
             let after = self@.history;
-            if raw::state_frame(entry.history, self.history) { assert(after =~= entry@.history.take(after.len() as int)); }
-            assert(after.is_prefix_of(entry@.history));
             assert forall|i: int| 0 <= i < after.len() implies ty_le(record_ty((#[trigger] after[i])@), self@.store_ty) by {
                 assert(after[i] == entry@.history[i]);
             }
@@ -462,15 +475,16 @@ pub mod verify {
         }
     }
 
-    /// A `check` keeps the trace safe: a grant appends an event the policy permitted
-    /// (`check_step`), every other outcome leaves the history as it was (`check_frame`).
+    /// A check that does not evict preserves trace safety. A suffix alone may be missing
+    /// the evidence that permitted one of its events.
     pub proof fn lemma_check_preserves_trace_safe<M>(
         before: ValidatorView, after: ValidatorView, tx: books::Transaction, request: Request<M>,
         result: Result<Decision<M>, HistoryError>)
         requires trace_safe(before), check_frame(before, after, request, result),
-            check_step(before, tx, request, result),
+            check_step(before, tx, request, result), after.evicted == before.evicted,
         ensures trace_safe(after),
     {
+        assert(before.history.skip(0) =~= before.history);
         assert forall|j: int| 0 <= j < after.history.len() implies
             sem::policy_permits(after.rules, #[trigger] after.history[j], after.history.take(j)) by {
             if j < before.history.len() {

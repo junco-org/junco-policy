@@ -143,7 +143,7 @@ pub proof fn theorem_monitor_permits(
     }
 }
 
-// ----- trace safety of every reachable state -----
+// ----- trace safety before the first eviction -----
 
 /// One observable step of a `Validator`: a `check` with its result, or a `rollback` with its result.
 pub enum Step<M> {
@@ -164,20 +164,21 @@ pub open spec fn step_ok<M>(before: ValidatorView, after: ValidatorView, step: S
 /// `check` or `rollback`.
 pub open spec fn run_ok<M>(states: Seq<ValidatorView>, steps: Seq<Step<M>>) -> bool {
     &&& states.len() == steps.len() + 1
-    &&& states[0].history == Seq::<Record>::empty()
+    &&& states[0].history == Seq::<Record>::empty() && states[0].evicted == 0
     &&& forall|k: int| 0 <= k < steps.len() ==> step_ok(states[k], states[k + 1], #[trigger] steps[k])
 }
 
-/// Every state of a run is trace safe: each committed event was permitted by every rule against
-/// the history before it. Induction over the run, using the two preservation lemmas.
+/// Until the first eviction, each committed event was permitted against its preceding
+/// prefix. On an unlimited store the conclusion holds for the entire run.
 pub proof fn theorem_trace_safe<M>(states: Seq<ValidatorView>, steps: Seq<Step<M>>, k: int)
     requires run_ok(states, steps), 0 <= k < states.len(),
-    ensures trace_safe(states[k]),
+    ensures (states[k].evicted == 0 || states[k].mlimit is None) ==> trace_safe(states[k]),
     decreases k,
 {
     if k == 0 {
         assert(states[0].history.len() == 0);
-    } else {
+    } else if states[k].evicted == 0 || states[k].mlimit is None {
+        assert(step_ok(states[k - 1], states[k], steps[k - 1]));
         theorem_trace_safe(states, steps, k - 1);
         match steps[k - 1] {
             Step::Check(tx, request, result) => lemma_check_preserves_trace_safe(states[k - 1], states[k], tx, request, result),

@@ -16,7 +16,7 @@ use crate::compiled_rule::verify as compiled;
 use history_store::record::verify as books;
 use history_store::{History, Store};
 use history_syntax::{Record, Rule, RuleMode};
-use junco_core::limits::{Limits, Unmetered};
+use junco_core::limits::Limits;
 use junco_core::observation::ObservationWorld;
 #[cfg(verus_keep_ghost)]
 use junco_core::spec::semantics as sem;
@@ -434,6 +434,7 @@ impl<C> CompiledPolicy<C> {
         proof! { books::lemma_empty_snapshot(&*store); }
         let mut compiled = Vec::new();
         let mut remaining = iterator;
+        let mut limits = store.limiter();
         let mut world = ObservationWorld;
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant
             books::store_wf(*store), policy_entries_wf(compiled@, store),
@@ -488,6 +489,8 @@ impl<C> CompiledPolicy<C> {
             let (result, _tx) = CompiledRule::new_observed(
                 history_store::record::share_store(&store),
                 rule,
+                &mut limits,
+                &mut world,
                 verus_exec_expr! { Ghost(compilation) },
             );
             let runtime = match result {
@@ -561,13 +564,8 @@ impl<C> CompiledPolicy<C> {
         probe: &Record,
         context: impl FnOnce() -> C,
     ) -> Result<PolicyDecision, HistoryError> {
-        self.decide_with_limits(
-            history,
-            probe,
-            context,
-            &mut Unmetered,
-            &mut ObservationWorld,
-        )
+        let mut limits = history.store().limiter();
+        self.decide_with_limits(history, probe, context, &mut limits, &mut ObservationWorld)
     }
 
     #[verus_verify]

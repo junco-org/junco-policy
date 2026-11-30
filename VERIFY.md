@@ -26,7 +26,8 @@ Verus clients of these files in `crates/history-semantics/tests/reviewer.rs` (mo
 **Monitor.** For a policy $P$ (a sequence of rules), committed history $u$ and request $e$,
 `Validator::check` returns one of:
 
-- *grant*: no rule of $P$ is violated by $e$ after $u$, and the history becomes $u\,e$;
+- *grant*: no rule of $P$ is violated by $e$ after $u$. The history becomes $u[k..]\,e$,
+  where $k=0$ without a memory limit;
 - *denial*: the history stays $u$, and the denial carries the index and mode of the first rule
   of $P$ that $e$ violates after $u$;
 - *an error*: the history stays $u$. A duplicate field, conflicting field type, or excess field
@@ -36,8 +37,10 @@ Verus clients of these files in `crates/history-semantics/tests/reviewer.rs` (mo
 The contract restricts the kind of error but does not prove that a resource was exhausted:
 allocation failures come from trusted wrappers that may fail at any time, and each rule has a
 fixed 100 KiB graph budget.
-Every state reached by `check` and `rollback` from a new validator is trace safe: each committed
-event was permitted by every rule against the history before it (`theorem_trace_safe`).
+Until the first eviction, every state reached by `check` and `rollback` from a new validator
+is trace safe (`theorem_trace_safe`): each committed event was permitted by every rule against
+its preceding history. This does not hold for arbitrary suffixes: removing an edit can leave
+a release whose prerequisite is no longer present in the retained records.
 `Validator::permits` answers the same question without committing.
 The type and capacity guarantees use the registry snapshot acquired for this operation. This
 matters when other policies share a store, or a rollback removed the first record that fixed a

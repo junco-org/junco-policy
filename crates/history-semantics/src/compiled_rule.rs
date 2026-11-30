@@ -12,7 +12,7 @@ use history_syntax::Record;
 use history_syntax::syntax::{Rule, RuleMode};
 use junco_core::errors::{CompileError, HistoryError};
 use junco_core::flat::FlatPair;
-use junco_core::limits::{Limits, Unmetered};
+use junco_core::limits::Limits;
 use junco_core::observation::ObservationWorld;
 use vstd::prelude::*;
 
@@ -431,7 +431,8 @@ impl CompiledRule {
     /// Consume the source on every outcome using its iterative disposal path.
     #[verus_spec(result => requires books::store_wf(*store), ensures constructor_result(store, rule, result))]
     pub fn new(store: Arc<Store>, rule: Rule) -> Result<Self, CompileError> {
-        Self::new_with_limits(store, rule, &mut Unmetered, &mut ObservationWorld)
+        let mut limits = store.limiter();
+        Self::new_with_limits(store, rule, &mut limits, &mut ObservationWorld)
     }
 
     #[verus_spec(result => requires books::store_wf(*store), ensures constructor_result(store, rule, result))]
@@ -442,10 +443,9 @@ impl CompiledRule {
         world: &mut ObservationWorld,
     ) -> Result<Self, CompileError> {
         proof! { books::lemma_empty_snapshot(&*store); }
-        let (result, _tx) = Self::construct(
+        let (result, _tx) = Self::new_observed(
             store,
             rule,
-            cfg!(feature = "cache"),
             limits,
             world,
             verus_exec_expr! { Ghost(books::empty_snapshot(store.capacity_spec())) },
@@ -455,19 +455,14 @@ impl CompiledRule {
 
     #[verus_spec(out => requires books::store_wf(*store), books::snapshot_published(books::registry_id(&*store), prior@),
         ensures books::transaction_frame(&*store, prior@, prior@, out.1@), construction_result(store, rule, out.1@, out.0))]
-    pub(crate) fn new_observed(
+    pub(crate) fn new_observed<L: Limits>(
         store: Arc<Store>,
         rule: Rule,
+        limits: &mut L,
+        world: &mut ObservationWorld,
         prior: Ghost<Snapshot>,
     ) -> (Result<Self, CompileError>, Ghost<Transaction>) {
-        Self::construct(
-            store,
-            rule,
-            cfg!(feature = "cache"),
-            &mut Unmetered,
-            &mut ObservationWorld,
-            prior,
-        )
+        Self::construct(store, rule, cfg!(feature = "cache"), limits, world, prior)
     }
 
     #[verus_spec(out => requires books::store_wf(*store), books::snapshot_published(books::registry_id(&*store), prior@),
@@ -488,11 +483,10 @@ impl CompiledRule {
             Ok(pair) => pair,
             Err(e) => return (Err(e), tx),
         };
-        let runtime =
-            match RuleRuntime::new(store.numeric_store(), &template, precompile, limits, world) {
-                Ok(runtime) => runtime,
-                Err(e) => return (Err(CompileError::Runtime(e)), tx),
-            };
+        let runtime = match RuleRuntime::new_for_rule(owner, &template, precompile, limits, world) {
+            Ok(runtime) => runtime,
+            Err(e) => return (Err(CompileError::Runtime(e)), tx),
+        };
         proof_decl! { let tracked observations = Map::<(usize, u64), ObservedHistory>::tracked_empty(); }
         (
             Ok(Self {
@@ -529,7 +523,8 @@ impl CompiledRule {
         history: &History,
         candidate: &Record,
     ) -> Result<Option<bool>, HistoryError> {
-        self.accepts_history_with_limits(history, candidate, &mut Unmetered, &mut ObservationWorld)
+        let mut limits = self.store.limiter();
+        self.accepts_history_with_limits(history, candidate, &mut limits, &mut ObservationWorld)
     }
 
     #[verus_spec(result => requires decision_requires(*old(self), *history),
@@ -626,8 +621,8 @@ impl CompiledRule {
         let result = match first {
             Err(HistoryError::GraphBudget { .. } | HistoryError::GraphIndex) => {
                 // A failed replacement must not discard the old committed cursor cache.
-                let mut replacement = RuleRuntime::new(
-                    self.store.numeric_store(),
+                let mut replacement = RuleRuntime::new_for_rule(
+                    &self.store,
                     &self.template,
                     cfg!(feature = "cache"),
                     limits,
@@ -686,11 +681,12 @@ impl CompiledRule {
 impl CompiledRule {
     /// Construct the same runtime without optional precompilation for work probes.
     pub fn new_lazy(store: Arc<Store>, rule: Rule) -> Result<Self, CompileError> {
+        let mut limits = store.limiter();
         Self::construct(
             store,
             rule,
             false,
-            &mut Unmetered,
+            &mut limits,
             &mut ObservationWorld,
             verus_exec_expr! { Ghost(books::empty_snapshot(store.capacity_spec())) },
         )
@@ -731,7 +727,7 @@ mod tests {
     use super::*;
     use history_syntax::Value;
     use history_syntax::syntax::{AtomPattern, Comparison, Head, Pattern, RegexExpr, TestExpr};
-    use junco_core::limits::LimitError;
+    use junco_core::limits::{LimitError, Unmetered};
 
     fn probe(actor: i64, action: i64, resource: i64) -> Record {
         Record::new([
