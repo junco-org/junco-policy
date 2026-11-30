@@ -148,11 +148,33 @@ fn source() -> FlatPair<Value> {
     }
 }
 
+struct Cap(u64);
+
+impl Limits for Cap {
+    fn rlimit(&self) -> Option<u64> {
+        Some(self.0)
+    }
+    fn checkpoint(&mut self) -> Result<(), LimitError> {
+        Ok(())
+    }
+    fn publication_checkpoint(&mut self) -> Result<(), LimitError> {
+        Ok(())
+    }
+    fn enforce_memory(&mut self) -> Result<(), LimitError> {
+        Ok(())
+    }
+}
+
 #[test]
 fn one_pass_preserves_equality_domains_and_exact_topology() {
     let source = source();
     let mut encoder = Encoder::default();
-    let numeric = lower_flat(&source, &mut encoder, &mut Unmetered, &mut ObservationWorld).unwrap();
+    assert_eq!(
+        lower_flat(&source, &mut encoder, &mut Cap(6), &mut ObservationWorld),
+        Err(HistoryError::Limit(LimitError::ResourceLimitExceeded { used: 6, limit: 6 })),
+    );
+    assert!(encoder.calls.is_empty());
+    let numeric = lower_flat(&source, &mut encoder, &mut Cap(7), &mut ObservationWorld).unwrap();
     assert_eq!(
         numeric.head,
         vec![

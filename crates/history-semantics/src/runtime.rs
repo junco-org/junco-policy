@@ -35,7 +35,7 @@ use junco_core::kernel::Bindings;
 #[cfg(verus_keep_ghost)]
 use junco_core::kernel::verify as model;
 use junco_core::kernel::{KernelResult, RegexId};
-use junco_core::limits::Limits;
+use junco_core::limits::{Limits, NodeBudget};
 use junco_core::observation::ObservationWorld;
 #[cfg(verus_keep_ghost)]
 use junco_core::spec::semantics::resource_error;
@@ -558,11 +558,12 @@ impl RuleRuntime {
         world: &mut ObservationWorld,
     ) -> Result<Self, HistoryError> {
         let reservation = owner.reserve_graph_arena()?;
-        let mut runtime = Self::new(owner.numeric_store(), template, precompile, limits, world)?;
+        let mut runtime = Self::build(owner.numeric_store(), template, precompile, limits, world)?;
         runtime._graph_reservation = Some(reservation);
         Ok(runtime)
     }
 
+    /// Admit a numeric template by its number of stored regex constructors.
     #[verus_spec(result => ensures constructor_result(result, *store, *template),
         result != Err(HistoryError::WrongHistoryOwner),
         junco_core::flat::verify::structural_wf(*template) ==> language::no_invariant_failure(result)
@@ -571,6 +572,23 @@ impl RuleRuntime {
     pub fn new<L: Limits>(
         store: &Arc<HistoryStore>,
         template: &junco_core::flat::FlatPair<u64>,
+        precompile: bool,
+        limits: &mut L,
+        world: &mut ObservationWorld,
+    ) -> Result<Self, HistoryError> {
+        proof! { reveal(constructor_result); }
+        NodeBudget::new(limits.rlimit()).spend(template.regexes.len() as u64)?;
+        Self::build(store, template, precompile, limits, world)
+    }
+
+    #[verus_spec(result => ensures constructor_result(result, *store, *template),
+        result != Err(HistoryError::WrongHistoryOwner),
+        junco_core::flat::verify::structural_wf(*template) ==> language::no_invariant_failure(result)
+            && !(result matches Err(HistoryError::InvalidPolicy { .. }))
+            && (result matches Err(error) ==> resource_error(error))) ]
+    fn build<L: Limits>(
+        store: &Arc<HistoryStore>,
+        template: &FlatPair<u64>,
         precompile: bool,
         limits: &mut L,
         world: &mut ObservationWorld,
@@ -1173,7 +1191,7 @@ mod tests {
     use alloc::vec;
     use history_syntax::syntax::Component;
     use junco_core::flat::{FlatHead, FlatPair, FlatRegex, FlatTerm, FlatTest};
-    use junco_core::limits::Unmetered;
+    use junco_core::limits::{LimitError, Unmetered};
 
     fn runtime(regex: FlatRegex) -> RuleRuntime {
         let store = HistoryStore::new(3);
@@ -1210,6 +1228,41 @@ mod tests {
             .intern(Component(2), b"doc", &mut Unmetered, &mut ObservationWorld)
             .unwrap();
         store.event(&[principal, action, resource]).unwrap()
+    }
+
+    #[test]
+    fn raw_template_charges_stored_constructors_not_repeated_edges() {
+        struct Cap(u64);
+        impl Limits for Cap {
+            fn rlimit(&self) -> Option<u64> {
+                Some(self.0)
+            }
+            fn checkpoint(&mut self) -> Result<(), LimitError> {
+                Ok(())
+            }
+            fn publication_checkpoint(&mut self) -> Result<(), LimitError> {
+                Ok(())
+            }
+            fn enforce_memory(&mut self) -> Result<(), LimitError> {
+                Ok(())
+            }
+        }
+
+        let store = HistoryStore::new(3);
+        let template = FlatPair {
+            head: vec![FlatHead::Any; 3],
+            tests: Vec::new(),
+            regexes: vec![FlatRegex::Epsilon, FlatRegex::Concat(vec![0, 0])],
+            root: 1,
+        };
+        let build = |limit| {
+            RuleRuntime::new(&store, &template, true, &mut Cap(limit), &mut ObservationWorld)
+        };
+        build(2).unwrap();
+        assert!(matches!(
+            build(1),
+            Err(HistoryError::Limit(LimitError::ResourceLimitExceeded { used: 1, limit: 1 }))
+        ));
     }
 
     #[test]
