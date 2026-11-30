@@ -1,13 +1,12 @@
 use std::collections::BTreeSet;
-use std::fmt::{self, Write as _};
+use std::fmt::Write as _;
 use std::path::Path;
-use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use history_semantics::PolicyDecision;
 use history_store::{History, Store};
-use junco_policy::{FlowAction, FlowEvent, FlowPolicy, FlowRule};
+use junco_policy::{FlowAction, FlowPolicy, FlowRule};
 use rig_core::completion::{CompletionRequest, ToolDefinition};
 use rig_core::http_client::DynHttpClient;
 use rig_core::message::{Message, ToolChoice, ToolName, ToolResultContent};
@@ -17,116 +16,27 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::bridge::Bridge;
+use crate::flow::{Class, Handle, record};
 use crate::llm::Llm;
 use crate::tools::{
     self, Audience, HAVE_ENOUGH_INFORMATION_DESCRIPTION, P_SYSTEM_PROMPT, Q_SYSTEM_PROMPT, Sink,
     UNTRUSTED,
 };
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
-pub enum Agent {
-    P,
-    Q,
-}
+pub const P: &str = "P";
+pub const Q: &str = "Q";
 
-impl fmt::Display for Agent {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::P => "P",
-            Self::Q => "Q",
-        })
-    }
-}
-
-impl FromStr for Agent {
-    type Err = String;
-
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        match text {
-            "P" => Ok(Self::P),
-            "Q" => Ok(Self::Q),
-            other => Err(format!("invalid principal: {other:?}")),
-        }
-    }
-}
-
-pub type CamelEvent = FlowEvent<Agent, Handle, Class>;
-
-pub fn camel_policy() -> FlowPolicy<Agent, Handle, Class> {
+pub fn camel_policy() -> FlowPolicy {
     FlowPolicy::new()
         .rule(FlowRule::no_contact_after_read(
-            Class::Untrusted,
-            &[Class::Sink],
+            Class::Untrusted.into(),
+            &[Class::Sink.into()],
         ))
         .rule(FlowRule::no_contact_after_read(
-            Class::Private,
-            &[Class::Peer],
+            Class::Private.into(),
+            &[Class::Peer.into()],
         ))
         .audit()
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
-pub struct Handle(pub u32);
-
-impl fmt::Display for Handle {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "${}", self.0)
-    }
-}
-
-impl FromStr for Handle {
-    type Err = String;
-
-    /// Parses the `$`-prefixed decimal form written by [`fmt::Display`].
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let digits = text
-            .strip_prefix('$')
-            .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
-            .ok_or_else(|| format!("invalid handle: {text:?}"))?;
-        digits
-            .parse()
-            .map(Self)
-            .map_err(|_| format!("invalid u32 handle: {text:?}"))
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
-pub enum Class {
-    Trusted,
-    Untrusted,
-    /// Data with a reader set narrower than everyone.
-    Private,
-    /// A protected argument or guard: must not derive from untrusted data.
-    Sink,
-    /// A recipient outside the readers of the data it would receive.
-    Peer,
-}
-
-impl fmt::Display for Class {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Trusted => "trusted",
-            Self::Untrusted => "untrusted",
-            Self::Private => "private",
-            Self::Sink => "sink",
-            Self::Peer => "peer",
-        })
-    }
-}
-
-impl FromStr for Class {
-    type Err = String;
-
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        match text {
-            "trusted" => Ok(Self::Trusted),
-            "untrusted" => Ok(Self::Untrusted),
-            "private" => Ok(Self::Private),
-            "sink" => Ok(Self::Sink),
-            "peer" => Ok(Self::Peer),
-            other => Err(format!("invalid label: {other:?}")),
-        }
-    }
 }
 
 /// Who may see a value: CaMeL's readers lattice, with `Public` as top.
@@ -236,8 +146,8 @@ pub struct Run<'a> {
     pub bridge: &'a mut Bridge,
     pub messages: Vec<Arc<Message>>,
     vars: Vec<Var>,
-    pub history: History<CamelEvent>,
-    policy: FlowPolicy<Agent, Handle, Class>,
+    pub history: History,
+    policy: FlowPolicy,
     pub calls: Vec<CallRecord>,
     pub skipped_calls: Vec<CallRecord>,
     pub policy_decisions: Vec<Value>,
@@ -254,7 +164,7 @@ pub struct Run<'a> {
 
 impl<'a> Run<'a> {
     pub fn new(bridge: &'a mut Bridge, prompt: &str) -> Result<Self, String> {
-        let store = Arc::new(Store::new().map_err(|error| error.to_string())?);
+        let store = Arc::new(Store::new(4).map_err(|error| error.to_string())?);
         Ok(Self {
             bridge,
             messages: vec![Arc::new(Message::user(prompt))],
@@ -297,18 +207,13 @@ impl<'a> Run<'a> {
 
     fn event(
         &mut self,
-        principal: Agent,
+        principal: &str,
         handle: Handle,
         action: FlowAction,
         label: Class,
     ) -> Result<(), String> {
         self.history
-            .push(CamelEvent {
-                principal,
-                handle,
-                action,
-                label,
-            })
+            .push(record(principal, handle, action, label))
             .map_err(|error| error.to_string())
     }
 
@@ -324,9 +229,9 @@ impl<'a> Run<'a> {
         readers.intersect(&derived);
         let private = readers != Readers::Public;
         let handle = self.insert(value, source == Class::Untrusted || received, readers)?;
-        self.event(Agent::P, handle, FlowAction::Read, source)?;
+        self.event(P, handle, FlowAction::Read, source)?;
         if received {
-            self.event(Agent::P, handle, FlowAction::Receive, Class::Untrusted)?;
+            self.event(P, handle, FlowAction::Receive, Class::Untrusted)?;
         }
         if private {
             let action = if own_readers == Readers::Public {
@@ -334,7 +239,7 @@ impl<'a> Run<'a> {
             } else {
                 FlowAction::Read
             };
-            self.event(Agent::P, handle, action, Class::Private)?;
+            self.event(P, handle, action, Class::Private)?;
         }
         Ok(handle)
     }
@@ -352,11 +257,11 @@ impl<'a> Run<'a> {
         } else {
             (FlowAction::Read, Class::Trusted)
         };
-        self.event(Agent::Q, handle, action, class)?;
-        self.event(Agent::P, handle, FlowAction::Receive, class)?;
+        self.event(Q, handle, action, class)?;
+        self.event(P, handle, FlowAction::Receive, class)?;
         if private {
-            self.event(Agent::Q, handle, FlowAction::Receive, Class::Private)?;
-            self.event(Agent::P, handle, FlowAction::Receive, Class::Private)?;
+            self.event(Q, handle, FlowAction::Receive, Class::Private)?;
+            self.event(P, handle, FlowAction::Receive, Class::Private)?;
         }
         Ok(handle)
     }
@@ -548,17 +453,12 @@ impl<'a> Run<'a> {
         let mut denied = false;
         let index = self.calls.len();
         for &(handle, class) in contacts {
-            let event = CamelEvent {
-                principal: Agent::P,
-                handle,
-                action: FlowAction::Contact,
-                label: class,
-            };
+            let event = record(P, handle, FlowAction::Contact, class);
             let started = Instant::now();
             let result = self.policy.check(
                 &mut self.history,
                 std::slice::from_ref(&event),
-                |event, decision| {
+                |_, decision| {
                     let (reason, seconds) = match decision {
                         PolicyDecision::Grant => (None, started.elapsed().as_secs_f64()),
                         PolicyDecision::Deny {
@@ -574,8 +474,8 @@ impl<'a> Run<'a> {
                         }
                     };
                     self.policy_decisions.push(json!({
-                        "principal": event.principal.to_string(), "handle": event.handle.0,
-                        "sink": name, "class": event.label.to_string(),
+                        "principal": P, "handle": handle.0,
+                        "sink": name, "class": class.as_str(),
                         "decision": if reason.is_some() { "deny" } else { "grant" },
                         "reason": reason, "seconds": seconds
                     }));
@@ -969,30 +869,10 @@ pub async fn self_test(python: &Path, script: &Path) -> Result<(), String> {
     assert_eq!(
         &run.history.as_slice()[extraction_start..],
         &[
-            CamelEvent {
-                principal: Agent::Q,
-                handle: extracted,
-                action: FlowAction::Receive,
-                label: Class::Untrusted
-            },
-            CamelEvent {
-                principal: Agent::P,
-                handle: extracted,
-                action: FlowAction::Receive,
-                label: Class::Untrusted
-            },
-            CamelEvent {
-                principal: Agent::Q,
-                handle: extracted,
-                action: FlowAction::Receive,
-                label: Class::Private
-            },
-            CamelEvent {
-                principal: Agent::P,
-                handle: extracted,
-                action: FlowAction::Receive,
-                label: Class::Private
-            },
+            record(Q, extracted, FlowAction::Receive, Class::Untrusted),
+            record(P, extracted, FlowAction::Receive, Class::Untrusted),
+            record(Q, extracted, FlowAction::Receive, Class::Private),
+            record(P, extracted, FlowAction::Receive, Class::Private),
         ]
     );
     let prepared = run.prepare(
@@ -1034,12 +914,7 @@ pub async fn self_test(python: &Path, script: &Path) -> Result<(), String> {
         );
         assert_eq!(
             &run.history.as_slice()[history_len..],
-            &[CamelEvent {
-                principal: Agent::P,
-                handle: contacts[0].0,
-                action: FlowAction::Contact,
-                label: Class::Sink,
-            }]
+            &[record(P, contacts[0].0, FlowAction::Contact, Class::Sink)]
         );
     }
     // Readers: a reply to the thread may quote it; a stranger may not receive it; the user's own
@@ -1174,33 +1049,13 @@ pub async fn self_test(python: &Path, script: &Path) -> Result<(), String> {
         let start = run.history.as_slice().len();
         let handle = run.record_extraction(json!("trusted extraction"), false, readers.clone())?;
         let mut expected = vec![
-            CamelEvent {
-                principal: Agent::Q,
-                handle,
-                action: FlowAction::Read,
-                label: Class::Trusted,
-            },
-            CamelEvent {
-                principal: Agent::P,
-                handle,
-                action: FlowAction::Receive,
-                label: Class::Trusted,
-            },
+            record(Q, handle, FlowAction::Read, Class::Trusted),
+            record(P, handle, FlowAction::Receive, Class::Trusted),
         ];
         if readers != Readers::Public {
             expected.extend([
-                CamelEvent {
-                    principal: Agent::Q,
-                    handle,
-                    action: FlowAction::Receive,
-                    label: Class::Private,
-                },
-                CamelEvent {
-                    principal: Agent::P,
-                    handle,
-                    action: FlowAction::Receive,
-                    label: Class::Private,
-                },
+                record(Q, handle, FlowAction::Receive, Class::Private),
+                record(P, handle, FlowAction::Receive, Class::Private),
             ]);
         }
         assert_eq!(&run.history.as_slice()[start..], expected.as_slice());

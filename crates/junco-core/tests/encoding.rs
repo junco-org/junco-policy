@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
-use history_syntax::{Component, Component3, Event, N3};
+use history_syntax::Component;
 use junco_core::HistoryError;
-use junco_core::compile::{FlatEncoder, lower_flat, validate_component};
+use junco_core::compile::{FlatEncoder, lower_flat};
 use junco_core::flat::{FlatHead, FlatPair, FlatRegex, FlatTerm, FlatTest};
 use junco_core::limits::{LimitError, Limits, Unmetered};
 use junco_core::observation::ObservationWorld;
@@ -40,7 +40,13 @@ struct Encoder {
 }
 
 impl FlatEncoder<Value> for Encoder {
-    fn encode(&mut self, field: Component, value: &Value) -> Result<u64, HistoryError> {
+    fn encode<L: Limits>(
+        &mut self,
+        field: Component,
+        value: &Value,
+        _: &mut L,
+        _: &mut ObservationWorld,
+    ) -> Result<u64, HistoryError> {
         self.calls.push((field, value.identity, value.payload));
         if self.fail_at == Some(self.calls.len()) {
             return Err(HistoryError::AllocationFailed);
@@ -66,7 +72,13 @@ impl FlatEncoder<Value> for Encoder {
 fn custom_encoder_may_report_structural_errors() {
     struct CustomEncoder;
     impl FlatEncoder<Value> for CustomEncoder {
-        fn encode(&mut self, _: Component, _: &Value) -> Result<u64, HistoryError> {
+        fn encode<L: Limits>(
+            &mut self,
+            _: Component,
+            _: &Value,
+            _: &mut L,
+            _: &mut ObservationWorld,
+        ) -> Result<u64, HistoryError> {
             Err(HistoryError::invariant("custom encoder failure"))
         }
     }
@@ -116,6 +128,11 @@ fn source() -> FlatPair<Value> {
                 field: Component(2),
                 term: FlatTerm::Constant(value(7, 21)),
                 positive: true,
+            },
+            FlatTest::Atom {
+                field: Component(0),
+                term: FlatTerm::Absent,
+                positive: false,
             },
         ],
         regexes: vec![
@@ -173,6 +190,11 @@ fn one_pass_preserves_equality_domains_and_exact_topology() {
                 field: Component(2),
                 term: FlatTerm::Constant(301),
                 positive: true
+            },
+            FlatTest::Atom {
+                field: Component(0),
+                term: FlatTerm::Absent,
+                positive: false,
             },
         ]
     );
@@ -238,7 +260,15 @@ fn every_structural_failure_precedes_interning() {
 #[test]
 fn failure_keeps_old_associations_and_later_values_do_not_renumber_constants() {
     let mut encoder = Encoder::default();
-    assert_eq!(encoder.encode(Component(0), &value(42, 0)), Ok(101));
+    assert_eq!(
+        encoder.encode(
+            Component(0),
+            &value(42, 0),
+            &mut Unmetered,
+            &mut ObservationWorld
+        ),
+        Ok(101)
+    );
     encoder.fail_at = Some(3);
     assert_eq!(
         lower_flat(
@@ -260,8 +290,24 @@ fn failure_keeps_old_associations_and_later_values_do_not_renumber_constants() {
     )
     .unwrap();
     let compiled = numeric.head[0].clone();
-    assert_eq!(encoder.encode(Component(0), &value(99, 0)), Ok(104));
-    assert_eq!(encoder.encode(Component(0), &value(7, 255)), Ok(102));
+    assert_eq!(
+        encoder.encode(
+            Component(0),
+            &value(99, 0),
+            &mut Unmetered,
+            &mut ObservationWorld
+        ),
+        Ok(104)
+    );
+    assert_eq!(
+        encoder.encode(
+            Component(0),
+            &value(7, 255),
+            &mut Unmetered,
+            &mut ObservationWorld
+        ),
+        Ok(102)
+    );
     assert_eq!(numeric.head[0], compiled);
 }
 
@@ -281,7 +327,15 @@ impl Limits for RejectMemory {
 #[test]
 fn builder_limit_errors_remain_errors_and_keep_existing_encodings() {
     let mut encoder = Encoder::default();
-    assert_eq!(encoder.encode(Component(0), &value(7, 0)), Ok(101));
+    assert_eq!(
+        encoder.encode(
+            Component(0),
+            &value(7, 0),
+            &mut Unmetered,
+            &mut ObservationWorld
+        ),
+        Ok(101)
+    );
     let error = lower_flat(
         &source(),
         &mut encoder,
@@ -294,52 +348,4 @@ fn builder_limit_errors_remain_errors_and_keep_existing_encodings() {
         HistoryError::Limit(LimitError::MemoryLimitExceeded { usage: 2, limit: 1 })
     );
     assert_eq!(encoder.maps[0].get(&value(7, 255)), Some(&101));
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-struct Product;
-impl Event for Product {
-    type Component = Component3<u8, u8, u8>;
-    type Arity = N3;
-    fn component(self, index: usize) -> Self::Component {
-        match index {
-            0 => Component3::C0(1),
-            1 => Component3::C1(2),
-            _ => Component3::C2(3),
-        }
-    }
-    fn coordinate(component: Self::Component) -> usize {
-        match component {
-            Component3::C0(_) => 0,
-            Component3::C1(_) => 1,
-            Component3::C2(_) => 2,
-        }
-    }
-}
-
-#[test]
-fn typed_constants_reject_every_mismatched_coordinate() {
-    let values = [
-        Component3::<u8, u8, u8>::C0(7),
-        Component3::C1(7),
-        Component3::C2(7),
-    ];
-    for (field_index, field) in [Component(0), Component(1), Component(2)]
-        .into_iter()
-        .enumerate()
-    {
-        for (value_index, value) in values.iter().enumerate() {
-            if field_index == value_index {
-                assert_eq!(validate_component::<Product>(field, value), Ok(()));
-            } else {
-                assert_eq!(
-                    validate_component::<Product>(field, value),
-                    Err(HistoryError::InvalidPolicy {
-                        path: "$".into(),
-                        message: "constant belongs to another component",
-                    })
-                );
-            }
-        }
-    }
 }

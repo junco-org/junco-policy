@@ -20,6 +20,7 @@ use history_semantics::verify::refinement::{encoding, implementation, inclusion}
 use history_syntax::KeyHash;
 use history_syntax::key_hash::mix;
 use junco_core::HistoryError;
+use junco_core::flat::FlatHead;
 #[cfg(verus_keep_ghost)]
 use junco_core::observation::SmallVecSpecFns;
 #[cfg(verus_keep_ghost)]
@@ -36,7 +37,7 @@ verus! { broadcast use vstd::laws_cmp::group_laws_cmp; }
 
 // Event arity is carried by each sequence, rather than a global register count.
 
-/// Identity of an interned constant; constants of different components never share one.
+/// Zero denotes absence at every coordinate; positive ids name interned constants.
 pub(crate) type ConstId = u32;
 
 /// The declared values of one component, in declaration order, or `None` if it is infinite.
@@ -81,17 +82,26 @@ pub(crate) enum RegisterConstraint {
 
 #[verus_verify]
 impl RegisterConstraint {
-    #[verus_spec(result => ensures register_wf(result), result@ == match constant {
-        Some(v) => implementation::RegisterView::Equals(v as nat),
-        None => implementation::RegisterView::Differs(Set::empty()),
-    })]
-    fn head(constant: Option<ConstId>) -> Self {
-        match constant {
-            Some(v) => Self::Equals(v),
-            None => {
-                let empty = SmallVec::new();
-                proof! { lemma_codes(empty.view()); assert(codes(empty.view()) =~= Set::<nat>::empty()); }
-                Self::Differs(empty)
+    #[verus_spec(result => requires *head matches FlatHead::Constant(v) ==> v <= u32::MAX,
+        ensures register_wf(result), result@ == head_register(*head))]
+    fn head(head: &FlatHead<u64>) -> Self {
+        match head {
+            FlatHead::Constant(v) => Self::Equals(*v as ConstId),
+            FlatHead::Any | FlatHead::Bind => {
+                let mut excluded = SmallVec::new();
+                if matches!(head, FlatHead::Bind) {
+                    excluded.push(0);
+                }
+                proof! {
+                    lemma_codes(excluded.view());
+                    if *head is Bind {
+                        assert(excluded.view().len() == 1 && excluded.view()[0] == 0);
+                        assert(exists|i: int| 0 <= i < excluded.view().len() && excluded.view()[i] as nat == 0);
+                        assert(codes(excluded.view()) =~= set![0nat]);
+                    }
+                    else { assert(codes(excluded.view()) =~= Set::<nat>::empty()); }
+                }
+                Self::Differs(excluded)
             }
         }
     }
@@ -226,42 +236,34 @@ pub(crate) struct Constraint(pub(crate) Vec<RegisterConstraint>);
 
 #[verus_verify]
 impl Constraint {
-    /// The constraint fixing the registers that head constants pin, or `None` if some register
-    /// can take no value of its universe.
-    #[verus_spec(result => requires constants@.len() == universes@.len(),
-    1 <= constants@.len() <= history_syntax::MAX_ARITY,
-    ensures match result {
-        Some(c) => constraint_wf(c) && c@.len() == constants@.len()
-            && (forall|i: int| 0 <= i < constants@.len() ==> c.0[i]@ == match constants@[i] {
-                Some(v) => implementation::RegisterView::Equals(v as nat),
-                None => implementation::RegisterView::Differs(Set::empty()),
-            })
-            && implementation::constraint_of(c@) == inclusion::head_constraint(head_view(constants@))
-            && inclusion::satisfiable(ndomains(*universes), implementation::constraint_of(c@)),
-        None => !inclusion::satisfiable(ndomains(*universes), inclusion::head_constraint(head_view(constants@))),
-    })]
-    pub(crate) fn head(constants: &[Option<ConstId>], universes: &Universes) -> Option<Self> {
-        let mut registers = Vec::with_capacity(constants.len());
+    /// Constrain pinned values and require presence at each binding coordinate.
+    #[verus_spec(result => requires head@.len() == universes@.len(), frontend::numeric_head_wf(head@),
+        ensures match result {
+            Some(c) => constraint_wf(c) && c@.len() == head@.len()
+                && (forall|i: int| 0 <= i < head@.len() ==> c.0[i]@ == head_register(head@[i]))
+                && implementation::constraint_of(c@) == inclusion::head_constraint(frontend::pins(head@))
+                && inclusion::satisfiable(ndomains(*universes), implementation::constraint_of(c@)),
+            None => !inclusion::satisfiable(ndomains(*universes), inclusion::head_constraint(frontend::pins(head@))),
+        })]
+    pub(crate) fn head(head: &[FlatHead<u64>], universes: &Universes) -> Option<Self> {
+        let mut registers = Vec::with_capacity(head.len());
         let mut possible = true;
         let mut index = 0;
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant
-        index <= constants@.len(), registers@.len() == index,
-        constants@.len() == universes@.len(), 1 <= constants@.len() <= history_syntax::MAX_ARITY,
+        index <= head@.len(), registers@.len() == index,
+        head@.len() == universes@.len(), frontend::numeric_head_wf(head@),
         forall|i: int| 0 <= i < index ==> register_wf(registers@[i])
-            && registers@[i]@ == match constants@[i] {
-                Some(v) => implementation::RegisterView::Equals(v as nat),
-                None => implementation::RegisterView::Differs(Set::empty()),
-            },
+            && registers@[i]@ == head_register(head@[i]),
         possible == (forall|i: int| 0 <= i < index ==> register_possible(registers@[i], universes@[i])),
-        decreases constants@.len() - index))]
-        while index < constants.len() {
-            let register = RegisterConstraint::head(constants[index]);
+        decreases head@.len() - index))]
+        while index < head.len() {
+            let register = RegisterConstraint::head(&head[index]);
             possible = register.satisfiable(&universes[index]) && possible;
             registers.push(register);
             index += 1;
         }
         let constraint = Self(registers);
-        proof! { lemma_head_view(constraint, constants@); lemma_constraint_possible(constraint, *universes); }
+        proof! { lemma_head_view(constraint, head@); lemma_constraint_possible(constraint, *universes); }
         if possible { Some(constraint) } else { None }
     }
 

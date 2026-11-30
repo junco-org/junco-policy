@@ -7,11 +7,16 @@ use std::time::Instant;
 use history_semantics::CompiledRule;
 use history_semantics::policy::{action_is, last_state_change, principal_is, resource_is};
 use history_store::{History, Store};
-use history_syntax::{Comparison, ComponentPattern, Head, RegexExpr, Rule, RuleMode, TestExpr};
-use junco_policy::{Action, LockComponent, LockEvent, LockPolicy};
-use lock_policy_harness::{Agent, BYTES_PER_EVENT, PooledPath, check, entropy, granted_history};
+use history_syntax::Record;
+use history_syntax::{Comparison, Head, Pattern, RegexExpr, Rule, RuleMode, TestExpr};
+use junco_policy::{
+    Action, LockPolicy,
+    fields::{ACTION, PRINCIPAL, RESOURCE},
+};
+use lock_policy_harness::{
+    BYTES_PER_EVENT, check, entropy, granted_history, lock_parts, lock_record,
+};
 
-type E = LockEvent<Agent, PooledPath>;
 const SEED: u64 = 0x9e37_79b9_7f4a_7c15;
 const LABELS: [&str; 7] = [
     "edit_owner",
@@ -23,50 +28,50 @@ const LABELS: [&str; 7] = [
     "remove_reader",
 ];
 
-fn foreign_on_r(action: Action) -> TestExpr<E> {
+fn foreign_on_r(action: Action) -> TestExpr {
     TestExpr::and([
         resource_is(Comparison::Eq),
-        action_is(LockComponent::Action(action), Comparison::Eq),
+        action_is(action.into(), Comparison::Eq),
         principal_is(Comparison::Neq),
     ])
 }
 
-fn owned_by_other() -> RegexExpr<E> {
+fn owned_by_other() -> RegexExpr {
     let changes = [Action::Edit, Action::Release, Action::Remove];
     last_state_change(foreign_on_r(Action::Edit), stable(&changes))
 }
 
-fn read_by_other() -> RegexExpr<E> {
+fn read_by_other() -> RegexExpr {
     let changes = [Action::Read, Action::Remove];
     last_state_change(foreign_on_r(Action::Read), stable(&changes))
 }
 
-fn stale_view() -> RegexExpr<E> {
+fn stale_view() -> RegexExpr {
     last_state_change(
         foreign_on_r(Action::Edit),
         TestExpr::and([
             stable(&[Action::Edit, Action::Remove]),
             TestExpr::or([
                 resource_is(Comparison::Neq),
-                action_is(LockComponent::Action(Action::Read), Comparison::Neq),
+                action_is(Action::Read.into(), Comparison::Neq),
                 principal_is(Comparison::Neq),
             ]),
         ]),
     )
 }
 
-fn stable(changes: &[Action]) -> TestExpr<E> {
+fn stable(changes: &[Action]) -> TestExpr {
     TestExpr::or([
         resource_is(Comparison::Neq),
         TestExpr::and(
             changes
                 .iter()
-                .map(|&action| action_is(LockComponent::Action(action), Comparison::Neq)),
+                .map(|&action| action_is(action.into(), Comparison::Neq)),
         ),
     ])
 }
 
-fn rules(store: &Arc<Store<E>>) -> Vec<CompiledRule<E>> {
+fn rules(store: &Arc<Store>) -> Vec<CompiledRule> {
     [
         (Action::Edit, owned_by_other()),
         (Action::Release, owned_by_other()),
@@ -83,9 +88,9 @@ fn rules(store: &Arc<Store<E>>) -> Vec<CompiledRule<E>> {
             Rule::new(
                 RuleMode::Forbid,
                 Head::new([
-                    ComponentPattern::Variable("p".to_owned()),
-                    ComponentPattern::Constant(LockComponent::Action(action)),
-                    ComponentPattern::Variable("r".to_owned()),
+                    (PRINCIPAL, Pattern::Variable("p".to_owned())),
+                    (ACTION, Pattern::constant(action)),
+                    (RESOURCE, Pattern::Variable("r".to_owned())),
                 ]),
                 tail,
             ),
@@ -95,7 +100,7 @@ fn rules(store: &Arc<Store<E>>) -> Vec<CompiledRule<E>> {
     .collect()
 }
 
-fn counters(rule: &CompiledRule<E>) -> [usize; 6] {
+fn counters(rule: &CompiledRule) -> [usize; 6] {
     let c = rule.work_counters();
     [
         c.events,
@@ -135,9 +140,9 @@ fn fit(xs: &[f64], ys: &[f64]) -> (f64, f64) {
     (xy / xx, if yy == 0.0 { 0.0 } else { xy * xy / (xx * yy) })
 }
 
-fn measure(label: &str, events: &[E], store: &Arc<Store<E>>, repeats: usize) -> String {
+fn measure(label: &str, events: &[Record], store: &Arc<Store>, repeats: usize) -> String {
     let n = events.len();
-    let mut policy = LockPolicy::new(Arc::clone(store)).expect("policy compiles");
+    let policy = LockPolicy::new(Arc::clone(store)).expect("policy compiles");
     let mut rules = rules(store);
     let mut samples = vec![Sample::default(); n * repeats];
     let mut totals = vec![0_u64; repeats];
@@ -146,7 +151,7 @@ fn measure(label: &str, events: &[E], store: &Arc<Store<E>>, repeats: usize) -> 
         for (k, e) in events.iter().enumerate() {
             let s = &mut samples[k * repeats + r];
             let t = Instant::now();
-            let granted = check(&mut policy, &h, e).expect("decision");
+            let granted = check(&policy, &h, e).expect("decision");
             s.check = t.elapsed().as_nanos().try_into().unwrap();
             assert!(granted, "{label}: denied at replay {r}, k={k}");
             let mut violated = false;
@@ -167,7 +172,7 @@ fn measure(label: &str, events: &[E], store: &Arc<Store<E>>, repeats: usize) -> 
                 "{label}: composite disagrees at replay {r}, k={k}"
             );
             let t = Instant::now();
-            h.push(*e).expect("append");
+            h.push(e.clone()).expect("append");
             s.push = t.elapsed().as_nanos().try_into().unwrap();
             if k < 1024 {
                 *total += s.check + s.push;
@@ -198,8 +203,9 @@ fn measure(label: &str, events: &[E], store: &Arc<Store<E>>, repeats: usize) -> 
         let med = percentile(window.iter().map(|s| s.check), 50);
         let pairs: HashSet<_> = events[start..start + width]
             .iter()
-            .filter(|e| e.action != Action::Read)
-            .map(|e| (e.principal, e.resource))
+            .map(lock_parts)
+            .filter(|(_, action, _)| *action != Action::Read)
+            .map(|(principal, _, resource)| (principal, resource))
             .collect();
         write!(
             out,
@@ -233,7 +239,7 @@ fn measure(label: &str, events: &[E], store: &Arc<Store<E>>, repeats: usize) -> 
         let check_mean = window.iter().map(|s| s.check).sum::<u64>() as f64 / window.len() as f64;
         let read_fraction = events[start..start + width]
             .iter()
-            .filter(|e| e.action == Action::Read)
+            .filter(|e| lock_parts(e).1 == Action::Read)
             .count() as f64
             / width as f64;
         write!(out, ",{check_mean:.3},{read_fraction:.4}").unwrap();
@@ -287,11 +293,10 @@ fn measure(label: &str, events: &[E], store: &Arc<Store<E>>, repeats: usize) -> 
     for r in 0..repeats {
         let mut previous: [_; 7] = std::array::from_fn(|_| std::collections::HashMap::new());
         for (k, e) in events.iter().enumerate() {
+            let (principal, action, resource) = lock_parts(e);
             for i in 0..7 {
-                let expected = if e.action == actions[i] {
-                    k - previous[i]
-                        .insert((e.principal, e.resource), k)
-                        .unwrap_or(0)
+                let expected = if action == actions[i] {
+                    k - previous[i].insert((principal, resource), k).unwrap_or(0)
                 } else {
                     0
                 };
@@ -335,7 +340,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     let store = Arc::clone(history.store());
     let mut csv = measure("lock trace", history.as_slice(), &store, repeats);
-    let control = vec![LockEvent::new(Agent(0), Action::Edit, PooledPath(0)); n];
+    let control = vec![lock_record(0, Action::Edit, 0); n];
     csv.push_str(&measure("control", &control, &store, repeats));
     std::fs::create_dir_all("/tmp/junco-profile")?;
     std::fs::write("/tmp/junco-profile/curve.csv", &csv)?;

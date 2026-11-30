@@ -9,69 +9,37 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use history_analysis::{
-    Components, Counterexample, Domains, Inclusion, PolicyAnalyzer, RuleId, Value,
+    Counterexample, Domains, Inclusion, PolicyAnalyzer, RuleId, Symbolic, SymbolicRecord,
 };
 use history_semantics::{PolicyDecision, TracePolicy, TraceRule};
 use history_store::{History, Store};
 use history_syntax::{
-    AtomPattern, Comparison, Component, Component2, ComponentPattern, Event, Head, N3, RegexExpr,
-    Rule, RuleMode, TestExpr,
+    AtomPattern, Comparison, Head, Pattern, Record, RegexExpr, Rule, RuleMode, TestExpr, Value,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Action {
-    Read,
-    Edit,
-    Stage,
+const ACTIONS: [&str; 3] = ["read", "edit", "stage"];
+
+fn access(principal: Option<i64>, action: &str, resource: Option<i64>) -> Record {
+    Record::new(
+        principal
+            .map(|p| ("principal", Value::int(p)))
+            .into_iter()
+            .chain([("action", Value::str(action))])
+            .chain(resource.map(|r| ("resource", Value::int(r)))),
+    )
 }
 
-const ACTIONS: [Action; 3] = [Action::Read, Action::Edit, Action::Stage];
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct Access {
-    principal: u32,
-    action: Action,
-    resource: u32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum AccessComponent {
-    Principal(u32),
-    Action(Action),
-    Resource(u32),
-}
-
-// Unverified glue: `hash_respects_eq` is a hypothesis for this type (as `event_laws` already is).
-impl history_syntax::KeyHash for AccessComponent {
-    fn key_hash(&self) -> u64 {
-        history_syntax::key_hash::hash_via_std(self)
-    }
-}
-
-impl Event for Access {
-    type Component = AccessComponent;
-    type Arity = N3;
-
-    fn component(self, index: usize) -> AccessComponent {
-        match index {
-            0 => AccessComponent::Principal(self.principal),
-            1 => AccessComponent::Action(self.action),
-            _ => AccessComponent::Resource(self.resource),
-        }
-    }
-
-    fn coordinate(component: AccessComponent) -> usize {
-        match component {
-            AccessComponent::Principal(_) => 0,
-            AccessComponent::Action(_) => 1,
-            AccessComponent::Resource(_) => 2,
-        }
-    }
+fn access_head(principal: Pattern, action: Pattern, resource: Pattern) -> Head {
+    Head::new([
+        ("principal", principal),
+        ("action", action),
+        ("resource", resource),
+    ])
 }
 
 /// The one resource constant tails mention. No tail mentions a principal constant, so candidate
 /// principal 1 stands for every principal.
-const MENTIONED: u32 = 10;
+const MENTIONED: i64 = 10;
 
 /// Random tail pairs of each kind.
 const CASES: usize = 150;
@@ -111,29 +79,23 @@ fn policy_queries_agree_with_brute_force() {
                 source.principal_register = rng.below(2) == 0;
                 source.action_register = rng.below(2) == 0;
                 source.resource_register = rng.below(2) == 0;
-                source.head = Head::new([
+                source.head = access_head(
                     if source.principal_register {
-                        ComponentPattern::variable("p")
+                        Pattern::variable("p")
                     } else {
-                        ComponentPattern::constant(AccessComponent::Principal(
-                            1 + rng.below(2) as u32,
-                        ))
+                        Pattern::constant(1 + rng.below(2) as i64)
                     },
                     if source.action_register {
-                        ComponentPattern::variable("a")
+                        Pattern::variable("a")
                     } else {
-                        ComponentPattern::constant(AccessComponent::Action(
-                            ACTIONS[rng.below(ACTIONS.len())],
-                        ))
+                        Pattern::constant(ACTIONS[rng.below(ACTIONS.len())])
                     },
                     if source.resource_register {
-                        ComponentPattern::variable("r")
+                        Pattern::variable("r")
                     } else {
-                        ComponentPattern::constant(AccessComponent::Resource(
-                            MENTIONED + rng.below(2) as u32,
-                        ))
+                        Pattern::constant(MENTIONED + rng.below(2) as i64)
                     },
-                ]);
+                );
                 let mode = if case >> index & 1 == 0 {
                     RuleMode::Forbid
                 } else {
@@ -223,10 +185,7 @@ fn complementary_modes_and_disjoint_heads_cover() {
     let setup = policy_setup();
     let read = RegexExpr::Test(TestExpr::atom(
         Comparison::Eq,
-        AtomPattern::new(
-            Component(1),
-            ComponentPattern::constant(AccessComponent::Action(Action::Read)),
-        ),
+        AtomPattern::new("action", Pattern::constant("read")),
     ));
     let mut rules = vec![
         Rule::new(RuleMode::Forbid, setup.head.clone(), RegexExpr::All),
@@ -235,13 +194,19 @@ fn complementary_modes_and_disjoint_heads_cover() {
     ];
     // Finite domains let these three disjoint heads cover the unrestricted head.
     for principal in [1, 2, 3] {
-        let mut head = setup.head.clone();
-        head.0[0] = ComponentPattern::constant(AccessComponent::Principal(principal));
+        let head = access_head(
+            Pattern::constant(principal),
+            Pattern::variable("a"),
+            Pattern::variable("r"),
+        );
         rules.push(Rule::new(RuleMode::Forbid, head, RegexExpr::All));
     }
     // A head outside the declared domain never fires, even when Require(Empty) would deny.
-    let mut impossible = setup.head.clone();
-    impossible.0[0] = ComponentPattern::constant(AccessComponent::Principal(99));
+    let impossible = access_head(
+        Pattern::constant(99),
+        Pattern::variable("a"),
+        Pattern::variable("r"),
+    );
     rules.push(Rule::new(RuleMode::Require, impossible, RegexExpr::Empty));
     let mut analyzer = PolicyAnalyzer::new(setup.domains.clone());
     let ids = rules
@@ -285,43 +250,37 @@ fn complementary_modes_and_disjoint_heads_cover() {
 /// check every admissible assignment of fresh principals in the small domain {Alice, Bob, Carol}.
 #[test]
 fn alice_bob_coverage_regression() {
-    const ALICE: u32 = 1;
-    const BOB: u32 = 2;
+    const ALICE: i64 = 1;
+    const BOB: i64 = 2;
     for finite in [true, false] {
         for history_in_r2 in [false, true] {
             let mut setup = policy_setup();
             if !finite {
                 setup.domains = Domains::infinite()
-                    .with_domain(Component(1), &ACTIONS.map(AccessComponent::Action))
+                    .with_domain("action", &ACTIONS.map(Value::str))
                     .expect("domain")
-                    .with_domain(
-                        Component(2),
-                        &[MENTIONED, MENTIONED + 1].map(AccessComponent::Resource),
-                    )
+                    .with_domain("resource", &[MENTIONED, MENTIONED + 1].map(Value::int))
                     .expect("domain");
                 setup.principal_domain = None;
             }
-            let head = Head::new([
-                ComponentPattern::variable("p"),
-                ComponentPattern::constant(AccessComponent::Action(Action::Edit)),
-                ComponentPattern::variable("r"),
-            ]);
+            let head = access_head(
+                Pattern::variable("p"),
+                Pattern::constant("edit"),
+                Pattern::variable("r"),
+            );
             let r = RegexExpr::Test(TestExpr::atom(
                 Comparison::Eq,
-                AtomPattern::new(
-                    Component(1),
-                    ComponentPattern::constant(AccessComponent::Action(Action::Read)),
-                ),
+                AtomPattern::new("action", Pattern::constant("read")),
             ));
             let rules = vec![
                 Rule::new(RuleMode::Forbid, head.clone(), r.clone()),
                 Rule::new(
                     RuleMode::Forbid,
-                    Head::new([
-                        ComponentPattern::constant(AccessComponent::Principal(ALICE)),
-                        ComponentPattern::constant(AccessComponent::Action(Action::Edit)),
-                        ComponentPattern::variable("r"),
-                    ]),
+                    access_head(
+                        Pattern::constant(ALICE),
+                        Pattern::constant("edit"),
+                        Pattern::variable("r"),
+                    ),
                     r.clone(),
                 ),
                 Rule::new(
@@ -339,14 +298,14 @@ fn alice_bob_coverage_regression() {
             if let Inclusion::Counterexample(witness) = &verdict {
                 let instances = policy_instances(&setup, witness);
                 assert!(
-                    instances
-                        .iter()
-                        .all(|(candidate, _)| candidate.principal != ALICE)
+                    instances.iter().all(
+                        |(candidate, _)| candidate.get("principal") != Some(&Value::int(ALICE))
+                    )
                 );
                 assert!(
                     instances
                         .iter()
-                        .any(|(candidate, _)| candidate.principal == BOB)
+                        .any(|(candidate, _)| candidate.get("principal") == Some(&Value::int(BOB)))
                 );
                 assert!(instances.iter().all(|(_, history)| history.len() == 1));
             }
@@ -370,20 +329,17 @@ fn alice_bob_coverage_regression() {
 
 fn policy_setup() -> Setup {
     let mut setup = Setup {
-        head: Head::new([
-            ComponentPattern::variable("p"),
-            ComponentPattern::variable("a"),
-            ComponentPattern::variable("r"),
-        ]),
+        head: access_head(
+            Pattern::variable("p"),
+            Pattern::variable("a"),
+            Pattern::variable("r"),
+        ),
         domains: Domains::infinite()
-            .with_domain(Component(0), &[1, 2, 3].map(AccessComponent::Principal))
+            .with_domain("principal", &[1, 2, 3].map(Value::int))
             .expect("domain")
-            .with_domain(Component(1), &ACTIONS.map(AccessComponent::Action))
+            .with_domain("action", &ACTIONS.map(Value::str))
             .expect("domain")
-            .with_domain(
-                Component(2),
-                &[MENTIONED, MENTIONED + 1].map(AccessComponent::Resource),
-            )
+            .with_domain("resource", &[MENTIONED, MENTIONED + 1].map(Value::int))
             .expect("domain"),
         principal_register: true,
         action_register: true,
@@ -392,25 +348,21 @@ fn policy_setup() -> Setup {
         resource_domain: Some(vec![MENTIONED, MENTIONED + 1]),
         candidates: Vec::new(),
     };
-    setup.candidates = setup.events().collect();
+    setup.candidates = setup.events();
     setup
 }
 
-fn head_matches(head: &Head<Access>, candidate: Access) -> bool {
-    fn matches<T: PartialEq>(pattern: &ComponentPattern<T>, value: T) -> bool {
-        match pattern {
-            ComponentPattern::Constant(constant) => *constant == value,
-            ComponentPattern::Variable(_) => true,
-        }
-    }
-    head.0
-        .iter()
-        .enumerate()
-        .all(|(index, pattern)| matches(pattern, candidate.component(index)))
+fn head_matches(head: &Head, candidate: &Record) -> bool {
+    head.fields().iter().all(|(field, pattern)| {
+        candidate.get(field).is_some_and(|value| match pattern {
+            Pattern::Constant(c) => c == value,
+            Pattern::Variable(_) => true,
+        })
+    })
 }
 
 /// The complete denial language at a fixed candidate, including mode and head matching.
-fn denials(rules: &[Rule<Access>], policy: &[usize], candidate: Access) -> RegexExpr<Access> {
+fn denials(rules: &[Rule], policy: &[usize], candidate: &Record) -> RegexExpr {
     RegexExpr::Union(
         policy
             .iter()
@@ -426,38 +378,39 @@ fn denials(rules: &[Rule<Access>], policy: &[usize], candidate: Access) -> Regex
 }
 
 fn runtime_denies(
-    rules: &[Rule<Access>],
+    rules: &[Rule],
     policy: &[usize],
-    history: &[Access],
-    candidate: Access,
+    history: &[Record],
+    candidate: &Record,
 ) -> bool {
-    let store = Arc::new(Store::new().unwrap());
+    let store = Arc::new(Store::new(3).unwrap());
     let rules = policy
         .iter()
         .map(|&index| TraceRule::new(rules[index].clone(), |_| (String::new(), Vec::new())))
         .collect::<Vec<_>>();
     let mut policy = TracePolicy::new(store.clone(), rules).unwrap();
-    let history = History::from_events(store, history.iter().copied()).unwrap();
-    policy.decide(&history, &candidate).unwrap() != PolicyDecision::Grant
+    let history = History::from_events(store, history.iter().cloned()).unwrap();
+    policy.decide(&history, candidate).unwrap() != PolicyDecision::Grant
 }
 
 /// Check P ⊑ Q, equivalently that P covers every rule of Q. This deliberately does not assert
 /// global shortestness: policy queries return the first failing head case/rule, not the shortest.
 fn check_policy(
     setup: &Setup,
-    rules: &[Rule<Access>],
+    rules: &[Rule],
     p: &[usize],
     q: &[usize],
-    verdict: Inclusion<Access>,
+    verdict: Inclusion,
 ) -> bool {
+    let events = setup.events();
     let brute = setup
         .candidates
         .iter()
-        .map(|&candidate| {
+        .map(|candidate| {
             let tails = [denials(rules, q, candidate), denials(rules, p, candidate)];
             let mut interpreter = Interpreter::default();
             let roots = tails.each_ref().map(|tail| interpreter.add(tail));
-            let letters = interpreter.letters(setup, candidate);
+            let letters = interpreter.letters(&events, candidate);
             let bound = bound(letters.len());
             (
                 candidate,
@@ -483,26 +436,34 @@ fn check_policy(
                 "no admissible small-domain instance: {witness:?}"
             );
             for (candidate, history) in instances {
-                let tails = [denials(rules, q, candidate), denials(rules, p, candidate)];
+                let tails = [denials(rules, q, &candidate), denials(rules, p, &candidate)];
                 let mut interpreter = Interpreter::default();
                 let roots = tails.each_ref().map(|tail| interpreter.add(tail));
                 assert!(
-                    interpreter.accepts(roots[0], &history, candidate)
-                        && !interpreter.accepts(roots[1], &history, candidate),
+                    interpreter.accepts(roots[0], &history, &candidate)
+                        && !interpreter.accepts(roots[1], &history, &candidate),
                     "source interpreter rejects {witness:?}, decoded as {candidate:?}/{history:?}: {}",
                     context(),
                 );
                 assert!(
-                    runtime_denies(rules, q, &history, candidate)
-                        && !runtime_denies(rules, p, &history, candidate),
+                    runtime_denies(rules, q, &history, &candidate)
+                        && !runtime_denies(rules, p, &history, &candidate),
                     "runtime rejects {witness:?}, decoded as {candidate:?}/{history:?}: {}",
                     context(),
                 );
                 let (_, bound, shortest) = brute
                     .iter()
-                    .find(|(searched, _, _)| *searched == candidate)
+                    .find(|(searched, _, _)| *searched == &candidate)
                     .expect("every decoded candidate is enumerated");
-                if history.len() <= *bound {
+                if q.len() == 1 {
+                    // For a single covered rule the witness is shortest in this candidate's case.
+                    assert_eq!(
+                        *shortest,
+                        (history.len() <= *bound).then_some(history.len()),
+                        "nonminimal witness {witness:?}: {}",
+                        context()
+                    );
+                } else if history.len() <= *bound {
                     assert!(
                         shortest.is_some_and(|length| length <= history.len()),
                         "brute force misses {witness:?}: {}",
@@ -519,29 +480,22 @@ fn check_policy(
 /// Declared components must decode to declared constants. Only the unrestricted regression
 /// uses fresh principals; Alice is its only known principal, so enumerate all injective choices
 /// for its fresh numbers from {Bob, Carol}, shared consistently by candidate and history.
-fn policy_instances(setup: &Setup, witness: &Counterexample<Access>) -> Vec<(Access, Vec<Access>)> {
-    if setup.principal_domain.is_some() {
-        return vec![(
-            setup.concrete(&witness.candidate),
-            witness
-                .history
-                .iter()
-                .map(|event| setup.concrete(event))
-                .collect(),
-        )];
-    }
+fn policy_instances(setup: &Setup, witness: &Counterexample) -> Vec<(Record, Vec<Record>)> {
     let mut fresh = Vec::new();
     for event in std::iter::once(&witness.candidate).chain(&witness.history) {
-        if let Value::Fresh(number) = event.values[0]
-            && !fresh.contains(&number)
-        {
-            fresh.push(number);
+        for (f, value) in &event.0 {
+            if f == "principal"
+                && let Symbolic::Fresh(n) = value
+                && !fresh.contains(n)
+            {
+                fresh.push(*n);
+            }
         }
     }
     fn assignments(
-        fresh: &[usize],
-        current: &mut HashMap<usize, u32>,
-        result: &mut Vec<HashMap<usize, u32>>,
+        fresh: &[u64],
+        current: &mut HashMap<u64, i64>,
+        result: &mut Vec<HashMap<u64, i64>>,
     ) {
         let Some((&number, rest)) = fresh.split_first() else {
             result.push(current.clone());
@@ -560,13 +514,7 @@ fn policy_instances(setup: &Setup, witness: &Counterexample<Access>) -> Vec<(Acc
     choices
         .into_iter()
         .map(|choice| {
-            let decode = |event: &Components<Access>| {
-                let mut event = event.clone();
-                if let Value::Fresh(number) = event.values[0] {
-                    event.values[0] = Value::Constant(AccessComponent::Principal(choice[&number]));
-                }
-                setup.concrete(&event)
-            };
+            let decode = |e: &SymbolicRecord| setup.concrete(e, |n| choice[&n]);
             (
                 decode(&witness.candidate),
                 witness.history.iter().map(decode).collect(),
@@ -577,24 +525,37 @@ fn policy_instances(setup: &Setup, witness: &Counterexample<Access>) -> Vec<(Acc
 
 /// Decides `left ⊑ right` and `right ⊑ left` under `setup`, checks both verdicts against brute
 /// force, and returns whether each holds.
-fn check(setup: &Setup, left: &RegexExpr<Access>, right: &RegexExpr<Access>) -> [bool; 2] {
+fn check(setup: &Setup, left: &RegexExpr, right: &RegexExpr) -> [bool; 2] {
     let tails = [left, right];
     let mut interpreter = Interpreter::default();
     let roots = tails.map(|tail| interpreter.add(tail));
     // Per candidate, the length bound and, per direction, the shortest history within it in one
     // tail and not the other. Both depend on the candidate only through its letters.
     let mut searched = HashMap::new();
+    let events = setup.events();
     let brute = setup
         .candidates
         .iter()
-        .map(|&candidate| {
-            let mut letters = interpreter.letters(setup, candidate);
-            letters.sort_unstable();
-            let (bound, shortest) = *searched.entry(letters).or_insert_with_key(|letters| {
-                let bound = bound(letters.len());
-                (bound, interpreter.shortest(roots, letters, bound))
-            });
-            (candidate, bound, shortest)
+        .flat_map(|candidate| {
+            let mut search = |mut letters: Vec<Vec<bool>>| {
+                letters.sort_unstable();
+                let (bound, shortest) = *searched.entry(letters).or_insert_with_key(|letters| {
+                    let bound = bound(letters.len());
+                    (bound, interpreter.shortest(roots, letters, bound))
+                });
+                (candidate, bound, shortest)
+            };
+            let all = search(interpreter.letters(&events, candidate));
+            // Absences may enlarge the alphabet and reduce its budgeted depth. Keep the
+            // original depth for histories in which every field is present.
+            let dense = if setup.principal_domain.is_none() || setup.resource_domain.is_none() {
+                let letters =
+                    interpreter.letters(events.iter().filter(|e| e.fields().len() == 3), candidate);
+                (bound(letters.len()) > all.1).then(|| search(letters))
+            } else {
+                None
+            };
+            std::iter::once(all).chain(dense)
         })
         .collect::<Vec<_>>();
 
@@ -618,21 +579,21 @@ fn check(setup: &Setup, left: &RegexExpr<Access>, right: &RegexExpr<Access>) -> 
                 true
             }
             Inclusion::Counterexample(counterexample) => {
-                let candidate = setup.concrete(&counterexample.candidate);
+                let candidate = setup.concrete(&counterexample.candidate, fresh_int);
                 let history = counterexample
                     .history
                     .iter()
-                    .map(|components| setup.concrete(components))
+                    .map(|components| setup.concrete(components, fresh_int))
                     .collect::<Vec<_>>();
                 assert!(
-                    interpreter.accepts(roots[direction], &history, candidate)
-                        && !interpreter.accepts(roots[1 - direction], &history, candidate),
+                    interpreter.accepts(roots[direction], &history, &candidate)
+                        && !interpreter.accepts(roots[1 - direction], &history, &candidate),
                     "{counterexample:?} does not fail: {}",
                     context()
                 );
                 assert!(
-                    setup.denied(smaller, &history, candidate)
-                        && !setup.denied(larger, &history, candidate),
+                    setup.denied(smaller, &history, &candidate)
+                        && !setup.denied(larger, &history, &candidate),
                     "the runtime disagrees on {counterexample:?}: {}",
                     context()
                 );
@@ -694,19 +655,19 @@ impl Rng {
 /// A head, declared domains, and the concrete values the brute force ranges over.
 #[derive(Debug)]
 struct Setup {
-    head: Head<Access>,
-    domains: Domains<Access>,
+    head: Head,
+    domains: Domains,
     /// Whether the head binds the principal.
     principal_register: bool,
     /// Whether the head binds the action, so tails may compare actions with the candidate's.
     action_register: bool,
     /// Whether the head binds the resource, so tails may compare resources with the candidate's.
     resource_register: bool,
-    principal_domain: Option<Vec<u32>>,
-    resource_domain: Option<Vec<u32>>,
+    principal_domain: Option<Vec<i64>>,
+    resource_domain: Option<Vec<i64>>,
     /// Candidates that the head matches, one per way their components can compare with the
     /// constants and the declared values.
-    candidates: Vec<Access>,
+    candidates: Vec<Record>,
 }
 
 impl Setup {
@@ -723,41 +684,34 @@ impl Setup {
         ][rng.below(4)]
         .clone();
         let mut domains = Domains::infinite()
-            .with_domain(Component(1), &ACTIONS.map(AccessComponent::Action))
+            .with_domain("action", &ACTIONS.map(Value::str))
             .expect("domain");
-        if let Some(values) = &principal_domain {
-            let values: Vec<_> = values
-                .iter()
-                .copied()
-                .map(AccessComponent::Principal)
-                .collect();
-            domains = domains.with_domain(Component(0), &values).expect("domain");
+        for (field, domain) in [
+            ("principal", &principal_domain),
+            ("resource", &resource_domain),
+        ] {
+            if let Some(values) = domain {
+                let values: Vec<_> = values.iter().copied().map(Value::int).collect();
+                domains = domains.with_domain(field, &values).expect("domain");
+            }
         }
-        if let Some(values) = &resource_domain {
-            let values: Vec<_> = values
-                .iter()
-                .copied()
-                .map(AccessComponent::Resource)
-                .collect();
-            domains = domains.with_domain(Component(2), &values).expect("domain");
-        }
-        let head = Head::new([
-            ComponentPattern::variable("p"),
+        let head = access_head(
+            Pattern::variable("p"),
             if action_register {
-                ComponentPattern::variable("a")
+                Pattern::variable("a")
             } else {
-                ComponentPattern::constant(AccessComponent::Action(Action::Edit))
+                Pattern::constant("edit")
             },
             if resource_register {
-                ComponentPattern::variable("r")
+                Pattern::variable("r")
             } else {
-                ComponentPattern::constant(AccessComponent::Resource(MENTIONED))
+                Pattern::constant(MENTIONED)
             },
-        ]);
+        );
         let actions = if action_register {
-            ACTIONS.to_vec()
+            &ACTIONS[..]
         } else {
-            vec![Action::Edit]
+            &["edit"][..]
         };
         let resources = resource_domain
             .clone()
@@ -768,11 +722,9 @@ impl Setup {
         let candidates = actions
             .iter()
             .flat_map(|&action| {
-                resources.iter().map(move |&resource| Access {
-                    principal: 1,
-                    action,
-                    resource,
-                })
+                resources
+                    .iter()
+                    .map(move |&resource| access(Some(1), action, Some(resource)))
             })
             .collect();
         Self {
@@ -787,27 +739,31 @@ impl Setup {
         }
     }
 
-    /// Every concrete event the brute force considers: each declared value of a finite
-    /// component, and otherwise the constants, the candidates' values and one more.
-    fn events(&self) -> impl Iterator<Item = Access> + '_ {
-        let principals = self.principal_domain.clone().unwrap_or_else(|| vec![1, 2]);
-        let resources = self
-            .resource_domain
-            .clone()
-            .unwrap_or_else(|| vec![MENTIONED, 11, 12]);
-        principals.into_iter().flat_map(move |principal| {
-            let resources = resources.clone();
-            ACTIONS.into_iter().flat_map(move |action| {
-                resources.clone().into_iter().map(move |resource| Access {
-                    principal,
-                    action,
-                    resource,
-                })
-            })
-        })
+    /// One representative per observable value, including absence on open fields.
+    fn events(&self) -> Vec<Record> {
+        fn options(domain: Option<&[i64]>, open: &[i64]) -> Vec<Option<i64>> {
+            domain
+                .unwrap_or(open)
+                .iter()
+                .copied()
+                .map(Some)
+                .chain(domain.is_none().then_some(None))
+                .collect()
+        }
+        let principals = options(self.principal_domain.as_deref(), &[1, 2]);
+        let resources = options(self.resource_domain.as_deref(), &[MENTIONED, 11, 12]);
+        let mut events = Vec::new();
+        for principal in principals {
+            for action in ACTIONS {
+                for &resource in &resources {
+                    events.push(access(principal, action, resource));
+                }
+            }
+        }
+        events
     }
 
-    fn test(&self, rng: &mut Rng, depth: usize) -> TestExpr<Access> {
+    fn test(&self, rng: &mut Rng, depth: usize) -> TestExpr {
         if depth > 0 && rng.below(3) == 0 {
             let children = vec![self.test(rng, depth - 1), self.test(rng, depth - 1)];
             return if rng.below(2) == 0 {
@@ -817,29 +773,12 @@ impl Setup {
             };
         }
         let pattern = match rng.below(6) {
-            0 if self.principal_register => {
-                AtomPattern::new(Component(0), ComponentPattern::variable("p"))
-            }
-            0 => AtomPattern::new(
-                Component(0),
-                ComponentPattern::constant(AccessComponent::Principal(1)),
-            ),
-            1 if self.action_register => {
-                AtomPattern::new(Component(1), ComponentPattern::variable("a"))
-            }
-            1 | 2 => AtomPattern::new(
-                Component(1),
-                ComponentPattern::constant(AccessComponent::Action(
-                    [Action::Read, Action::Edit][rng.below(2)],
-                )),
-            ),
-            3 if self.resource_register => {
-                AtomPattern::new(Component(2), ComponentPattern::variable("r"))
-            }
-            3 | 4 => AtomPattern::new(
-                Component(2),
-                ComponentPattern::constant(AccessComponent::Resource(MENTIONED)),
-            ),
+            0 if self.principal_register => AtomPattern::new("principal", Pattern::variable("p")),
+            0 => AtomPattern::new("principal", Pattern::constant(1)),
+            1 if self.action_register => AtomPattern::new("action", Pattern::variable("a")),
+            1 | 2 => AtomPattern::new("action", Pattern::constant(["read", "edit"][rng.below(2)])),
+            3 if self.resource_register => AtomPattern::new("resource", Pattern::variable("r")),
+            3 | 4 => AtomPattern::new("resource", Pattern::constant(MENTIONED)),
             _ if rng.below(4) == 0 => return TestExpr::False,
             _ => return TestExpr::True,
         };
@@ -851,7 +790,7 @@ impl Setup {
         TestExpr::atom(comparison, pattern)
     }
 
-    fn regex(&self, rng: &mut Rng, depth: usize) -> RegexExpr<Access> {
+    fn regex(&self, rng: &mut Rng, depth: usize) -> RegexExpr {
         if depth == 0 || rng.below(4) == 0 {
             let test = |rng: &mut Rng| RegexExpr::Test(self.test(rng, 1));
             return match rng.below(20) {
@@ -883,7 +822,7 @@ impl Setup {
     }
 
     /// Changes one random subexpression of `regex` slightly, or replaces it.
-    fn mutate(&self, rng: &mut Rng, regex: &RegexExpr<Access>) -> RegexExpr<Access> {
+    fn mutate(&self, rng: &mut Rng, regex: &RegexExpr) -> RegexExpr {
         let mut regex = regex.clone();
         match &mut regex {
             RegexExpr::Union(children)
@@ -927,7 +866,7 @@ impl Setup {
     }
 
     /// Flips one comparison of `test`, or replaces one of its leaves.
-    fn mutate_test(&self, rng: &mut Rng, test: TestExpr<Access>) -> TestExpr<Access> {
+    fn mutate_test(&self, rng: &mut Rng, test: TestExpr) -> TestExpr {
         match test {
             TestExpr::And(mut tests) if !tests.is_empty() => {
                 let index = rng.below(tests.len());
@@ -939,61 +878,62 @@ impl Setup {
                 tests[index] = self.mutate_test(rng, tests[index].clone());
                 TestExpr::Or(tests)
             }
-            atom @ TestExpr::Atom { .. } if rng.below(2) == 0 => negate(&atom),
+            atom @ TestExpr::Atom { .. } if rng.below(2) == 0 => flip(&atom),
             _ => self.test(rng, 0),
         }
     }
 
-    /// The concrete value of each component, checking it against the declared domains; fresh
-    /// values are numbered above every constant.
-    fn concrete(&self, components: &Components<Access>) -> Access {
-        assert_eq!(components.values.len(), 3);
-        let principal = match components.values[0] {
-            Value::Constant(AccessComponent::Principal(value)) => Value::Constant(value),
-            Value::Fresh(number) => Value::Fresh(number),
-            _ => panic!("principal constant has the wrong coordinate"),
-        };
-        let Value::Constant(AccessComponent::Action(action)) = components.values[1] else {
-            panic!("declared actions have no fresh values or other coordinates");
-        };
-        let resource = match components.values[2] {
-            Value::Constant(AccessComponent::Resource(value)) => Value::Constant(value),
-            Value::Fresh(number) => Value::Fresh(number),
-            _ => panic!("resource constant has the wrong coordinate"),
-        };
-        Access {
-            principal: concrete(principal, self.principal_domain.as_deref()),
-            action,
-            resource: concrete(resource, self.resource_domain.as_deref()),
+    /// Validate every declared field and instantiate each open field without filling in absences.
+    fn concrete(&self, record: &SymbolicRecord, principal_fresh: impl Fn(u64) -> i64) -> Record {
+        let result = Record::new(record.0.iter().map(|(field, value)| {
+            let value = match (field.as_str(), value) {
+                ("action", Symbolic::Constant(Value::Str(s))) if ACTIONS.contains(&s.as_str()) => {
+                    Value::str(s.as_str())
+                }
+                ("principal" | "resource", Symbolic::Constant(Value::Int(i))) => Value::int(*i),
+                ("principal", Symbolic::Fresh(n)) if self.principal_domain.is_none() => {
+                    Value::int(principal_fresh(*n))
+                }
+                ("resource", Symbolic::Fresh(n)) if self.resource_domain.is_none() => {
+                    Value::int(fresh_int(*n))
+                }
+                other => panic!("unexpected field or value: {other:?}"),
+            };
+            (field.as_str(), value)
+        }));
+        assert!(result.get("action").is_some());
+        for (field, domain) in [
+            ("principal", &self.principal_domain),
+            ("resource", &self.resource_domain),
+        ] {
+            if let Some(domain) = domain {
+                assert!(
+                    matches!(result.get(field), Some(Value::Int(i)) if domain.contains(i)),
+                    "{field} outside declared domain: {result:?}"
+                );
+            }
         }
+        result
     }
 
     /// Whether the runtime denies `candidate` after `history` by the rule forbidding `tail`.
-    fn denied(&self, tail: &RegexExpr<Access>, history: &[Access], candidate: Access) -> bool {
-        let store = Arc::new(Store::new().unwrap());
+    fn denied(&self, tail: &RegexExpr, history: &[Record], candidate: &Record) -> bool {
+        let store = Arc::new(Store::new(3).unwrap());
         let rule = Rule::new(RuleMode::Forbid, self.head.clone(), tail.clone());
         let rules = [TraceRule::new(rule, |_| (String::new(), Vec::new()))];
         let mut policy = TracePolicy::new(store.clone(), rules).unwrap();
-        let history = History::from_events(store, history.iter().copied()).unwrap();
-        policy.decide(&history, &candidate).unwrap() != PolicyDecision::Grant
+        let history = History::from_events(store, history.iter().cloned()).unwrap();
+        policy.decide(&history, candidate).unwrap() != PolicyDecision::Grant
     }
 }
 
-fn concrete(value: Value<u32>, domain: Option<&[u32]>) -> u32 {
-    match (value, domain) {
-        (Value::Constant(value), Some(domain)) => {
-            assert!(domain.contains(&value), "{value} is not declared");
-            value
-        }
-        (Value::Constant(value), None) => value,
-        (Value::Fresh(_), Some(_)) => panic!("declared components have no fresh values"),
-        (Value::Fresh(number), None) => 100 + u32::try_from(number).unwrap(),
-    }
+fn fresh_int(number: u64) -> i64 {
+    100 + i64::try_from(number).unwrap()
 }
 
 /// Rewrites random subexpressions of `regex` without changing its language.
-fn rewrite(rng: &mut Rng, regex: &RegexExpr<Access>) -> RegexExpr<Access> {
-    let mut children = |children: &[RegexExpr<Access>]| {
+fn rewrite(rng: &mut Rng, regex: &RegexExpr) -> RegexExpr {
+    let mut children = |children: &[RegexExpr]| {
         children
             .iter()
             .map(|child| rewrite(rng, child))
@@ -1015,7 +955,7 @@ fn rewrite(rng: &mut Rng, regex: &RegexExpr<Access>) -> RegexExpr<Access> {
 }
 
 /// One language-preserving rewrite at the root of `regex`.
-fn rewrite_root(rng: &mut Rng, regex: RegexExpr<Access>) -> RegexExpr<Access> {
+fn rewrite_root(rng: &mut Rng, regex: RegexExpr) -> RegexExpr {
     let not = |regex| RegexExpr::Not(Box::new(regex));
     if rng.below(4) == 0 {
         return not(not(regex));
@@ -1031,10 +971,11 @@ fn rewrite_root(rng: &mut Rng, regex: RegexExpr<Access>) -> RegexExpr<Access> {
         RegexExpr::Test(TestExpr::And(tests)) if !tests.is_empty() => {
             RegexExpr::Intersect(tests.into_iter().map(RegexExpr::Test).collect())
         }
-        // One event, and not one event failing the test.
+        // A test is disjoint from its De Morgan dual, even on a missing field
+        // where neither equality nor disequality holds.
         RegexExpr::Test(test) => RegexExpr::Intersect(vec![
-            RegexExpr::Test(TestExpr::True),
-            not(RegexExpr::Test(negate(&test))),
+            not(RegexExpr::Test(flip(&test))),
+            RegexExpr::Test(test),
         ]),
         RegexExpr::Union(children) => not(RegexExpr::Intersect(
             children.into_iter().map(not).collect(),
@@ -1071,7 +1012,7 @@ fn rewrite_root(rng: &mut Rng, regex: RegexExpr<Access>) -> RegexExpr<Access> {
     }
 }
 
-fn negate(test: &TestExpr<Access>) -> TestExpr<Access> {
+fn flip(test: &TestExpr) -> TestExpr {
     match test {
         TestExpr::True => TestExpr::False,
         TestExpr::False => TestExpr::True,
@@ -1085,19 +1026,13 @@ fn negate(test: &TestExpr<Access>) -> TestExpr<Access> {
             },
             pattern.clone(),
         ),
-        TestExpr::And(tests) => TestExpr::Or(tests.iter().map(negate).collect()),
-        TestExpr::Or(tests) => TestExpr::And(tests.iter().map(negate).collect()),
+        TestExpr::And(tests) => TestExpr::Or(tests.iter().map(flip).collect()),
+        TestExpr::Or(tests) => TestExpr::And(tests.iter().map(flip).collect()),
     }
 }
 
 /// Whether `test` holds of `event` when tail variables take the candidate's values.
-fn holds(test: &TestExpr<Access>, event: Access, candidate: Access) -> bool {
-    fn resolve<T: Copy>(pattern: &ComponentPattern<T>, register: T) -> T {
-        match pattern {
-            ComponentPattern::Constant(value) => *value,
-            ComponentPattern::Variable(_) => register,
-        }
-    }
+fn holds(test: &TestExpr, event: &Record, candidate: &Record) -> bool {
     match test {
         TestExpr::True => true,
         TestExpr::False => false,
@@ -1107,10 +1042,14 @@ fn holds(test: &TestExpr<Access>, event: Access, candidate: Access) -> bool {
             comparison,
             pattern,
         } => {
-            let coordinate = pattern.component.index();
-            let equal = event.component(coordinate)
-                == resolve(&pattern.pattern, candidate.component(coordinate));
-            equal == matches!(comparison, Comparison::Eq)
+            let expected = match &pattern.pattern {
+                Pattern::Constant(v) => Some(v),
+                Pattern::Variable(_) => candidate.get(&pattern.field),
+            };
+            event
+                .get(&pattern.field)
+                .zip(expected)
+                .is_some_and(|(v, w)| (v == w) == (*comparison == Comparison::Eq))
         }
     }
 }
@@ -1136,11 +1075,11 @@ enum Node {
 #[derive(Default)]
 struct Interpreter<'a> {
     nodes: Vec<Node>,
-    tests: Vec<&'a TestExpr<Access>>,
+    tests: Vec<&'a TestExpr>,
 }
 
 impl<'a> Interpreter<'a> {
-    fn add(&mut self, regex: &'a RegexExpr<Access>) -> usize {
+    fn add(&mut self, regex: &'a RegexExpr) -> usize {
         let node = match regex {
             RegexExpr::Empty => Node::Empty,
             RegexExpr::All => Node::All,
@@ -1240,10 +1179,14 @@ impl<'a> Interpreter<'a> {
     }
 
     /// The tests' values on each event, keeping one event per distinct assignment.
-    fn letters(&self, setup: &Setup, candidate: Access) -> Vec<Vec<bool>> {
+    fn letters<'b>(
+        &self,
+        events: impl IntoIterator<Item = &'b Record>,
+        candidate: &Record,
+    ) -> Vec<Vec<bool>> {
         let mut seen = HashSet::new();
-        setup
-            .events()
+        events
+            .into_iter()
             .map(|event| {
                 self.tests
                     .iter()
@@ -1254,9 +1197,9 @@ impl<'a> Interpreter<'a> {
             .collect()
     }
 
-    fn accepts(&self, root: usize, history: &[Access], candidate: Access) -> bool {
+    fn accepts(&self, root: usize, history: &[Record], candidate: &Record) -> bool {
         let mut stack = vec![self.column(&[], None)];
-        for &event in history {
+        for event in history {
             let truth = self
                 .tests
                 .iter()
@@ -1315,46 +1258,41 @@ impl<'a> Interpreter<'a> {
     }
 }
 
-// ===== Random small policies over `(u8, u8)` with declared domains, every pair enumerated =====
-
-/// Declared values per coordinate; every candidate and history event is enumerated from these.
-const PAIR_D0: [u8; 3] = [0, 1, 2];
-const PAIR_D1: [u8; 2] = [0, 1];
+// Random policies over two declared fields: enumerate every candidate and bounded history.
+const PAIR_FIELDS: [&str; 2] = ["x", "y"];
+const PAIR_D0: [i64; 3] = [0, 1, 2];
+const PAIR_D1: [i64; 2] = [0, 1];
 /// Longest history the brute force enumerates.
 const PAIR_BOUND: usize = 3;
 /// Random policies per query kind.
 const PAIR_CASES: usize = 30;
 
-type Pair = (u8, u8);
-type PairComponent = Component2<u8, u8>;
-
-fn pair_domains() -> Domains<Pair> {
+fn pair_domains() -> Domains {
     Domains::infinite()
-        .with_domain(Component(0), &PAIR_D0.map(Component2::C0))
+        .with_domain("x", &PAIR_D0.map(Value::int))
         .expect("domain")
-        .with_domain(Component(1), &PAIR_D1.map(Component2::C1))
+        .with_domain("y", &PAIR_D1.map(Value::int))
         .expect("domain")
 }
 
-fn pair_events() -> Vec<Pair> {
+fn pair_events() -> Vec<Record> {
     PAIR_D0
-        .iter()
-        .flat_map(|&a| PAIR_D1.iter().map(move |&b| (a, b)))
+        .into_iter()
+        .flat_map(|x| PAIR_D1.map(|y| Record::new([("x", Value::int(x)), ("y", Value::int(y))])))
         .collect()
 }
 
 /// Every history of length at most `PAIR_BOUND`, shortest first.
-fn pair_histories() -> Vec<Vec<Pair>> {
-    let events = pair_events();
+fn pair_histories(events: &[Record]) -> Vec<Vec<Record>> {
     let mut all = vec![Vec::new()];
     let mut layer = vec![Vec::new()];
     for _ in 0..PAIR_BOUND {
         layer = layer
             .iter()
-            .flat_map(|history: &Vec<Pair>| {
-                events.iter().map(move |&event| {
+            .flat_map(|history: &Vec<Record>| {
+                events.iter().map(move |event| {
                     let mut longer = history.clone();
-                    longer.push(event);
+                    longer.push(event.clone());
                     longer
                 })
             })
@@ -1364,45 +1302,43 @@ fn pair_histories() -> Vec<Vec<Pair>> {
     all
 }
 
-fn pair_constant(rng: &mut Rng, coordinate: usize) -> PairComponent {
-    if coordinate == 0 {
-        Component2::C0(PAIR_D0[rng.below(PAIR_D0.len())])
+fn pair_constant(rng: &mut Rng, field: &str) -> i64 {
+    let values = if field == "x" {
+        &PAIR_D0[..]
     } else {
-        Component2::C1(PAIR_D1[rng.below(PAIR_D1.len())])
-    }
+        &PAIR_D1[..]
+    };
+    values[rng.below(values.len())]
 }
 
-fn pair_head(rng: &mut Rng) -> Head<Pair> {
-    Head::new((0..2).map(|coordinate| {
-        if rng.below(2) == 0 {
-            ComponentPattern::variable(["x", "y"][coordinate])
+fn pair_head(rng: &mut Rng) -> Head {
+    Head::new(PAIR_FIELDS.map(|field| {
+        let pattern = if rng.below(2) == 0 {
+            Pattern::variable(field)
         } else {
-            ComponentPattern::constant(pair_constant(rng, coordinate))
-        }
+            Pattern::constant(pair_constant(rng, field))
+        };
+        (field, pattern)
     }))
 }
 
 /// A test on one coordinate; a variable is used only where the head binds one.
-fn pair_test(rng: &mut Rng, head: &Head<Pair>) -> TestExpr<Pair> {
-    let coordinate = rng.below(2);
-    let bound = matches!(head.0[coordinate], ComponentPattern::Variable(_));
-    let pattern = if bound && rng.below(2) == 0 {
-        ComponentPattern::variable(["x", "y"][coordinate])
+fn pair_test(rng: &mut Rng, head: &Head) -> TestExpr {
+    let (field, head_pattern) = &head.fields()[rng.below(head.fields().len())];
+    let pattern = if matches!(head_pattern, Pattern::Variable(_)) && rng.below(2) == 0 {
+        Pattern::variable(field.as_str())
     } else {
-        ComponentPattern::constant(pair_constant(rng, coordinate))
+        Pattern::constant(pair_constant(rng, field))
     };
     let comparison = if rng.below(2) == 0 {
         Comparison::Eq
     } else {
         Comparison::Neq
     };
-    TestExpr::atom(
-        comparison,
-        AtomPattern::new(Component(coordinate as u8), pattern),
-    )
+    TestExpr::atom(comparison, AtomPattern::new(field.as_str(), pattern))
 }
 
-fn pair_regex(rng: &mut Rng, head: &Head<Pair>, depth: usize) -> RegexExpr<Pair> {
+fn pair_regex(rng: &mut Rng, head: &Head, depth: usize) -> RegexExpr {
     if depth == 0 {
         return match rng.below(4) {
             0 => RegexExpr::Epsilon,
@@ -1423,7 +1359,7 @@ fn pair_regex(rng: &mut Rng, head: &Head<Pair>, depth: usize) -> RegexExpr<Pair>
     }
 }
 
-fn pair_rule(rng: &mut Rng) -> Rule<Pair> {
+fn pair_rule(rng: &mut Rng) -> Rule {
     let head = pair_head(rng);
     let tail = pair_regex(rng, &head, 2);
     let mode = if rng.below(2) == 0 {
@@ -1434,19 +1370,8 @@ fn pair_rule(rng: &mut Rng) -> Rule<Pair> {
     Rule::new(mode, head, tail)
 }
 
-fn pair_component(event: Pair, coordinate: usize) -> PairComponent {
-    event.component(coordinate)
-}
-
-fn pair_head_matches(head: &Head<Pair>, candidate: Pair) -> bool {
-    head.0.iter().enumerate().all(|(i, pattern)| match pattern {
-        ComponentPattern::Constant(c) => *c == pair_component(candidate, i),
-        ComponentPattern::Variable(_) => true,
-    })
-}
-
 /// `test_sem`: a variable resolves only to the candidate's binding at the same coordinate.
-fn pair_test_holds(test: &TestExpr<Pair>, head: &Head<Pair>, candidate: Pair, event: Pair) -> bool {
+fn pair_test_holds(test: &TestExpr, head: &Head, candidate: &Record, event: &Record) -> bool {
     match test {
         TestExpr::True => true,
         TestExpr::False => false,
@@ -1454,22 +1379,23 @@ fn pair_test_holds(test: &TestExpr<Pair>, head: &Head<Pair>, candidate: Pair, ev
             comparison,
             pattern,
         } => {
-            let i = pattern.component.index();
+            let field = pattern.field.as_str();
             let expected = match &pattern.pattern {
-                ComponentPattern::Constant(c) => Some(*c),
-                ComponentPattern::Variable(name) => match &head.0[i] {
-                    ComponentPattern::Variable(bound) if bound == name => {
-                        Some(pair_component(candidate, i))
-                    }
-                    _ => None,
-                },
+                Pattern::Constant(c) => Some(c),
+                Pattern::Variable(name) => {
+                    head.fields()
+                        .iter()
+                        .find(|(f, _)| f == field)
+                        .and_then(|(_, binding)| match binding {
+                            Pattern::Variable(bound) if bound == name => candidate.get(field),
+                            _ => None,
+                        })
+                }
             };
-            let actual = pair_component(event, i);
-            match (comparison, expected) {
-                (_, None) => false,
-                (Comparison::Eq, Some(value)) => actual == value,
-                (Comparison::Neq, Some(value)) => actual != value,
-            }
+            event
+                .get(field)
+                .zip(expected)
+                .is_some_and(|(v, w)| (v == w) == (*comparison == Comparison::Eq))
         }
         TestExpr::And(children) => children
             .iter()
@@ -1481,18 +1407,8 @@ fn pair_test_holds(test: &TestExpr<Pair>, head: &Head<Pair>, candidate: Pair, ev
 }
 
 /// `lang` by enumeration of the splits of `history`.
-fn pair_lang(
-    regex: &RegexExpr<Pair>,
-    head: &Head<Pair>,
-    candidate: Pair,
-    history: &[Pair],
-) -> bool {
-    fn concat(
-        children: &[RegexExpr<Pair>],
-        head: &Head<Pair>,
-        candidate: Pair,
-        history: &[Pair],
-    ) -> bool {
+fn pair_lang(regex: &RegexExpr, head: &Head, candidate: &Record, history: &[Record]) -> bool {
+    fn concat(children: &[RegexExpr], head: &Head, candidate: &Record, history: &[Record]) -> bool {
         match children.split_first() {
             None => history.is_empty(),
             Some((first, rest)) => (0..=history.len()).any(|k| {
@@ -1501,7 +1417,7 @@ fn pair_lang(
             }),
         }
     }
-    fn star(child: &RegexExpr<Pair>, head: &Head<Pair>, candidate: Pair, history: &[Pair]) -> bool {
+    fn star(child: &RegexExpr, head: &Head, candidate: &Record, history: &[Record]) -> bool {
         history.is_empty()
             || (1..=history.len()).any(|k| {
                 pair_lang(child, head, candidate, &history[..k])
@@ -1513,7 +1429,7 @@ fn pair_lang(
         RegexExpr::All => true,
         RegexExpr::Epsilon => history.is_empty(),
         RegexExpr::Test(test) => {
-            history.len() == 1 && pair_test_holds(test, head, candidate, history[0])
+            history.len() == 1 && pair_test_holds(test, head, candidate, &history[0])
         }
         RegexExpr::Union(children) => children
             .iter()
@@ -1528,8 +1444,8 @@ fn pair_lang(
 }
 
 /// `rule_violated`.
-fn pair_violated(rule: &Rule<Pair>, candidate: Pair, history: &[Pair]) -> bool {
-    pair_head_matches(&rule.head, candidate)
+fn pair_violated(rule: &Rule, candidate: &Record, history: &[Record]) -> bool {
+    head_matches(&rule.head, candidate)
         && match rule.mode {
             RuleMode::Forbid => pair_lang(&rule.tail, &rule.head, candidate, history),
             RuleMode::Require => !pair_lang(&rule.tail, &rule.head, candidate, history),
@@ -1537,23 +1453,23 @@ fn pair_violated(rule: &Rule<Pair>, candidate: Pair, history: &[Pair]) -> bool {
 }
 
 /// `policy_denies` for the rules selected by index.
-fn pair_denies(rules: &[Rule<Pair>], policy: &[usize], candidate: Pair, history: &[Pair]) -> bool {
+fn pair_denies(rules: &[Rule], policy: &[usize], candidate: &Record, history: &[Record]) -> bool {
     policy
         .iter()
         .any(|&index| pair_violated(&rules[index], candidate, history))
 }
 
 /// All domains are declared, so a witness has exactly one real instance.
-fn pair_instance(witness: &Counterexample<Pair>) -> (Pair, Vec<Pair>) {
-    fn event(components: &Components<Pair>) -> Pair {
-        let value = |index: usize| match components.values[index] {
-            Value::Constant(c) => c,
-            Value::Fresh(_) => panic!("declared components have no fresh values: {components:?}"),
-        };
-        match (value(0), value(1)) {
-            (Component2::C0(a), Component2::C1(b)) => (a, b),
-            other => panic!("components out of order: {other:?}"),
-        }
+fn pair_instance(witness: &Counterexample) -> (Record, Vec<Record>) {
+    fn event(record: &SymbolicRecord) -> Record {
+        assert_eq!(record.0.len(), 2);
+        let event = Record::new(record.0.iter().map(|(f, v)| match v {
+            Symbolic::Constant(v) => (f.as_str(), v.clone()),
+            Symbolic::Fresh(_) => panic!("declared field {f} is fresh: {record:?}"),
+        }));
+        assert!(matches!(event.get("x"), Some(Value::Int(x)) if PAIR_D0.contains(x)));
+        assert!(matches!(event.get("y"), Some(Value::Int(y)) if PAIR_D1.contains(y)));
+        event
     }
     (
         event(&witness.candidate),
@@ -1565,18 +1481,18 @@ fn pair_instance(witness: &Counterexample<Pair>) -> (Pair, Vec<Pair>) {
 /// `Holds` iff no enumerated pair `fails`; a counterexample instantiates to a pair that `fails`,
 /// and is no longer than the bound only if the brute force found a failing pair too.
 fn pair_check(
-    verdict: Inclusion<Pair>,
-    fails: impl Fn(Pair, &[Pair]) -> bool,
+    verdict: Inclusion,
+    fails: impl Fn(&Record, &[Record]) -> bool,
     context: &dyn Fn() -> String,
 ) {
-    let brute = pair_events()
-        .into_iter()
-        .flat_map(|candidate| {
-            pair_histories()
-                .into_iter()
-                .map(move |history| (candidate, history))
-        })
-        .find(|(candidate, history)| fails(*candidate, history));
+    let events = pair_events();
+    let histories = pair_histories(&events);
+    let brute = events.iter().find_map(|candidate| {
+        histories
+            .iter()
+            .find(|h| fails(candidate, h))
+            .map(|h| (candidate, h))
+    });
     match verdict {
         Inclusion::Holds => assert!(
             brute.is_none(),
@@ -1586,7 +1502,7 @@ fn pair_check(
         Inclusion::Counterexample(witness) => {
             let (candidate, history) = pair_instance(&witness);
             assert!(
-                fails(candidate, &history),
+                fails(&candidate, &history),
                 "{witness:?} decodes to {candidate:?}/{history:?}, which does not fail: {}",
                 context()
             );
@@ -1600,7 +1516,7 @@ fn pair_check(
     }
 }
 
-fn pair_setup(rng: &mut Rng, count: usize) -> (PolicyAnalyzer<Pair>, Vec<Rule<Pair>>, Vec<RuleId>) {
+fn pair_setup(rng: &mut Rng, count: usize) -> (PolicyAnalyzer, Vec<Rule>, Vec<RuleId>) {
     let rules = (0..count).map(|_| pair_rule(rng)).collect::<Vec<_>>();
     let mut analyzer = PolicyAnalyzer::new(pair_domains());
     let ids = rules
@@ -1661,17 +1577,18 @@ fn pair_tail_included_agrees_with_brute_force() {
         let right = pair_regex(&mut rng, &head, 2);
         let mut analyzer = PolicyAnalyzer::new(pair_domains());
         let verdict = analyzer.tail_included(&head, &left, &right).unwrap();
-        let fails = |c: Pair, h: &[Pair]| {
-            pair_head_matches(&head, c)
+        let fails = |c: &Record, h: &[Record]| {
+            head_matches(&head, c)
                 && pair_lang(&left, &head, c, h)
                 && !pair_lang(&right, &head, c, h)
         };
         if let Inclusion::Counterexample(witness) = &verdict {
             // Tail counterexamples have globally minimum length (`shortest`).
             let (_, history) = pair_instance(witness);
-            let shortest = pair_histories()
-                .into_iter()
-                .find(|h| pair_events().into_iter().any(|c| fails(c, h)))
+            let events = pair_events();
+            let shortest = pair_histories(&events)
+                .iter()
+                .find(|h| events.iter().any(|c| fails(c, h)))
                 .map(|h| h.len());
             assert_eq!(
                 shortest.unwrap_or(PAIR_BOUND + 1).min(history.len()),

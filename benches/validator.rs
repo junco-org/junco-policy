@@ -10,64 +10,67 @@ use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group, 
 use history_semantics::{Decision, Validator};
 use history_store::Store;
 use history_syntax::{
-    AtomPattern, Comparison, Component, ComponentPattern, Head, RegexExpr, Rule, RuleMode, TestExpr,
+    AtomPattern, Comparison, Head, Pattern, Record, RegexExpr, Rule, RuleMode, TestExpr, Value,
 };
 use junco_core::Request;
-use junco_policy::{Action, LockComponent, LockEvent};
+use junco_policy::{
+    Action,
+    fields::{ACTION, PRINCIPAL, RESOURCE},
+};
 use std::sync::Arc;
 
-/// Benchmark principal identity.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct Actor(u32);
-
-/// Benchmark resource identity.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct Path(u32);
-
-const ALICE: Actor = Actor(0);
-const CANDIDATE: Actor = Actor(1);
-const HISTORY: Actor = Actor(2);
+const ALICE: i64 = 0;
+const CANDIDATE: i64 = 1;
+const HISTORY: i64 = 2;
 /// First id of principals and resources named only by rule constants; no benchmark event carries
 /// one.
-const ABSENT_IDS: u32 = 1 << 20;
+const ABSENT_IDS: i64 = 1 << 20;
 /// First id of the high-cardinality history's unique principals and resources.
-const UNIQUE_IDS: u32 = 1 << 24;
+const UNIQUE_IDS: i64 = 1 << 24;
 
-const ROOT: Path = Path(0);
-const SRC_A: Path = Path(1);
-const A: Path = Path(2);
-const TARGET: Path = Path(3);
-const EVENT: Path = Path(4);
+const ROOT: i64 = 0;
+const SRC_A: i64 = 1;
+const A: i64 = 2;
+const TARGET: i64 = 3;
+const EVENT: i64 = 4;
 
-fn request(actor: Actor, action: Action, path: Path) -> Request<LockEvent<Actor, Path>, ()> {
-    Request::new(LockEvent::new(actor, action, path), ())
+fn request(actor: i64, action: Action, path: i64) -> Request<()> {
+    Request::new(
+        Record::new([
+            (PRINCIPAL, Value::int(actor)),
+            (ACTION, action.into()),
+            (RESOURCE, Value::int(path)),
+        ]),
+        (),
+    )
 }
 
-fn prior_edit_rule(suffix: usize) -> Rule<LockEvent<Actor, Path>> {
+fn head(actor: impl Into<String>, action: Action, target: impl Into<String>) -> Head {
+    Head::new([
+        (PRINCIPAL, Pattern::variable(actor)),
+        (ACTION, Pattern::constant(action)),
+        (RESOURCE, Pattern::variable(target)),
+    ])
+}
+
+fn prior_edit_rule(suffix: usize) -> Rule {
     let actor = format!("actor-{suffix}");
     let target = format!("target-{suffix}");
     let principal = TestExpr::atom(
         Comparison::Eq,
-        AtomPattern::new(Component(0), ComponentPattern::variable(actor.clone())),
+        AtomPattern::new(PRINCIPAL, Pattern::variable(actor.clone())),
     );
     let action = TestExpr::atom(
         Comparison::Eq,
-        AtomPattern::new(
-            Component(1),
-            ComponentPattern::constant(LockComponent::Action(Action::Edit)),
-        ),
+        AtomPattern::new(ACTION, Pattern::constant(Action::Edit)),
     );
     let resource = TestExpr::atom(
         Comparison::Eq,
-        AtomPattern::new(Component(2), ComponentPattern::variable(target.clone())),
+        AtomPattern::new(RESOURCE, Pattern::variable(target.clone())),
     );
     Rule::new(
         RuleMode::Require,
-        Head::new([
-            ComponentPattern::variable(actor),
-            ComponentPattern::constant(LockComponent::Action(Action::Release)),
-            ComponentPattern::variable(target),
-        ]),
+        head(actor, Action::Release, target),
         RegexExpr::concat([
             RegexExpr::all(),
             RegexExpr::test(TestExpr::and([principal, action, resource])),
@@ -75,42 +78,32 @@ fn prior_edit_rule(suffix: usize) -> Rule<LockEvent<Actor, Path>> {
     )
 }
 
-fn duplicate_remove_rule() -> Rule<LockEvent<Actor, Path>> {
+fn duplicate_remove_rule() -> Rule {
     let matching_remove = RegexExpr::test(TestExpr::and([
         TestExpr::atom(
             Comparison::Eq,
-            AtomPattern::new(
-                Component(1),
-                ComponentPattern::constant(LockComponent::Action(Action::Remove)),
-            ),
+            AtomPattern::new(ACTION, Pattern::constant(Action::Remove)),
         ),
         TestExpr::atom(
             Comparison::Eq,
-            AtomPattern::new(Component(2), ComponentPattern::variable("target")),
+            AtomPattern::new(RESOURCE, Pattern::variable("target")),
         ),
     ]));
     Rule::new(
         RuleMode::Forbid,
-        Head::new([
-            ComponentPattern::variable("actor"),
-            ComponentPattern::constant(LockComponent::Action(Action::Remove)),
-            ComponentPattern::variable("target"),
-        ]),
+        head("actor", Action::Remove, "target"),
         RegexExpr::concat([RegexExpr::all(), matching_remove, RegexExpr::all()]),
     )
 }
 
-fn every_resource_leaf(index: usize) -> RegexExpr<LockEvent<Actor, Path>> {
+fn every_resource_leaf(index: usize) -> RegexExpr {
     RegexExpr::star(RegexExpr::test(TestExpr::atom(
         Comparison::Neq,
-        AtomPattern::new(
-            Component(2),
-            ComponentPattern::constant(LockComponent::Resource(Path(ABSENT_IDS + index as u32))),
-        ),
+        AtomPattern::new(RESOURCE, Pattern::constant(ABSENT_IDS + index as i64)),
     )))
 }
 
-fn deeply_nested_resource_allow_all_rule(depth: usize) -> Rule<LockEvent<Actor, Path>> {
+fn deeply_nested_resource_allow_all_rule(depth: usize) -> Rule {
     assert!(depth > 0, "regex depth must be positive");
     let mut leaves = (0..depth).map(every_resource_leaf);
     let mut tail = leaves.next().expect("positive depth has one leaf");
@@ -123,32 +116,25 @@ fn deeply_nested_resource_allow_all_rule(depth: usize) -> Rule<LockEvent<Actor, 
     }
     Rule::new(
         RuleMode::Require,
-        Head::new([
-            ComponentPattern::variable("actor"),
-            ComponentPattern::constant(LockComponent::Action(Action::Release)),
-            ComponentPattern::variable("target"),
-        ]),
+        head("actor", Action::Release, "target"),
         tail,
     )
 }
 
-fn unique_read(index: usize) -> Request<LockEvent<Actor, Path>, ()> {
-    let id = UNIQUE_IDS + u32::try_from(index).expect("benchmark index fits u32");
-    request(Actor(id), Action::Read, Path(id))
+fn unique_read(index: usize) -> Request<()> {
+    let id = UNIQUE_IDS + i64::try_from(index).expect("benchmark index fits i64");
+    request(id, Action::Read, id)
 }
 
 // Each distinct star accepts every benchmark event and is stable under differentiation.
-fn every_event_leaf(index: usize) -> RegexExpr<LockEvent<Actor, Path>> {
+fn every_event_leaf(index: usize) -> RegexExpr {
     RegexExpr::star(RegexExpr::test(TestExpr::atom(
         Comparison::Neq,
-        AtomPattern::new(
-            Component(0),
-            ComponentPattern::constant(LockComponent::Principal(Actor(ABSENT_IDS + index as u32))),
-        ),
+        AtomPattern::new(PRINCIPAL, Pattern::constant(ABSENT_IDS + index as i64)),
     )))
 }
 
-fn deeply_nested_allow_all_rule(depth: usize) -> Rule<LockEvent<Actor, Path>> {
+fn deeply_nested_allow_all_rule(depth: usize) -> Rule {
     assert!(depth > 0, "regex depth must be positive");
     let mut leaves = (0..depth).map(every_event_leaf);
     let mut tail = leaves.next().expect("positive depth has one leaf");
@@ -163,37 +149,24 @@ fn deeply_nested_allow_all_rule(depth: usize) -> Rule<LockEvent<Actor, Path>> {
 
     Rule::new(
         RuleMode::Require,
-        Head::new([
-            ComponentPattern::variable("actor"),
-            ComponentPattern::constant(LockComponent::Action(Action::Release)),
-            ComponentPattern::variable("target"),
-        ]),
+        head("actor", Action::Release, "target"),
         tail,
     )
 }
 
-fn advancing_optional_rule(steps: usize) -> Rule<LockEvent<Actor, Path>> {
+fn advancing_optional_rule(steps: usize) -> Rule {
     let factors = (0..steps).map(|index| {
         RegexExpr::union([
             RegexExpr::epsilon(),
             RegexExpr::test(TestExpr::atom(
                 Comparison::Neq,
-                AtomPattern::new(
-                    Component(2),
-                    ComponentPattern::constant(LockComponent::Resource(Path(
-                        ABSENT_IDS + index as u32,
-                    ))),
-                ),
+                AtomPattern::new(RESOURCE, Pattern::constant(ABSENT_IDS + index as i64)),
             )),
         ])
     });
     Rule::new(
         RuleMode::Require,
-        Head::new([
-            ComponentPattern::variable("actor"),
-            ComponentPattern::constant(LockComponent::Action(Action::Release)),
-            ComponentPattern::variable("target"),
-        ]),
+        head("actor", Action::Release, "target"),
         RegexExpr::concat(factors),
     )
 }
@@ -204,46 +177,32 @@ fn advancing_optional_rule(steps: usize) -> Rule<LockEvent<Actor, Path>> {
 /// read. A shorter all-read history keeps adding candidate suffixes without reaching a terminal
 /// residual. The full DFA has exponentially many states even though this measured path grows
 /// linearly.
-fn growing_residual_rule(window: usize) -> Rule<LockEvent<Actor, Path>> {
+fn growing_residual_rule(window: usize) -> Rule {
     assert!(window > 0, "residual-growth window must be positive");
     let any_event = RegexExpr::test(TestExpr::true_test());
     let read = RegexExpr::test(TestExpr::atom(
         Comparison::Eq,
-        AtomPattern::new(
-            Component(1),
-            ComponentPattern::constant(LockComponent::Action(Action::Read)),
-        ),
+        AtomPattern::new(ACTION, Pattern::constant(Action::Read)),
     ));
     let factors = std::iter::once(RegexExpr::all())
         .chain(std::iter::once(read))
         .chain(std::iter::repeat_n(any_event, window + 1));
     Rule::new(
         RuleMode::Forbid,
-        Head::new([
-            ComponentPattern::variable("actor"),
-            ComponentPattern::constant(LockComponent::Action(Action::Release)),
-            ComponentPattern::variable("target"),
-        ]),
+        head("actor", Action::Release, "target"),
         RegexExpr::concat(factors),
     )
 }
 
 /// One unique absent-witness rule that forces a complete nonterminal history scan.
-fn absent_witness_rule(index: usize) -> Rule<LockEvent<Actor, Path>> {
+fn absent_witness_rule(index: usize) -> Rule {
     let absent = RegexExpr::test(TestExpr::atom(
         Comparison::Eq,
-        AtomPattern::new(
-            Component(0),
-            ComponentPattern::constant(LockComponent::Principal(Actor(ABSENT_IDS + index as u32))),
-        ),
+        AtomPattern::new(PRINCIPAL, Pattern::constant(ABSENT_IDS + index as i64)),
     ));
     Rule::new(
         RuleMode::Forbid,
-        Head::new([
-            ComponentPattern::variable("actor"),
-            ComponentPattern::constant(LockComponent::Action(Action::Release)),
-            ComponentPattern::variable("target"),
-        ]),
+        head("actor", Action::Release, "target"),
         RegexExpr::concat([RegexExpr::all(), absent, RegexExpr::all()]),
     )
 }
@@ -253,7 +212,7 @@ fn benchmark_million_event_nested_scan(criterion: &mut Criterion) {
     const HISTORY_LEN: usize = 1_000_000;
     const REGEX_DEPTH: usize = 32;
 
-    let store = Arc::new(Store::new().unwrap());
+    let store = Arc::new(Store::new(3).unwrap());
     let mut builder = Validator::builder(Arc::clone(&store));
     builder
         .add_rule(deeply_nested_allow_all_rule(REGEX_DEPTH))
@@ -291,7 +250,7 @@ fn benchmark_high_cardinality_scan(criterion: &mut Criterion) {
     const HISTORY_LEN: usize = 100_000;
     const REGEX_DEPTH: usize = 32;
 
-    let store = Arc::new(Store::new().unwrap());
+    let store = Arc::new(Store::new(3).unwrap());
     let mut builder = Validator::builder(Arc::clone(&store));
     builder
         .add_rule(deeply_nested_resource_allow_all_rule(REGEX_DEPTH))
@@ -328,7 +287,7 @@ fn benchmark_high_cardinality_scan(criterion: &mut Criterion) {
 fn benchmark_advancing_derivatives(criterion: &mut Criterion) {
     const STEPS: usize = 16;
 
-    let store = Arc::new(Store::new().unwrap());
+    let store = Arc::new(Store::new(3).unwrap());
     let mut builder = Validator::builder(Arc::clone(&store));
     builder
         .add_rule(advancing_optional_rule(STEPS))
@@ -376,7 +335,7 @@ fn benchmark_growing_residual_stress(criterion: &mut Criterion) {
                     let mut elapsed = Duration::ZERO;
                     for _ in 0..iterations {
                         let source = growing_residual_rule(window);
-                        let store = Arc::new(Store::new().unwrap());
+                        let store = Arc::new(Store::new(3).unwrap());
                         let start = Instant::now();
                         let mut builder = Validator::builder(Arc::clone(&store));
                         builder.add_rule(source).expect("stress rule is valid");
@@ -397,7 +356,7 @@ fn benchmark_growing_residual_stress(criterion: &mut Criterion) {
         .measurement_time(Duration::from_secs(3))
         .sample_size(10);
     for window in [8_usize, 16, 32, 64] {
-        let store = Arc::new(Store::new().unwrap());
+        let store = Arc::new(Store::new(3).unwrap());
         let mut builder = Validator::builder(Arc::clone(&store));
         builder
             .add_rule(growing_residual_rule(window))
@@ -453,7 +412,7 @@ fn benchmark_many_rules_stress(criterion: &mut Criterion) {
                     let mut elapsed = Duration::ZERO;
                     for _ in 0..iterations {
                         let rules = (0..rule_count).map(absent_witness_rule).collect::<Vec<_>>();
-                        let store = Arc::new(Store::new().unwrap());
+                        let store = Arc::new(Store::new(3).unwrap());
                         let start = Instant::now();
                         let mut builder = Validator::builder(Arc::clone(&store));
                         for rule in rules {
@@ -476,7 +435,7 @@ fn benchmark_many_rules_stress(criterion: &mut Criterion) {
         .measurement_time(Duration::from_secs(3))
         .sample_size(10);
     for rule_count in RULE_COUNTS {
-        let store = Arc::new(Store::new().unwrap());
+        let store = Arc::new(Store::new(3).unwrap());
         let mut builder = Validator::builder(Arc::clone(&store));
         for index in 0..rule_count {
             builder
@@ -530,9 +489,8 @@ fn benchmark_compilation(criterion: &mut Criterion) {
                 bencher.iter_custom(|iterations| {
                     let mut elapsed = Duration::ZERO;
                     for _ in 0..iterations {
-                        let rules: Vec<Rule<LockEvent<Actor, Path>>> =
-                            (0..count).map(prior_edit_rule).collect();
-                        let store = Arc::new(Store::new().unwrap());
+                        let rules: Vec<_> = (0..count).map(prior_edit_rule).collect();
+                        let store = Arc::new(Store::new(3).unwrap());
                         let start = Instant::now();
                         let mut builder = Validator::builder(Arc::clone(&store));
                         for rule in rules {
@@ -551,10 +509,7 @@ fn benchmark_compilation(criterion: &mut Criterion) {
     group.finish();
 }
 
-fn validator_with_edit_history(
-    store: Arc<Store<LockEvent<Actor, Path>>>,
-    history_len: usize,
-) -> Validator<LockEvent<Actor, Path>> {
+fn validator_with_edit_history(store: Arc<Store>, history_len: usize) -> Validator {
     let mut builder = Validator::builder(store);
     builder
         .add_rule(prior_edit_rule(0))
@@ -572,7 +527,7 @@ fn validator_with_edit_history(
 fn benchmark_history_scan(criterion: &mut Criterion) {
     let mut group = criterion.benchmark_group("history_scan");
     for history_len in [1_usize, 32, 256] {
-        let store = Arc::new(Store::new().unwrap());
+        let store = Arc::new(Store::new(3).unwrap());
         let mut validator = validator_with_edit_history(Arc::clone(&store), history_len);
         let checkpoint = validator.checkpoint();
         group.bench_with_input(
@@ -598,7 +553,7 @@ fn benchmark_history_scan(criterion: &mut Criterion) {
 }
 
 fn benchmark_denial(criterion: &mut Criterion) {
-    let store = Arc::new(Store::new().unwrap());
+    let store = Arc::new(Store::new(3).unwrap());
     let mut builder = Validator::builder(Arc::clone(&store));
     builder
         .add_rule(duplicate_remove_rule())
@@ -625,7 +580,7 @@ fn benchmark_denial(criterion: &mut Criterion) {
 fn benchmark_rollback(criterion: &mut Criterion) {
     let mut group = criterion.benchmark_group("rollback");
     for removed_events in [1_usize, 64, 1024] {
-        let store = Arc::new(Store::new().unwrap());
+        let store = Arc::new(Store::new(3).unwrap());
         group.bench_with_input(
             BenchmarkId::from_parameter(removed_events),
             &removed_events,

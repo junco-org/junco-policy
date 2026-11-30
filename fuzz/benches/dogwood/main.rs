@@ -42,10 +42,11 @@ use dogwood_language::{
     ServiceSchema, Validator, parse_trace,
 };
 use history_store::{History, Store};
-use junco_policy::{Action, LockEvent, LockPolicy};
+use history_syntax::Record;
+use junco_policy::{Action, LockPolicy};
 use lock_policy_harness::{
-    Agent, BYTES_PER_EVENT, BYTES_PER_TRACE, DETERMINISTIC_SEED, MAX_AGENT_NUMBER, MAX_FILE_NUMBER,
-    PooledPath, SEEDED_TRACE_COUNT, check, entropy, granted_history, validate_trace,
+    BYTES_PER_EVENT, BYTES_PER_TRACE, DETERMINISTIC_SEED, MAX_AGENT_NUMBER, MAX_FILE_NUMBER,
+    SEEDED_TRACE_COUNT, check, entropy, granted_history, lock_parts, lock_record, validate_trace,
 };
 
 /// Four lock actions over agent principals and path resources.
@@ -235,29 +236,30 @@ fn action_id(action: Action) -> &'static str {
 }
 
 /// A request decides; a response commits history. Construction is never timed.
-fn dogwood_event(event: &LockEvent<Agent, PooledPath>, kind: &str, ts: i64) -> Event {
-    Event::builder(&format!("Lock::Action::{}", action_id(event.action)), kind)
+fn dogwood_event(event: &Record, kind: &str, ts: i64) -> Event {
+    let (principal, action, resource) = lock_parts(event);
+    Event::builder(&format!("Lock::Action::{}", action_id(action)), kind)
         .timestamp(ts)
-        .principal_for("Lock::Agent", &event.principal.to_string())
-        .resource_for("Lock::Path", &event.resource.to_string())
+        .principal_for("Lock::Agent", &principal.to_string())
+        .resource_for("Lock::Path", &resource.to_string())
         .build()
 }
 
 struct Junco {
-    store: Arc<Store<LockEvent<Agent, PooledPath>>>,
-    policy: LockPolicy<Agent, PooledPath>,
+    store: Arc<Store>,
+    policy: LockPolicy,
 }
 
 impl Junco {
     fn lock_policy() -> Self {
-        let store = Arc::new(Store::new().expect("store"));
+        let store = Arc::new(Store::new(3).expect("store"));
         Self {
             policy: LockPolicy::new(Arc::clone(&store)).expect("lock policy compiles"),
             store,
         }
     }
 
-    fn history(&self) -> History<LockEvent<Agent, PooledPath>> {
+    fn history(&self) -> History {
         History::new(Arc::clone(&self.store)).expect("history")
     }
 }
@@ -267,7 +269,7 @@ fn replay(criterion: &mut Criterion) {
     let history = granted_history(&entropy(SEED, 1024 * BYTES_PER_EVENT), 1024)
         .expect("granted replay history");
     let dogwood = Dogwood::lock_policy();
-    let mut junco = Junco::lock_policy();
+    let junco = Junco::lock_policy();
     let mut group = criterion.benchmark_group("dogwood_replay");
     group.sampling_mode(SamplingMode::Flat);
     group.sample_size(10);
@@ -290,7 +292,7 @@ fn replay(criterion: &mut Criterion) {
         let mut prefix = junco.history();
         for (index, (event, (request, response))) in events.iter().zip(&dogwood_events).enumerate()
         {
-            assert!(check(&mut junco.policy, &prefix, event).expect("decision"));
+            assert!(check(&junco.policy, &prefix, event).expect("decision"));
             assert!(
                 authorizer
                     .is_authorized(request)
@@ -299,7 +301,7 @@ fn replay(criterion: &mut Criterion) {
                 "dogwood denies granted event {index} at length {length}"
             );
             assert!(authorizer.is_authorized(response).is_none());
-            prefix.push(*event).expect("append");
+            prefix.push(event.clone()).expect("append");
         }
         eprintln!("replay preflight: {length} granted events agree");
 
@@ -309,8 +311,8 @@ fn replay(criterion: &mut Criterion) {
                 || History::new(Arc::clone(&junco.store)).expect("history"),
                 |mut history| {
                     for event in events {
-                        assert!(check(&mut junco.policy, &history, event).expect("decision"));
-                        history.push(*event).expect("append");
+                        assert!(check(&junco.policy, &history, event).expect("decision"));
+                        history.push(event.clone()).expect("append");
                     }
                     history.len()
                 },
@@ -344,7 +346,8 @@ fn fuzz(criterion: &mut Criterion) {
         .map(|bytes| {
             let trace = validate_trace(bytes).expect("seeded trace");
             let mut candidates = Vec::with_capacity(trace.history.len() + trace.denials.len());
-            let mut denials = trace.denials.iter().peekable();
+            let count = trace.history.len() + trace.denials.len();
+            let mut denials = trace.denials.into_iter().peekable();
             for index in 0..=trace.history.len() {
                 while let Some(denial) =
                     denials.next_if(|denial| denial.granted_prefix_len == index)
@@ -352,10 +355,10 @@ fn fuzz(criterion: &mut Criterion) {
                     candidates.push((denial.event, false));
                 }
                 if index < trace.history.len() {
-                    candidates.push((trace.history.as_slice()[index], true));
+                    candidates.push((trace.history.as_slice()[index].clone(), true));
                 }
             }
-            assert_eq!(candidates.len(), trace.history.len() + trace.denials.len());
+            assert_eq!(candidates.len(), count);
             candidates
         })
         .collect();
@@ -376,7 +379,7 @@ fn fuzz(criterion: &mut Criterion) {
         })
         .collect();
     let dogwood = Dogwood::lock_policy();
-    let mut junco = Junco::lock_policy();
+    let junco = Junco::lock_policy();
     let mut total = 0;
     let mut denied = 0;
     for (trace_index, (trace, dogwood_trace)) in traces.iter().zip(&dogwood_traces).enumerate() {
@@ -385,7 +388,7 @@ fn fuzz(criterion: &mut Criterion) {
         for (index, ((event, expected), (request, response, _))) in
             trace.iter().zip(dogwood_trace).enumerate()
         {
-            let got = check(&mut junco.policy, &history, event).expect("decision");
+            let got = check(&junco.policy, &history, event).expect("decision");
             assert_eq!(
                 got, *expected,
                 "trace {trace_index} step {index}: junco for {event:?}"
@@ -399,7 +402,7 @@ fn fuzz(criterion: &mut Criterion) {
                 "trace {trace_index} step {index}: dogwood {got} != junco {expected} for {event:?}"
             );
             if *expected {
-                history.push(*event).expect("append");
+                history.push(event.clone()).expect("append");
             } else {
                 denied += 1;
             }
@@ -431,10 +434,10 @@ fn fuzz(criterion: &mut Criterion) {
             |histories| {
                 for (trace, mut history) in traces.iter().zip(histories) {
                     for (event, expected) in trace {
-                        let granted = check(&mut junco.policy, &history, event).expect("decision");
+                        let granted = check(&junco.policy, &history, event).expect("decision");
                         assert_eq!(granted, *expected);
                         if granted {
-                            history.push(*event).expect("append");
+                            history.push(event.clone()).expect("append");
                         }
                     }
                 }
@@ -603,16 +606,12 @@ fn examples(criterion: &mut Criterion) {
 
 /// First Edit/Remove/Release candidate the lock policy denies over `prefix`, in a fixed order
 /// over actions, agents and paths. `Read` has no forbid rule and is never denied.
-fn denied_candidate(
-    policy: &mut LockPolicy<Agent, PooledPath>,
-    prefix: &History<LockEvent<Agent, PooledPath>>,
-) -> Option<LockEvent<Agent, PooledPath>> {
+fn denied_candidate(policy: &LockPolicy, prefix: &History) -> Option<Record> {
     [Action::Edit, Action::Remove, Action::Release]
         .into_iter()
         .flat_map(|action| {
             (0..MAX_AGENT_NUMBER).flat_map(move |agent| {
-                (0..MAX_FILE_NUMBER)
-                    .map(move |path| LockEvent::new(Agent(agent), action, PooledPath(path)))
+                (0..MAX_FILE_NUMBER).map(move |path| lock_record(agent, action, path))
             })
         })
         .find(|candidate| !check(policy, prefix, candidate).expect("decision"))
@@ -626,10 +625,7 @@ const DENY_SEED: u64 = 0x9e37_79b9_7f4a_7c15;
 
 /// Dogwood's view of `events` as responses one second apart (65,536 s stays inside the policy's
 /// `within 24h`) and of `candidate` as the request after them.
-fn dogwood_trace(
-    events: &[LockEvent<Agent, PooledPath>],
-    candidate: &LockEvent<Agent, PooledPath>,
-) -> (Vec<Event>, Event) {
+fn dogwood_trace(events: &[Record], candidate: &Record) -> (Vec<Event>, Event) {
     let responses = events
         .iter()
         .enumerate()
@@ -667,10 +663,10 @@ fn deny(criterion: &mut Criterion) {
 
     for length in DENY_LENGTHS {
         let events = &history.as_slice()[..length];
-        let prefix = History::from_events(Arc::clone(store), events.iter().copied())
+        let prefix = History::from_events(Arc::clone(store), events.iter().cloned())
             .expect("benchmark prefix construction failed");
-        let mut policy = LockPolicy::new(Arc::clone(store)).expect("lock policy compiles");
-        let candidate = denied_candidate(&mut policy, &prefix)
+        let policy = LockPolicy::new(Arc::clone(store)).expect("lock policy compiles");
+        let candidate = denied_candidate(&policy, &prefix)
             .unwrap_or_else(|| panic!("no denied candidate at length {length}"));
         eprintln!("deny {length}: {candidate:?}");
 
@@ -688,7 +684,7 @@ fn deny(criterion: &mut Criterion) {
 
         group.bench_function(BenchmarkId::new("junco", length), |bencher| {
             bencher.iter(|| {
-                check(&mut policy, black_box(&prefix), black_box(&candidate)).expect("decision")
+                check(&policy, black_box(&prefix), black_box(&candidate)).expect("decision")
             })
         });
         if length <= DOGWOOD_MAX_LENGTH {
@@ -725,10 +721,10 @@ fn deny_cold(criterion: &mut Criterion) {
 
     for length in DENY_LENGTHS {
         let events = &history.as_slice()[..length];
-        let prefix = History::from_events(Arc::clone(store), events.iter().copied())
+        let prefix = History::from_events(Arc::clone(store), events.iter().cloned())
             .expect("benchmark prefix construction failed");
-        let mut policy = LockPolicy::new(Arc::clone(store)).expect("lock policy compiles");
-        let candidate = denied_candidate(&mut policy, &prefix)
+        let policy = LockPolicy::new(Arc::clone(store)).expect("lock policy compiles");
+        let candidate = denied_candidate(&policy, &prefix)
             .unwrap_or_else(|| panic!("no denied candidate at length {length}"));
         eprintln!("deny_cold {length}: {candidate:?}");
 
@@ -745,9 +741,7 @@ fn deny_cold(criterion: &mut Criterion) {
         group.bench_function(BenchmarkId::new("junco", length), |bencher| {
             bencher.iter_batched(
                 || prefix.try_clone().expect("history clone"),
-                |clone| {
-                    check(&mut policy, black_box(&clone), black_box(&candidate)).expect("decision")
-                },
+                |clone| check(&policy, black_box(&clone), black_box(&candidate)).expect("decision"),
                 BatchSize::PerIteration,
             )
         });

@@ -1,21 +1,18 @@
 #![deny(missing_docs)]
 //! Ownership-lock policies backed by the shared `history-semantics` engine.
 //!
-//! [`LockEvent`] carries the caller's compact principal and resource identities. [`LockPolicy`]
-//! retains the compiled seven-rule ownership-lock table.
-//! [`AgentPolicy`] decides past-time rules over classified observations; [`FlowPolicy`] tracks
-//! information flow for each principal's copy of a value. Both use the generic [`RulePolicy`].
-//! Generic DSL APIs come from `history_syntax`, histories from `history_store`, and validators from `history_semantics`.
+//! [`LockPolicy`] retains the seven ownership-lock rules. [`AgentPolicy`] and [`FlowPolicy`]
+//! apply classified-agent and information-flow rules to the same named [`Record`] format.
+//! The DSL is in `history_syntax`, histories in `history_store`, and validators in `history_semantics`.
 //!
 
+pub mod fields;
 mod model;
 mod policy;
 
-pub use model::{Action, LockComponent, LockEvent};
-pub use policy::agent::{
-    AgentAction, AgentComponent, AgentDenial, AgentEvent, AgentPolicy, AgentRule, AgentRuleSet,
-    Label,
-};
-pub use policy::flow::{FlowAction, FlowComponent, FlowDenial, FlowEvent, FlowPolicy, FlowRule};
+pub use history_syntax::{Record, Value};
+pub use model::Action;
+pub use policy::agent::{AgentAction, AgentDenial, AgentPolicy, AgentRule, AgentRuleSet};
+pub use policy::flow::{FlowAction, FlowDenial, FlowPolicy, FlowRule};
 pub use policy::lock::LockPolicy;
-pub use policy::rules::{Judged, RuleDenial, RulePolicy, RuleSet};
+pub use policy::rules::{RuleDenial, RulePolicy, RuleSet};

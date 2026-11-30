@@ -26,17 +26,16 @@
 //!   and avoiding a piece above each of that state's pieces. Inserted states are never removed,
 //!   so the search returns a shortest history within its start constraint.
 //!
-//! A component is assumed to have more values than the rules mention, unless [`Domains`] declares
-//! its values. Counterexamples name each component either by a constant or by a numbered fresh
-//! value ([`Value`]), because a generic [`Event`](history_syntax::Event) cannot be built from
-//! components.
+//! An undeclared field may be absent or take a fresh value. Declaring a finite domain
+//! requires the field to be present in every candidate and history record. A returned
+//! [`SymbolicRecord`] omits absent fields and labels present values as a constant or
+//! a numbered [`Symbolic::Fresh`] shared by occurrences at the same field.
 //!
 //! Rules are validated and lowered from borrowed inputs by
 //! [`junco_core::flatten::flatten_rule_parts`] and [`junco_core::lower_flat`], without cloning
 //! caller-owned syntax. Each search compiles one graph that may be charged 16 MiB; a search that
 //! exceeds it is reported as [`Inclusion::Exhausted`], and an index or case-product overflow as an
-//! error. The executable query contracts relate results to typed policy
-//! semantics under the documented native laws and sufficient resource-capacity preconditions.
+//! error. Query contracts relate the results to named-record policy semantics.
 
 #![no_std]
 #![cfg_attr(not(verus_keep_ghost), forbid(unsafe_code))]
@@ -70,5 +69,6 @@ pub mod verify;
 
 #[cfg(feature = "runtime")]
 pub use analyzer::{
-    Components, Counterexample, DomainError, Domains, Inclusion, PolicyAnalyzer, RuleId, Value,
+    Counterexample, DomainError, Domains, Inclusion, PolicyAnalyzer, RuleId, Symbolic,
+    SymbolicRecord,
 };

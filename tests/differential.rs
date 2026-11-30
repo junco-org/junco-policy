@@ -1,25 +1,18 @@
+mod common;
+
+use common::lock;
+use history_analysis::{Domains, Inclusion, PolicyAnalyzer, Symbolic};
 use history_semantics::Validator;
 use history_store::Store;
 use history_syntax::{
-    AtomPattern, Comparison, Component, ComponentPattern, Head, RegexExpr, Rule, RuleMode, TestExpr,
+    AtomPattern, Comparison, Head, Pattern, Record, RegexExpr, Rule, RuleMode, TestExpr, Value,
 };
 use junco_core::Request;
-use junco_policy::{Action, LockComponent, LockEvent};
+use junco_policy::{
+    Action, FlowAction,
+    fields::{ACTION, HANDLE, PRINCIPAL, RESOURCE},
+};
 use std::sync::Arc;
-
-/// Principal of committed history events versus the rule-probing candidate.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Actor {
-    History,
-    Probe,
-}
-
-/// Resource of committed history events versus the rule-probing candidate.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Path {
-    History,
-    Probe,
-}
 
 #[derive(Clone, Debug)]
 enum RefTest {
@@ -44,22 +37,29 @@ enum RefRegex {
 }
 
 /// A committed event that never matches the probe-only rule head.
-fn event(action: Action) -> LockEvent<Actor, Path> {
-    LockEvent::new(Actor::History, action, Path::History)
+fn event(action: Action) -> Record {
+    lock("history", action, "history")
 }
 
-fn eval_test(test: &RefTest, event: &LockEvent<Actor, Path>) -> bool {
+fn eval_test(test: &RefTest, event: &Record) -> bool {
     match test {
         RefTest::True => true,
         RefTest::False => false,
-        RefTest::Action(Comparison::Eq, expected) => event.action == *expected,
-        RefTest::Action(Comparison::Neq, expected) => event.action != *expected,
+        RefTest::Action(comparison, expected) => {
+            let Some(Value::Str(actual)) = event.get(ACTION) else {
+                return false;
+            };
+            match comparison {
+                Comparison::Eq => actual == expected.as_str(),
+                Comparison::Neq => actual != expected.as_str(),
+            }
+        }
         RefTest::And(children) => children.iter().all(|child| eval_test(child, event)),
         RefTest::Or(children) => children.iter().any(|child| eval_test(child, event)),
     }
 }
 
-fn accepts(regex: &RefRegex, history: &[LockEvent<Actor, Path>]) -> bool {
+fn accepts(regex: &RefRegex, history: &[Record]) -> bool {
     match regex {
         RefRegex::Empty => false,
         RefRegex::All => true,
@@ -78,7 +78,7 @@ fn accepts(regex: &RefRegex, history: &[LockEvent<Actor, Path>]) -> bool {
     }
 }
 
-fn accepts_concat(factors: &[RefRegex], history: &[LockEvent<Actor, Path>]) -> bool {
+fn accepts_concat(factors: &[RefRegex], history: &[Record]) -> bool {
     match factors {
         [] => history.is_empty(),
         [only] => accepts(only, history),
@@ -88,23 +88,20 @@ fn accepts_concat(factors: &[RefRegex], history: &[LockEvent<Actor, Path>]) -> b
     }
 }
 
-fn source_test(source: &RefTest) -> TestExpr<LockEvent<Actor, Path>> {
+fn source_test(source: &RefTest) -> TestExpr {
     match source {
         RefTest::True => TestExpr::true_test(),
         RefTest::False => TestExpr::false_test(),
         RefTest::Action(comparison, action) => TestExpr::atom(
             *comparison,
-            AtomPattern::new(
-                Component(1),
-                ComponentPattern::constant(LockComponent::Action(*action)),
-            ),
+            AtomPattern::new(ACTION, Pattern::constant(*action)),
         ),
         RefTest::And(children) => TestExpr::and(children.iter().map(source_test)),
         RefTest::Or(children) => TestExpr::or(children.iter().map(source_test)),
     }
 }
 
-fn source_regex(source: &RefRegex) -> RegexExpr<LockEvent<Actor, Path>> {
+fn source_regex(source: &RefRegex) -> RegexExpr {
     match source {
         RefRegex::Empty => RegexExpr::empty(),
         RefRegex::All => RegexExpr::all(),
@@ -184,17 +181,16 @@ impl Generator {
 ///
 /// At each prefix the probe is checked twice with `permits` (cold or suffix-resumed, then warm)
 /// against the reference interpreter; the next word event is then appended through `check`.
-fn assert_prefixes_match_reference(regex: &RefRegex, word: &[LockEvent<Actor, Path>]) {
-    let store = Arc::new(Store::new().unwrap());
-    let probe = LockEvent::new(Actor::Probe, Action::Remove, Path::Probe);
-    let mut builder = Validator::builder(Arc::clone(&store));
+fn assert_prefixes_match_reference(regex: &RefRegex, word: &[Record]) {
+    let probe = lock("probe", Action::Remove, "probe");
+    let mut builder = Validator::builder(Arc::new(Store::new(3).unwrap()));
     builder
         .add_rule(Rule::new(
             RuleMode::Require,
             Head::new([
-                ComponentPattern::constant(LockComponent::Principal(Actor::Probe)),
-                ComponentPattern::constant(LockComponent::Action(Action::Remove)),
-                ComponentPattern::constant(LockComponent::Resource(Path::Probe)),
+                (PRINCIPAL, Pattern::constant("probe")),
+                (ACTION, Pattern::constant(Action::Remove)),
+                (RESOURCE, Pattern::constant("probe")),
             ]),
             source_regex(regex),
         ))
@@ -211,7 +207,12 @@ fn assert_prefixes_match_reference(regex: &RefRegex, word: &[LockEvent<Actor, Pa
             );
         }
         if let Some(next) = word.get(split) {
-            assert!(validator.check(Request::new(*next, ())).unwrap().is_grant());
+            assert!(
+                validator
+                    .check(Request::new(next.clone(), ()))
+                    .unwrap()
+                    .is_grant()
+            );
         }
     }
 }
@@ -228,12 +229,8 @@ fn derivatives_match_an_independent_language_interpreter() {
     }
 }
 
-fn histories(max_len: usize) -> Vec<Vec<LockEvent<Actor, Path>>> {
-    fn extend(
-        prefix: &mut Vec<LockEvent<Actor, Path>>,
-        remaining: usize,
-        output: &mut Vec<Vec<LockEvent<Actor, Path>>>,
-    ) {
+fn histories(max_len: usize) -> Vec<Vec<Record>> {
+    fn extend(prefix: &mut Vec<Record>, remaining: usize, output: &mut Vec<Vec<Record>>) {
         output.push(prefix.clone());
         if remaining == 0 {
             return;
@@ -280,4 +277,65 @@ fn every_short_word_matches_the_reference_for_boundary_expressions() {
             assert_prefixes_match_reference(expression, &word);
         }
     }
+}
+
+#[test]
+fn sparse_prefixes_match_the_reference_for_both_comparisons() {
+    let sparse = Record::new([(PRINCIPAL, Value::str("history"))]);
+    let word = [event(Action::Read), sparse, event(Action::Edit)];
+    for comparison in [Comparison::Eq, Comparison::Neq] {
+        let last = RefRegex::Concat(vec![
+            RefRegex::All,
+            RefRegex::Test(RefTest::Action(comparison, Action::Read)),
+        ]);
+        assert_prefixes_match_reference(&last, &word);
+    }
+}
+
+#[test]
+fn declared_handle_presence_agrees_with_monitored_coverage() {
+    let rule = |head| Rule::new(RuleMode::Forbid, head, RegexExpr::all());
+    let all_contacts = rule(Head::new([(
+        ACTION,
+        Pattern::constant(FlowAction::Contact),
+    )]));
+    let with_handle = rule(Head::new([
+        (ACTION, Pattern::constant(FlowAction::Contact)),
+        (HANDLE, Pattern::variable("h")),
+    ]));
+    let covered = |domains| {
+        let mut analyzer = PolicyAnalyzer::new(domains);
+        let all = analyzer.add_rule(&all_contacts).unwrap();
+        let bound = analyzer.add_rule(&with_handle).unwrap();
+        analyzer.covered(all, &[bound]).unwrap()
+    };
+    let monitor = |rule: &Rule| {
+        let mut builder = Validator::builder(Arc::new(Store::new(2).unwrap()));
+        builder.add_rule(rule.clone()).unwrap();
+        builder.finish().unwrap()
+    };
+    let mut all = monitor(&all_contacts);
+    let mut bound = monitor(&with_handle);
+    let handles = [Value::int(0), Value::int(1)];
+    let finite = Domains::infinite().with_domain(HANDLE, &handles).unwrap();
+    assert_eq!(covered(finite), Inclusion::Holds);
+    for handle in handles {
+        let contact = Record::new([(ACTION, FlowAction::Contact.into()), (HANDLE, handle)]);
+        assert!(!all.permits(&contact).unwrap());
+        assert!(!bound.permits(&contact).unwrap());
+    }
+
+    let Inclusion::Counterexample(witness) = covered(Domains::infinite()) else {
+        panic!("a contact without a handle escapes the second rule");
+    };
+    assert!(witness.history.is_empty());
+    let contact = Record::new(witness.candidate.0.into_iter().map(|(field, value)| {
+        let Symbolic::Constant(value) = value else {
+            panic!("only the contact action is present");
+        };
+        (field, value)
+    }));
+    assert!(contact.get(HANDLE).is_none());
+    assert!(!all.permits(&contact).unwrap());
+    assert!(bound.permits(&contact).unwrap());
 }

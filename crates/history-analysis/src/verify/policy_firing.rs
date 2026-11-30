@@ -6,13 +6,14 @@ use vstd::prelude::*;
 
 verus! {
 
-/// The right side is an equality-only head, and every equality is structurally decided.
+/// Every head comparison, including the presence check on a binder, has been decided.
 pub(crate) open spec fn head_firing_ready(case: implementation::ConstraintView,
     head: implementation::ConstraintView) -> bool {
     case.len() == head.len()
     && forall|i: int| 0 <= i < head.len() ==> match #[trigger] head[i] {
         implementation::RegisterView::Equals(v) => case[i] is Equals || !register_sat(case[i], v),
-        implementation::RegisterView::Differs(vs) => vs == Set::<nat>::empty(),
+        implementation::RegisterView::Differs(vs) => forall|v: nat| #[trigger] vs.contains(v)
+            ==> case[i] is Equals || !register_sat(case[i], v),
     }
 }
 
@@ -42,7 +43,11 @@ pub(crate) proof fn lemma_head_firing_exact(d: encoding::NDomains,
                         implementation::RegisterView::Differs(_) => { assert(!register_sat(case[i], v)); },
                     }
                 },
-                implementation::RegisterView::Differs(_) => {},
+                implementation::RegisterView::Differs(vs) => {
+                    if let implementation::RegisterView::Differs(ds) = case[i] {
+                        assert(vs.subset_of(ds));
+                    }
+                },
             }
         }
     }
@@ -56,14 +61,16 @@ pub(crate) proof fn lemma_split_head_firing_ready(g: Constraint, operands: Opera
         forall|i: int| 0 <= i < head.len() ==> match #[trigger] head[i] {
             implementation::RegisterView::Equals(v) => operands.register[i]
                 && codes(operands.constants[i].view()).contains(v),
-            implementation::RegisterView::Differs(vs) => vs == Set::<nat>::empty(),
+            implementation::RegisterView::Differs(vs) => forall|v: nat| #[trigger] vs.contains(v)
+                ==> operands.register[i] && codes(operands.constants[i].view()).contains(v),
         },
     ensures head_firing_ready(case, head),
 {
     lemma_refined_ready(g, operands, universes, case);
     assert forall|i: int| 0 <= i < head.len() implies match #[trigger] head[i] {
         implementation::RegisterView::Equals(v) => case[i] is Equals || !register_sat(case[i], v),
-        implementation::RegisterView::Differs(vs) => vs == Set::<nat>::empty(),
+        implementation::RegisterView::Differs(vs) => forall|v: nat| #[trigger] vs.contains(v)
+            ==> case[i] is Equals || !register_sat(case[i], v),
     } by {
     }
 }

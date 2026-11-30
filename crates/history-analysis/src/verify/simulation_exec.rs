@@ -27,8 +27,8 @@ pub(crate) proof fn lemma_memo_obligations()
 {
     RegexId::lemma_key_laws();
     TestId::lemma_key_laws();
-    junco_core::verify::hypotheses::lemma_key_laws_pair::<RegexId, RegexId>();
-    junco_core::verify::hypotheses::lemma_key_laws_pair::<TestId, TestId>();
+    junco_core::verify::keys::lemma_key_laws_pair::<RegexId, RegexId>();
+    junco_core::verify::keys::lemma_key_laws_pair::<TestId, TestId>();
 }
 
 pub(crate) open spec fn semantic_le() -> spec_fn(Regex<model::Test>, Regex<model::Test>) -> bool {

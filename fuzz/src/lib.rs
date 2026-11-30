@@ -21,8 +21,9 @@ use std::sync::Arc;
 use arbitrary::Unstructured;
 use history_semantics::{PolicyDecision, PolicyError};
 use history_store::{History, Store};
+use history_syntax::Record;
 use junco_core::HistoryError;
-use junco_policy::{Action, LockEvent, LockPolicy};
+use junco_policy::{Action, LockPolicy};
 
 mod oracle;
 
@@ -69,13 +70,51 @@ impl fmt::Display for PooledPath {
     }
 }
 
+/// Encodes generated model IDs as integers and the requested action as a string.
+pub fn lock_record(agent: usize, action: Action, path: usize) -> Record {
+    use history_syntax::Value;
+    use junco_policy::fields::{ACTION, PRINCIPAL, RESOURCE};
+    Record::new([
+        (
+            PRINCIPAL,
+            Value::int(i64::try_from(agent).expect("agent ID fits i64")),
+        ),
+        (ACTION, action.into()),
+        (
+            RESOURCE,
+            Value::int(i64::try_from(path).expect("path ID fits i64")),
+        ),
+    ])
+}
+
+/// Reads the model IDs and action of a generated lock record.
+pub fn lock_parts(record: &Record) -> (Agent, Action, PooledPath) {
+    use history_syntax::Value;
+    use junco_policy::fields::{ACTION, PRINCIPAL, RESOURCE};
+    let id = |field| match record.get(field) {
+        Some(Value::Int(n)) => usize::try_from(*n).expect("nonnegative model ID"),
+        _ => panic!("expected a generated integer {field}"),
+    };
+    let Some(Value::Str(action)) = record.get(ACTION) else {
+        panic!("missing generated action")
+    };
+    let action = match action.as_str() {
+        "read" => Action::Read,
+        "edit" => Action::Edit,
+        "release" => Action::Release,
+        "remove" => Action::Remove,
+        _ => panic!("unknown generated action {action}"),
+    };
+    (Agent(id(PRINCIPAL)), action, PooledPath(id(RESOURCE)))
+}
+
 /// Runs one candidate through a retained lock policy; `true` means grant.
 ///
 /// This is the single operation the benchmark times and the trace validator gates history on.
 pub fn check(
-    policy: &mut LockPolicy<Agent, PooledPath>,
-    history: &History<LockEvent<Agent, PooledPath>>,
-    candidate: &LockEvent<Agent, PooledPath>,
+    policy: &LockPolicy,
+    history: &History,
+    candidate: &Record,
 ) -> Result<bool, HistoryError> {
     policy
         .decide(history, candidate)
@@ -103,13 +142,10 @@ pub fn entropy(seed: u64, length: usize) -> Vec<u8> {
 /// # Panics
 ///
 /// Panics if `data` is exhausted before `length` events are granted; supply more bytes.
-pub fn granted_history(
-    data: &[u8],
-    length: usize,
-) -> Result<History<LockEvent<Agent, PooledPath>>, PolicyError> {
+pub fn granted_history(data: &[u8], length: usize) -> Result<History, PolicyError> {
     let mut generator = TraceGenerator::new(data);
-    let store = Arc::new(Store::new()?);
-    let mut policy = LockPolicy::new(Arc::clone(&store))?;
+    let store = Arc::new(Store::new(3)?);
+    let policy = LockPolicy::new(Arc::clone(&store))?;
     let mut history = History::new(store)?;
     while history.len() < length {
         let Some(candidate) = generator.next_candidate() else {
@@ -118,9 +154,9 @@ pub fn granted_history(
                 history.len()
             );
         };
-        if check(&mut policy, &history, &candidate.event)? {
+        if check(&policy, &history, &candidate.event)? {
             history.push(candidate.event)?;
-            generator.record_grant(&candidate);
+            generator.record_grant(candidate.operation, candidate.file);
         }
     }
     Ok(history)
@@ -128,8 +164,8 @@ pub fn granted_history(
 
 /// One probe candidate per [`Action`] variant, each by `agent0` on the first pooled path
 /// `src/file0.txt`, paired with the lowercase action name used as the benchmark's function name.
-pub fn probe_candidates() -> [(&'static str, LockEvent<Agent, PooledPath>); 4] {
-    let probe = |action: Action| LockEvent::new(Agent(0), action, PooledPath(0));
+pub fn probe_candidates() -> [(&'static str, Record); 4] {
+    let probe = |action: Action| lock_record(0, action, 0);
     [
         ("read", probe(Action::Read)),
         ("edit", probe(Action::Edit)),
@@ -145,8 +181,8 @@ pub fn probe_candidates() -> [(&'static str, LockEvent<Agent, PooledPath>); 4] {
 /// Construction, evaluation and append failures are returned, never recorded as denials.
 pub fn validate_trace(data: &[u8]) -> Result<ValidatedTrace, PolicyError> {
     let mut generator = TraceGenerator::new(data);
-    let store = Arc::new(Store::new()?);
-    let mut policy = LockPolicy::new(Arc::clone(&store))?;
+    let store = Arc::new(Store::new(3)?);
+    let policy = LockPolicy::new(Arc::clone(&store))?;
     let mut trace = ValidatedTrace::new(store)?;
     for _ in 0..generator.step_budget() {
         let Some(candidate) = generator.next_candidate() else {
@@ -155,7 +191,7 @@ pub fn validate_trace(data: &[u8]) -> Result<ValidatedTrace, PolicyError> {
         match policy.decide(&trace.history, &candidate.event)? {
             PolicyDecision::Grant => {
                 trace.history.push(candidate.event)?;
-                generator.record_grant(&candidate);
+                generator.record_grant(candidate.operation, candidate.file);
             }
             PolicyDecision::Deny {
                 failed_precondition,
@@ -224,7 +260,7 @@ pub struct DeniedCandidate {
     /// `&trace.history.as_slice()[..granted_prefix_len]`, because a denial never mutates history.
     pub granted_prefix_len: usize,
     /// The event the policy refused.
-    pub event: LockEvent<Agent, PooledPath>,
+    pub event: Record,
     /// The denial's `failed_precondition` string, verbatim.
     pub failed_precondition: String,
 }
@@ -234,13 +270,13 @@ pub struct DeniedCandidate {
 pub struct ValidatedTrace {
     /// The granted events in order, for trace-level property checks such as
     /// [`no_surprise_violation`].
-    pub history: History<LockEvent<Agent, PooledPath>>,
+    pub history: History,
     /// Every denied candidate in generation order, for strictness analysis.
     pub denials: Vec<DeniedCandidate>,
 }
 
 impl ValidatedTrace {
-    fn new(store: Arc<Store<LockEvent<Agent, PooledPath>>>) -> Result<Self, HistoryError> {
+    fn new(store: Arc<Store>) -> Result<Self, HistoryError> {
         Ok(Self {
             history: History::new(store)?,
             denials: Vec::new(),
@@ -252,7 +288,8 @@ impl ValidatedTrace {
 #[derive(Clone, Debug)]
 struct Candidate {
     operation: GeneratedOperation,
-    event: LockEvent<Agent, PooledPath>,
+    file: PooledPath,
+    event: Record,
 }
 
 /// The previous step's unit of work: one principal, one path, and what it last did to it.
@@ -350,14 +387,17 @@ impl<'data> TraceGenerator<'data> {
             file,
         });
 
-        let event = LockEvent::new(agent, operation.action(), file);
-        Some(Candidate { operation, event })
+        let event = lock_record(agent.0, operation.action(), file.0);
+        Some(Candidate {
+            operation,
+            file,
+            event,
+        })
     }
 
     /// Applies the presence effect of a *granted* candidate.
-    fn record_grant(&mut self, candidate: &Candidate) {
-        let file = candidate.event.resource.0;
-        match candidate.operation {
+    fn record_grant(&mut self, operation: GeneratedOperation, PooledPath(file): PooledPath) {
+        match operation {
             GeneratedOperation::Create => self.exists[file] = true,
             GeneratedOperation::Delete => self.exists[file] = false,
             GeneratedOperation::Modify | GeneratedOperation::Read | GeneratedOperation::Release => {

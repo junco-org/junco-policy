@@ -21,11 +21,11 @@ pub mod history;
 pub mod keyed;
 #[cfg(feature = "runtime")]
 #[cfg_attr(docsrs, doc(cfg(feature = "runtime")))]
-pub mod store;
+pub mod record;
 #[cfg(feature = "runtime")]
 #[cfg_attr(docsrs, doc(cfg(feature = "runtime")))]
-pub mod typed;
+pub mod store;
 #[cfg(feature = "runtime")]
 pub use history::{Checkpoint, History};
 #[cfg(feature = "runtime")]
-pub use typed::Store;
+pub use record::Store;

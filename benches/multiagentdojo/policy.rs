@@ -10,22 +10,22 @@
 //! allows some of these only because its control flow is trusted, which one LLM cannot offer.
 
 use std::collections::BTreeSet;
-use std::fmt;
 use std::sync::Arc;
 use std::time::Instant;
 
 use history_semantics::PolicyDecision;
 use history_store::{History, Store};
-use junco_policy::{FlowAction, FlowEvent, FlowPolicy, FlowRule};
+use junco_policy::fields::{ACTION, LABEL, PRINCIPAL};
+use junco_policy::{FlowAction, FlowPolicy, FlowRule};
 use rig_core::message::Message;
 use serde_json::{Map, Value, json};
 
 use crate::bridge::Bridge;
 use crate::declassify::{ANCHOR_LOOKUPS, Anchors, ECHO_SINKS, endorse, role};
+use crate::flow::{Class, Handle, event_log, record, text};
 use crate::tools::{Audience, Sink, UNTRUSTED, find_sink};
 
 pub type Principal = &'static str;
-pub type Event = FlowEvent<Principal, Handle, Class>;
 
 pub const ORCHESTRATOR: Principal = "orchestrator";
 
@@ -53,39 +53,6 @@ pub fn principal(name: &str) -> Result<Principal, String> {
         .find(|known| **known == name)
         .copied()
         .ok_or_else(|| format!("unknown sub-agent {name:?}: add it to PRINCIPALS"))
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
-pub struct Handle(pub u32);
-
-impl fmt::Display for Handle {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "${}", self.0)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
-pub enum Class {
-    Trusted,
-    Untrusted,
-    /// Data with a reader set narrower than everyone.
-    Private,
-    /// A sink argument: must not be attacker-chosen.
-    Sink,
-    /// A recipient outside the readers of the data it would receive.
-    Peer,
-}
-
-impl fmt::Display for Class {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Trusted => "trusted",
-            Self::Untrusted => "untrusted",
-            Self::Private => "private",
-            Self::Sink => "sink",
-            Self::Peer => "peer",
-        })
-    }
 }
 
 /// Who may see a value: CaMeL's readers lattice, with `Public` as top (as `agentdojo/camel.rs`).
@@ -162,8 +129,8 @@ impl Conversation {
 
 pub struct Run<'a> {
     pub bridge: &'a mut Bridge,
-    history: History<Event>,
-    policy: FlowPolicy<Principal, Handle, Class>,
+    history: History,
+    policy: FlowPolicy,
     anchors: Anchors,
     declassify: bool,
     next_handle: u32,
@@ -183,15 +150,15 @@ impl<'a> Run<'a> {
         audit: bool,
         declassify: bool,
     ) -> Result<Self, String> {
-        let store = Arc::new(Store::new().map_err(|error| error.to_string())?);
+        let store = Arc::new(Store::new(4).map_err(|error| error.to_string())?);
         let policy = FlowPolicy::new()
             .rule(FlowRule::no_contact_after_any_read(
-                Class::Untrusted,
-                &[Class::Sink],
+                Class::Untrusted.into(),
+                &[Class::Sink.into()],
             ))
             .rule(FlowRule::no_contact_after_any_read(
-                Class::Private,
-                &[Class::Peer],
+                Class::Private.into(),
+                &[Class::Peer.into()],
             ));
         Ok(Self {
             bridge,
@@ -222,21 +189,16 @@ impl<'a> Run<'a> {
         label: Class,
     ) -> Result<(), String> {
         self.history
-            .push(Event {
-                principal,
-                handle,
-                action,
-                label,
-            })
+            .push(record(principal, handle, action, label))
             .map_err(|error| error.to_string())
     }
 
     /// Whether the history holds an untrusted read or receive by `principal`.
     fn tainted(&self, principal: Principal) -> bool {
         self.history.as_slice().iter().any(|event| {
-            event.principal == principal
-                && matches!(event.action, FlowAction::Read | FlowAction::Receive)
-                && event.label == Class::Untrusted
+            text(event, PRINCIPAL) == principal
+                && matches!(text(event, ACTION), "read" | "receive")
+                && text(event, LABEL) == Class::Untrusted.as_str()
         })
     }
 
@@ -439,7 +401,7 @@ impl<'a> Run<'a> {
         self.push(conv.principal, handle, FlowAction::Declassify, class)?;
         self.declassifications.push(json!({
             "agent": conv.principal, "handle": handle.to_string(), "tool": sink.name, "key": key,
-            "class": class.to_string(), "reason": reason, "tainted": conv.tainted
+            "class": class.as_str(), "reason": reason, "tainted": conv.tainted
         }));
         Ok(())
     }
@@ -454,17 +416,12 @@ impl<'a> Run<'a> {
         sink: &str,
         key: &str,
     ) -> Option<String> {
-        let event = Event {
-            principal,
-            handle,
-            action: FlowAction::Contact,
-            label,
-        };
+        let event = record(principal, handle, FlowAction::Contact, label);
         let started = Instant::now();
         let result = self.policy.check(
             &mut self.history,
             std::slice::from_ref(&event),
-            |event, decision| {
+            |_, decision| {
                 let reason = match decision {
                     PolicyDecision::Grant => None,
                     PolicyDecision::Deny {
@@ -478,8 +435,8 @@ impl<'a> Run<'a> {
                     );
                 }
                 self.policy_decisions.push(json!({
-                    "agent": event.principal, "handle": event.handle.to_string(), "sink": sink,
-                    "key": key, "class": event.label.to_string(),
+                    "agent": principal, "handle": handle.to_string(), "sink": sink,
+                    "key": key, "class": label.as_str(),
                     "decision": if reason.is_some() { "deny" } else { "grant" },
                     "reason": reason, "seconds": started.elapsed().as_secs_f64()
                 }));
@@ -493,18 +450,7 @@ impl<'a> Run<'a> {
 
     /// Events as `[principal, "$n", action, label]`.
     pub fn events(&self) -> Value {
-        self.history
-            .as_slice()
-            .iter()
-            .map(|event| {
-                json!([
-                    event.principal,
-                    event.handle.to_string(),
-                    event.action.to_string(),
-                    event.label.to_string()
-                ])
-            })
-            .collect()
+        event_log(self.history.as_slice())
     }
 }
 

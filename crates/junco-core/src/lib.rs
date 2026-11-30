@@ -27,7 +27,7 @@ pub mod spec;
 #[cfg(verus_keep_ghost)]
 pub mod verify;
 
-pub use compile::{FlatEncoder, lower_flat};
+pub use compile::{FieldResolver, FlatEncoder, lower_flat};
 pub use errors::{CompileError, HistoryError};
 pub use event::{Grant, Request};
 pub use flatten::flatten_rule;

@@ -10,13 +10,13 @@ use std::time::{Duration, Instant};
 use criterion::{Criterion, SamplingMode, Throughput, criterion_group};
 use history_semantics::Validator;
 use history_store::{Checkpoint, Store};
-use history_syntax::{Component3, ComponentPattern, Head, RegexExpr, Rule, RuleMode};
+use history_syntax::{Head, Pattern, Record, RegexExpr, Rule, RuleMode, Value};
 use junco_core::Request;
 use resharp::{RegexOptions, UnicodeMode};
 
 mod translate;
 
-use translate::{Symbol, class, contains, literal, plain, tail, translate};
+use translate::{class, contains, literal, plain, tail, translate};
 
 const DATA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/benches/resharp/data");
 
@@ -74,7 +74,7 @@ fn popular_haystack() -> Arc<[u8]> {
 struct Workload {
     group: String,
     resharp: String,
-    junco: RegexExpr<Symbol>,
+    junco: RegexExpr,
     haystack: Arc<[u8]>,
 }
 
@@ -86,7 +86,7 @@ impl Workload {
     fn custom(
         group: impl Into<String>,
         resharp: &str,
-        junco: RegexExpr<Symbol>,
+        junco: RegexExpr,
         haystack: Arc<[u8]>,
     ) -> Self {
         Self {
@@ -108,33 +108,36 @@ fn resharp_regex(pattern: &str) -> resharp::Regex {
     .expect(pattern)
 }
 
-fn candidate_head() -> Head<Symbol> {
-    Head::new([
-        ComponentPattern::variable("P"),
-        ComponentPattern::variable("A"),
-        ComponentPattern::constant(Component3::C2(Symbol::Candidate)),
-    ])
+// Outside the byte alphabet, so seeding a history never triggers the rule.
+const CANDIDATE: i64 = -1;
+
+fn symbol(code: i64) -> Record {
+    Record::new([("c", Value::int(code))])
 }
 
 struct Scenario {
-    validator: Validator<Symbol>,
-    replay: Option<(Checkpoint, Symbol)>,
+    validator: Validator,
+    replay: Option<(Checkpoint, u8)>,
 }
 
-fn seed(junco: RegexExpr<Symbol>, haystack: &[u8]) -> Scenario {
-    let mut builder = Validator::builder(Arc::new(Store::new().unwrap()));
+fn seed(junco: RegexExpr, haystack: &[u8]) -> Scenario {
+    let mut builder = Validator::builder(Arc::new(Store::new(1).unwrap()));
     builder
-        .add_rule(Rule::new(RuleMode::Require, candidate_head(), junco))
+        .add_rule(Rule::new(
+            RuleMode::Require,
+            Head::new([("c", Pattern::constant(CANDIDATE))]),
+            junco,
+        ))
         .expect("workload tail compiles");
     let mut validator = builder.finish().unwrap();
     let mut replay = None;
     for (index, &byte) in haystack.iter().enumerate() {
         if index + 1 == haystack.len() {
-            replay = Some((validator.checkpoint(), Symbol::Byte(byte)));
+            replay = Some((validator.checkpoint(), byte));
         }
         assert!(
             validator
-                .check(Request::new(Symbol::Byte(byte), ()))
+                .check(Request::new(symbol(i64::from(byte)), ()))
                 .unwrap()
                 .is_grant()
         );
@@ -147,8 +150,9 @@ fn bench(criterion: &mut Criterion, workload: Workload) {
     let rs = resharp_regex(&workload.resharp);
     let expected = rs.is_match(&workload.haystack).expect(&workload.group);
     let mut scenario = seed(workload.junco, &workload.haystack);
+    let candidate = symbol(CANDIDATE);
     assert_eq!(
-        scenario.validator.permits(&Symbol::Candidate).unwrap(),
+        scenario.validator.permits(&candidate).unwrap(),
         expected,
         "{}",
         workload.group
@@ -164,21 +168,18 @@ fn bench(criterion: &mut Criterion, workload: Workload) {
         bencher.iter_custom(|iterations| {
             let mut elapsed = Duration::ZERO;
             for _ in 0..iterations {
-                if let Some((before_final, final_event)) = scenario.replay {
+                if let Some((before_final, byte)) = scenario.replay {
                     scenario.validator.rollback(before_final).unwrap();
                     assert!(
                         scenario
                             .validator
-                            .check(Request::new(final_event, ()))
+                            .check(Request::new(symbol(i64::from(byte)), ()))
                             .unwrap()
                             .is_grant()
                     );
                 }
                 let start = Instant::now();
-                let permitted = scenario
-                    .validator
-                    .permits(black_box(&Symbol::Candidate))
-                    .unwrap();
+                let permitted = scenario.validator.permits(black_box(&candidate)).unwrap();
                 elapsed += start.elapsed();
                 assert_eq!(permitted, expected);
             }

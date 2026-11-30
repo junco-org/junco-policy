@@ -14,7 +14,7 @@ use crate::progress::verify as progress;
 #[cfg(verus_keep_ghost)]
 use crate::verify::history_algebra;
 #[cfg(verus_keep_ghost)]
-use crate::verify::typed_decision as decision;
+use crate::verify::record_decision as decision;
 use alloc::sync::Arc;
 #[cfg(any(test, feature = "test-util"))]
 use alloc::vec::Vec;
@@ -999,6 +999,8 @@ impl BatchCursor {
         clippy::too_many_arguments,
         reason = "Keep explicit transaction inputs aligned with its verified contract."
     )]
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
+    #[cfg_attr(verus_keep_ghost, verifier::rlimit(30))]
     #[verus_verify]
     #[verus_spec(result =>
         requires

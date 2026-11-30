@@ -1,65 +1,45 @@
 //! The lock table, checked against an independent claim-state oracle.
 
-use std::fmt;
 use std::sync::Arc;
 
 use history_semantics::PolicyDecision;
 use history_store::{History, Store};
+use history_syntax::{Record, Ty, Value};
 use junco_core::HistoryError;
 
 use super::LockPolicy;
-use crate::{Action, LockEvent};
+use crate::Action;
+use crate::fields::{ACTION, PRINCIPAL, RESOURCE};
 
 const ACTIONS: [Action; 4] = [Action::Read, Action::Edit, Action::Release, Action::Remove];
 
 /// A fresh policy with no warm cursors: the reference every retained decision must match.
-fn cold(history: &History<Lock>, candidate: &Lock) -> PolicyDecision {
+fn cold(history: &History, candidate: &Record) -> PolicyDecision {
     LockPolicy::new(Arc::clone(history.store()))
         .unwrap()
         .decide(history, candidate)
         .unwrap()
 }
 
-/// The two principals the oracle names; the acting principal is always "self".
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Who {
-    Me,
-    Other,
+const ME: &str = "self";
+const OTHER: &str = "other";
+const X: &str = "src/x";
+const Y: &str = "src/y";
+
+fn store() -> Arc<Store> {
+    Arc::new(Store::new(3).unwrap())
 }
 
-impl fmt::Display for Who {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::Me => "self",
-            Self::Other => "other",
-        })
-    }
+fn event(who: &str, action: Action, path: &str) -> Record {
+    Record::new([
+        (PRINCIPAL, Value::str(who)),
+        (ACTION, action.into()),
+        (RESOURCE, Value::str(path)),
+    ])
 }
 
-/// The protected resource `src/x` and an unrelated `src/y`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Path {
-    X,
-    Y,
-}
-
-impl fmt::Display for Path {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::X => "src/x",
-            Self::Y => "src/y",
-        })
-    }
-}
-
-type Lock = LockEvent<Who, Path>;
-
-fn store() -> Arc<Store<Lock>> {
-    Arc::new(Store::new().unwrap())
-}
-
-fn on_x(who: Who, action: Action) -> Lock {
-    LockEvent::new(who, action, Path::X)
+fn on_x(who: &str, action: Action) -> Record {
+    event(who, action, X)
 }
 
 /// Which principal, if any, holds a claim, seen from the acting principal "self".
@@ -71,17 +51,17 @@ enum Holder {
 }
 
 impl Holder {
-    fn who(self) -> Option<Who> {
+    fn who(self) -> Option<&'static str> {
         match self {
             Self::Nobody => None,
-            Self::Myself => Some(Who::Me),
-            Self::Another => Some(Who::Other),
+            Self::Myself => Some(ME),
+            Self::Another => Some(OTHER),
         }
     }
 }
 
 /// A history leaving `owner` owning and `reader` last reading `src/x`.
-fn history(owner: Holder, reader: Holder) -> History<Lock> {
+fn history(owner: Holder, reader: Holder) -> History {
     History::from_events(
         store(),
         [
@@ -126,7 +106,7 @@ fn lock_policy_matches_the_claim_table_exhaustively() {
             let history = history(owner, reader);
             for action in ACTIONS {
                 assert_eq!(
-                    verdict(cold(&history, &on_x(Who::Me, action))),
+                    verdict(cold(&history, &on_x(ME, action))),
                     oracle(owner, reader, action),
                     "owner={owner:?} reader={reader:?} action={action}",
                 );
@@ -135,36 +115,33 @@ fn lock_policy_matches_the_claim_table_exhaustively() {
     }
 }
 
-fn grants(history: &History<Lock>, principal: Who, action: Action) -> bool {
+fn grants(history: &History, principal: &str, action: Action) -> bool {
     cold(history, &on_x(principal, action)) == PolicyDecision::Grant
 }
 
 #[test]
 fn release_clears_only_ownership_and_remove_clears_both_claims() {
-    let read_then_edit = [
-        on_x(Who::Other, Action::Read),
-        on_x(Who::Other, Action::Edit),
-    ];
+    let read_then_edit = || [on_x(OTHER, Action::Read), on_x(OTHER, Action::Edit)];
 
-    let mut released = History::from_events(store(), read_then_edit).unwrap();
-    released.push(on_x(Who::Other, Action::Release)).unwrap();
+    let mut released = History::from_events(store(), read_then_edit()).unwrap();
+    released.push(on_x(OTHER, Action::Release)).unwrap();
     // The owner is gone, but the reader claim survives a release.
-    assert!(grants(&released, Who::Me, Action::Release));
-    assert!(!grants(&released, Who::Me, Action::Edit));
-    assert!(!grants(&released, Who::Me, Action::Remove));
+    assert!(grants(&released, ME, Action::Release));
+    assert!(!grants(&released, ME, Action::Edit));
+    assert!(!grants(&released, ME, Action::Remove));
 
-    let mut removed = History::from_events(store(), read_then_edit).unwrap();
-    removed.push(on_x(Who::Other, Action::Remove)).unwrap();
+    let mut removed = History::from_events(store(), read_then_edit()).unwrap();
+    removed.push(on_x(OTHER, Action::Remove)).unwrap();
     // Recreating a removed name needs no read of a missing file.
-    assert!(grants(&removed, Who::Me, Action::Edit));
-    assert!(grants(&removed, Who::Me, Action::Remove));
+    assert!(grants(&removed, ME, Action::Edit));
+    assert!(grants(&removed, ME, Action::Remove));
 
     // A release then a fresh edit reacquires ownership.
-    released.push(on_x(Who::Other, Action::Edit)).unwrap();
-    assert!(!grants(&released, Who::Me, Action::Release));
+    released.push(on_x(OTHER, Action::Edit)).unwrap();
+    assert!(!grants(&released, ME, Action::Release));
     // Claims on another resource never interfere.
     assert_eq!(
-        cold(&released, &LockEvent::new(Who::Me, Action::Edit, Path::Y)),
+        cold(&released, &event(ME, Action::Edit, Y)),
         PolicyDecision::Grant
     );
 }
@@ -173,34 +150,34 @@ fn release_clears_only_ownership_and_remove_clears_both_claims() {
 fn foreign_edits_require_a_fresh_read_even_after_release() {
     for prefix in [
         vec![
-            on_x(Who::Me, Action::Read),
-            on_x(Who::Other, Action::Edit),
-            on_x(Who::Other, Action::Release),
+            on_x(ME, Action::Read),
+            on_x(OTHER, Action::Edit),
+            on_x(OTHER, Action::Release),
         ],
         // A policy-legal interleaving: self reads while other owns the file,
         // then other edits again before releasing it.
         vec![
-            on_x(Who::Other, Action::Edit),
-            on_x(Who::Me, Action::Read),
-            on_x(Who::Other, Action::Read),
-            on_x(Who::Other, Action::Edit),
-            on_x(Who::Other, Action::Release),
-            on_x(Who::Me, Action::Release),
+            on_x(OTHER, Action::Edit),
+            on_x(ME, Action::Read),
+            on_x(OTHER, Action::Read),
+            on_x(OTHER, Action::Edit),
+            on_x(OTHER, Action::Release),
+            on_x(ME, Action::Release),
         ],
     ] {
         let store = store();
-        let mut policy = LockPolicy::new(store.clone()).unwrap();
+        let policy = LockPolicy::new(store.clone()).unwrap();
         let mut history = History::from_events(store, prefix).unwrap();
         for action in [Action::Edit, Action::Remove] {
             let PolicyDecision::Deny { allowed_fixes, .. } =
-                policy.decide(&history, &on_x(Who::Me, action)).unwrap()
+                policy.decide(&history, &on_x(ME, action)).unwrap()
             else {
                 panic!("stale {action} granted over {history:?}");
             };
             assert_eq!(allowed_fixes, vec!["self read src/x"]);
         }
 
-        let read = on_x(Who::Me, Action::Read);
+        let read = on_x(ME, Action::Read);
         assert_eq!(
             policy.decide(&history, &read).unwrap(),
             PolicyDecision::Grant
@@ -208,16 +185,14 @@ fn foreign_edits_require_a_fresh_read_even_after_release() {
         history.push(read).unwrap();
         for action in [Action::Edit, Action::Remove] {
             assert_eq!(
-                policy.decide(&history, &on_x(Who::Me, action)).unwrap(),
+                policy.decide(&history, &on_x(ME, action)).unwrap(),
                 PolicyDecision::Grant,
             );
         }
-        history.push(on_x(Who::Me, Action::Edit)).unwrap();
-        history.push(on_x(Who::Me, Action::Release)).unwrap();
+        history.push(on_x(ME, Action::Edit)).unwrap();
+        history.push(on_x(ME, Action::Release)).unwrap();
         assert_eq!(
-            policy
-                .decide(&history, &on_x(Who::Me, Action::Edit))
-                .unwrap(),
+            policy.decide(&history, &on_x(ME, Action::Edit)).unwrap(),
             PolicyDecision::Grant,
         );
     }
@@ -226,19 +201,19 @@ fn foreign_edits_require_a_fresh_read_even_after_release() {
 #[test]
 fn retained_policy_matches_cold_decisions_across_history_updates() {
     let store = store();
-    let mut policy = LockPolicy::new(store.clone()).unwrap();
+    let policy = LockPolicy::new(store.clone()).unwrap();
     let mut history = History::new(store).unwrap();
     let candidates = [
-        on_x(Who::Me, Action::Edit),
-        on_x(Who::Other, Action::Release),
-        on_x(Who::Other, Action::Read),
-        on_x(Who::Me, Action::Release),
-        on_x(Who::Me, Action::Edit),
-        on_x(Who::Other, Action::Edit),
-        on_x(Who::Other, Action::Remove),
-        on_x(Who::Me, Action::Read),
-        on_x(Who::Me, Action::Remove),
-        on_x(Who::Other, Action::Edit),
+        on_x(ME, Action::Edit),
+        on_x(OTHER, Action::Release),
+        on_x(OTHER, Action::Read),
+        on_x(ME, Action::Release),
+        on_x(ME, Action::Edit),
+        on_x(OTHER, Action::Edit),
+        on_x(OTHER, Action::Remove),
+        on_x(ME, Action::Read),
+        on_x(ME, Action::Remove),
+        on_x(OTHER, Action::Edit),
     ];
 
     for candidate in candidates {
@@ -254,13 +229,10 @@ fn retained_policy_matches_cold_decisions_across_history_updates() {
 #[test]
 fn truncation_refolds_the_claim_table() {
     let store = store();
-    let mut policy = LockPolicy::new(store.clone()).unwrap();
-    let mut history = History::from_events(
-        store,
-        [on_x(Who::Me, Action::Read), on_x(Who::Other, Action::Edit)],
-    )
-    .unwrap();
-    let edit = on_x(Who::Me, Action::Edit);
+    let policy = LockPolicy::new(store.clone()).unwrap();
+    let mut history =
+        History::from_events(store, [on_x(ME, Action::Read), on_x(OTHER, Action::Edit)]).unwrap();
+    let edit = on_x(ME, Action::Edit);
     let owned = policy.decide(&history, &edit).unwrap();
     assert_eq!(owned, cold(&history, &edit));
     assert!(
@@ -271,7 +243,7 @@ fn truncation_refolds_the_claim_table() {
     // Same id and length, new revision: a table that trusted its `consumed` index would still
     // name self as the last reader.
     history.truncate(1).unwrap();
-    history.push(on_x(Who::Other, Action::Read)).unwrap();
+    history.push(on_x(OTHER, Action::Read)).unwrap();
     let read = policy.decide(&history, &edit).unwrap();
     assert_eq!(read, cold(&history, &edit));
     assert!(
@@ -283,14 +255,11 @@ fn truncation_refolds_the_claim_table() {
 #[test]
 fn alternating_histories_refold_the_claim_table() {
     let store = store();
-    let mut policy = LockPolicy::new(store.clone()).unwrap();
-    let owned = History::from_events(store.clone(), [on_x(Who::Other, Action::Edit)]).unwrap();
-    let read = History::from_events(
-        store,
-        [on_x(Who::Me, Action::Edit), on_x(Who::Other, Action::Read)],
-    )
-    .unwrap();
-    let edit = on_x(Who::Me, Action::Edit);
+    let policy = LockPolicy::new(store.clone()).unwrap();
+    let owned = History::from_events(store.clone(), [on_x(OTHER, Action::Edit)]).unwrap();
+    let read =
+        History::from_events(store, [on_x(ME, Action::Edit), on_x(OTHER, Action::Read)]).unwrap();
+    let edit = on_x(ME, Action::Edit);
     for history in [&owned, &read, &owned, &read] {
         assert_eq!(policy.decide(history, &edit).unwrap(), cold(history, &edit));
     }
@@ -299,18 +268,15 @@ fn alternating_histories_refold_the_claim_table() {
 /// Asserts the literal `src/x` outcomes for self after self's edit and other's read: self owns
 /// it, so release grants, but other's read claim blocks the edit. Runs twice so the second pass
 /// decides on warm progress cursors.
-fn assert_x_owner_and_reader(policy: &mut LockPolicy<Who, Path>, history: &History<Lock>) {
+fn assert_x_owner_and_reader(policy: &LockPolicy, history: &History) {
     for _ in 0..2 {
         assert_eq!(
-            policy
-                .decide(history, &on_x(Who::Me, Action::Release))
-                .unwrap(),
+            policy.decide(history, &on_x(ME, Action::Release)).unwrap(),
             PolicyDecision::Grant,
             "{history:?}",
         );
-        let PolicyDecision::Deny { allowed_fixes, .. } = policy
-            .decide(history, &on_x(Who::Me, Action::Edit))
-            .unwrap()
+        let PolicyDecision::Deny { allowed_fixes, .. } =
+            policy.decide(history, &on_x(ME, Action::Edit)).unwrap()
         else {
             panic!("{history:?}")
         };
@@ -321,43 +287,80 @@ fn assert_x_owner_and_reader(policy: &mut LockPolicy<Who, Path>, history: &Histo
 #[test]
 fn other_resource_changes_preserve_owner_and_reader() {
     let store = store();
-    let mut policy = LockPolicy::new(store.clone()).unwrap();
-    let mut history = History::from_events(
-        store,
-        [on_x(Who::Me, Action::Edit), on_x(Who::Other, Action::Read)],
-    )
-    .unwrap();
-    assert_x_owner_and_reader(&mut policy, &history);
+    let policy = LockPolicy::new(store.clone()).unwrap();
+    let mut history =
+        History::from_events(store, [on_x(ME, Action::Edit), on_x(OTHER, Action::Read)]).unwrap();
+    assert_x_owner_and_reader(&policy, &history);
 
     for (who, action) in [
-        (Who::Me, Action::Read),
-        (Who::Other, Action::Read),
-        (Who::Other, Action::Edit),
-        (Who::Other, Action::Release),
-        (Who::Other, Action::Remove),
+        (ME, Action::Read),
+        (OTHER, Action::Read),
+        (OTHER, Action::Edit),
+        (OTHER, Action::Release),
+        (OTHER, Action::Remove),
     ] {
-        let candidate = LockEvent::new(who, action, Path::Y);
+        let candidate = event(who, action, Y);
         assert_eq!(
             policy.decide(&history, &candidate).unwrap(),
             PolicyDecision::Grant,
             "{candidate:?} over {history:?}",
         );
         history.push(candidate).unwrap();
-        assert_x_owner_and_reader(&mut policy, &history);
+        assert_x_owner_and_reader(&policy, &history);
     }
 }
 
 #[test]
 fn retained_policy_rejects_a_foreign_store_without_mutating_history() {
-    let mut policy = LockPolicy::new(store()).unwrap();
-    let history = History::from_events(store(), [on_x(Who::Other, Action::Edit)]).unwrap();
+    let policy = LockPolicy::new(store()).unwrap();
+    let history = History::from_events(store(), [on_x(OTHER, Action::Edit)]).unwrap();
     assert_eq!(
-        policy.decide(&history, &on_x(Who::Me, Action::Read)),
+        policy.decide(&history, &on_x(ME, Action::Read)),
         Err(HistoryError::WrongHistoryOwner),
     );
-    assert_eq!(history.as_slice(), &[on_x(Who::Other, Action::Edit)]);
+    assert_eq!(history.as_slice(), &[on_x(OTHER, Action::Edit)]);
     assert_eq!(
-        cold(&history, &on_x(Who::Me, Action::Read)),
+        cold(&history, &on_x(ME, Action::Read)),
         PolicyDecision::Grant,
+    );
+}
+
+#[test]
+fn partial_records_neither_fire_a_lock_head_nor_clear_a_claim() {
+    let store = store();
+    let policy = LockPolicy::new(store.clone()).unwrap();
+    let mut history = History::from_events(store, [on_x(OTHER, Action::Edit)]).unwrap();
+    let edit = on_x(ME, Action::Edit);
+    for partial in [
+        Record::new([(RESOURCE, Value::str(X))]),
+        Record::new([(ACTION, Action::Release.into()), (RESOURCE, Value::str(X))]),
+        Record::new([
+            (ACTION, Action::Remove.into()),
+            (PRINCIPAL, Value::str(OTHER)),
+        ]),
+    ] {
+        assert_eq!(
+            policy.decide(&history, &partial).unwrap(),
+            PolicyDecision::Grant
+        );
+        history.push(partial).unwrap();
+        let PolicyDecision::Deny {
+            failed_precondition,
+            allowed_fixes,
+        } = policy.decide(&history, &edit).unwrap()
+        else {
+            panic!("a partial operation cleared the lock");
+        };
+        assert!(failed_precondition.starts_with("src/x is owned by other;"));
+        assert_eq!(allowed_fixes, ["other release src/x"]);
+    }
+    let malformed = Record::new([(ACTION, Value::int(0))]);
+    assert_eq!(
+        policy.decide(&history, &malformed),
+        Err(HistoryError::FieldType {
+            field: ACTION.to_owned(),
+            expected: Ty::Str,
+            found: Ty::Int,
+        })
     );
 }

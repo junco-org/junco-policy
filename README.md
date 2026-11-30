@@ -1,9 +1,8 @@
 # junco-policy
 
-junco-policy is a runtime-verification engine for agentic trace policies. Its compiled-rule
-core is formally verified in [Verus](https://github.com/verus-lang/verus): successful
-evaluations agree with the source policy's trace language, under the native-type
-obligations described below.
+junco-policy checks proposed actions against committed history. Its compiled-rule core is
+verified in [Verus](https://github.com/verus-lang/verus): every successful evaluation agrees
+with the source policy's trace language over named records.
 
 Check a proposed action against what has already happened. A rule can require a prior
 edit, forbid a stale write, or bind a decision to the principal and resource in the
@@ -16,30 +15,23 @@ Create a shared store, retain the policy, and pass it the committed history and 
 event. `decide` does not append. Perform the operation only on a grant, then record the
 event after the operation succeeds.
 
-This example uses the workspace's Rust dependencies. `HistoryStore` interns principal
-and resource names separately and preserves each exact string; `::` and `/` are naming
-conventions here, not parsed delimiters or filesystem canonicalization.
+Names and paths below are ordinary string values. Neither `::` nor `/` is interpreted by the store.
 
 ```rust
 use std::sync::Arc;
-use junco_core::{limits::Unmetered, observation::ObservationWorld};
-use history_store::store::HistoryStore;
 use history_store::{History, Store};
 use history_semantics::PolicyDecision;
-use history_syntax::Component;
-use junco_policy::{Action, LockEvent, LockPolicy};
+use junco_policy::{Action, LockPolicy, Record, Value, fields::{PRINCIPAL, ACTION, RESOURCE}};
 
 fn example() -> Result<(), Box<dyn std::error::Error>> {
-    let paths = HistoryStore::new(3);
-    let mut limits = Unmetered;
-    let mut world = ObservationWorld;
-    let alice = paths.intern(Component(0), b"::Users::research::Alice", &mut limits, &mut world)?;
-    let library = paths.intern(Component(2), b"/usr/lib/lclang.so", &mut limits, &mut world)?;
-
-    let store = Arc::new(Store::<LockEvent<u64, u64>>::new()?);
+    let store = Arc::new(Store::new(3)?);
     let mut history = History::new(store.clone())?;
-    let mut policy = LockPolicy::new(store)?;
-    let event = LockEvent::new(alice, Action::Edit, library);
+    let policy = LockPolicy::new(store)?;
+    let event = Record::new([
+        (PRINCIPAL, Value::str("::Users::research::Alice")),
+        (ACTION, Action::Edit.into()),
+        (RESOURCE, Value::str("/usr/lib/lclang.so")),
+    ]);
     if matches!(policy.decide(&history, &event)?, PolicyDecision::Grant) {
         history.push(event)?; // Record only after the operation succeeds.
     }
@@ -71,9 +63,8 @@ the selected denial; it does not decide access.
 
 ## Classified agent policies
 
-`AgentPolicy`, `AgentRule`, `AgentEvent`, `AgentAction`, `AgentRuleSet`, `AgentDenial`,
-and `Label` are exported from `junco_policy`. The caller classifies resources and owns
-an `Arc<Store<AgentEvent<P, C>>>` and `History<AgentEvent<P, C>>`.
+`AgentPolicy` rules use `principal`, `action` and `class`. The caller supplies the
+classification; `AgentAction` converts to the string `Value` stored in the `action` field.
 
 `AgentPolicy::decide(&history, &candidate)` returns an optional denial without appending.
 `check(&mut history, &batch, observe)` processes candidates in order, appends grants,
@@ -88,7 +79,7 @@ and append `Receive` events for derived values; the policy does not infer propag
 
 ## Information-flow policies
 
-`FlowEvent<P, V, L>` records `(principal, handle, action, label)`. Use
+Information-flow records carry `principal`, `handle`, `action` and `label`. Use
 `FlowPolicy::new().rule(FlowRule::no_contact_after_read(untrusted, &[sink]))` to deny
 contacts after the same principal has read or received tainted data for that handle.
 Declassifying the same label for that principal and handle clears its taint until the
@@ -99,25 +90,25 @@ a sink must be declassified for that principal after the latest tainted read or 
 `FlowAction` implements `Display` and `FromStr` with the lowercase names `read`,
 `receive`, `contact` and `declassify`.
 
-`AgentPolicy` and `FlowPolicy` are aliases of `RulePolicy<E>`; their denial types use
-`RuleDenial<E>`. `RuleSet::new` accepts ordered `TraceRule<E>` values for custom
-vocabularies. Both facades share the batch, audit and failure behavior above.
+`AgentPolicy` and `FlowPolicy` are aliases of `RulePolicy` and use `RuleDenial`.
+`RuleSet::new` accepts ordered `TraceRule`s for custom fields. Both facades share the
+batch, audit and failure behavior above.
 
-## Policy-defined events
+## Named records and missing fields
 
-Each `history_syntax::Event` chooses an `Arity` from `N1` through `N8` and a tagged
-`Component` type. `component(i)` returns coordinate `i`;
-`Event::coordinate(component)` identifies the coordinate of a tagged value.
-Two-, three- and four-element tuples implement `Event` with `Component2`,
-`Component3` and `Component4`. Frunk coproduct variants must share their component
-type and arity. `LockEvent` and `AgentEvent` use three coordinates; `FlowEvent` uses four.
+Every event is a `Record` of `(field name, Value)` pairs. Values are strings or signed
+64-bit integers. `Record::new` sorts fields stably; the store rejects duplicate names.
+`Store::new(n)` supports up to `n` distinct field names across all policies and histories
+sharing that store (`1..=8`). A field's first value or policy constant fixes its type.
+Conflicting constants fail compilation; conflicting requests or appends return `FieldType`
+without appending. Rollback removes records, not field names or type registrations.
 
-Build heads with `Head::new([slot_0, slot_1, ...])` and atoms with
-`AtomPattern::new(Component(index), pattern)`. Compilation rejects a wrong head length
-with `CompileError::HeadArity` and a constant tagged for another coordinate with
-`CompileError::ComponentCoordinate`. Variables bind and compare within one coordinate.
-Portable heads are vectors in the version-9 format; numeric events and bindings keep
-up to eight coordinates inline.
+A sparse head such as `Head::new([("action", Pattern::constant("send"))])` ignores
+unmentioned fields. A mentioned field must be present, even when its pattern is a variable.
+Both `label == "public"` and `label != "public"` are false on a record with no `label`.
+Tail variables refer to the head binding at the same named field.
+Portable heads are vectors in the version-10 format. Numeric events and bindings keep
+up to eight coordinates inline; a slot containing zero denotes an absent field.
 
 ## What Verus proves
 
@@ -125,7 +116,7 @@ up to eight coordinates inline.
 
 A rule has a head that matches the candidate and a tail that describes a language of
 committed histories. The pair-language specification is named
-[`pair_lang`](crates/junco-core/src/verify/history_specs.rs#L701-L704) in the source:
+[`pair_lang`](crates/junco-core/src/verify/history_specs.rs) in the source:
 
 $$
 \operatorname{pair\_lang}(H,R,q,w)
@@ -142,7 +133,7 @@ the values bound by the candidate, one slot per coordinate. A head constant must
 equal the corresponding candidate value; a bound variable captures that value for use
 in the same coordinate of a tail test. The numeric model uses zero for coordinates
 that do not bind. Head matching determines a unique substitution, as proved by
-[`lemma_head_match_unique_subst`](crates/junco-core/src/verify/history_specs.rs#L706-L714).
+[`lemma_head_match_unique_subst`](crates/junco-core/src/verify/history_specs.rs).
 
 The candidate supplies bindings. It is not added to the history being checked.
 
@@ -178,21 +169,16 @@ The rule therefore requires an earlier edit by the releasing principal on the sa
 resource. An empty history cannot satisfy it. An edit by another principal or on a
 different resource cannot serve as the witness.
 
-[`prior_edit_grants_matching_release`](crates/history-semantics/src/verify/history_examples.rs#L81-L104)
-proves that a singleton matching-edit history satisfies `pair_lang` for the release
-candidate. That proof example assigns numeric action 2 to edit and 3 to release.
-This is an illustrative Require rule; the ownership-lock policy above has its own
-seven-rule definition.
+[`prior_edit_grants_matching_release`](crates/history-semantics/src/verify/history_examples.rs)
+checks a release by Alice after a matching edit. This is an illustrative Require rule;
+the ownership-lock policy above has its own seven-rule definition.
 
 ### From the specification to runtime answers
 
-The proof covers the running monitor. [`Validator::permits`](crates/history-semantics/src/validator.rs#L252)
-and [`CompiledRule::accepts_history`](crates/history-semantics/src/compiled_rule.rs#L524) are the
-public decision methods; the
-[`public_compiled_decision`](crates/history-semantics/src/verify/typed_decision.rs#L122)
-verification endpoint calls the actual `CompiledRule::new` constructor and
-`accepts_history` method. Given a well-formed store and history, and the event hypotheses
-below (`event_obligations`), its successful result has this meaning:
+The proof covers [`Validator::permits`](crates/history-semantics/src/validator.rs) and
+[`CompiledRule::accepts_history`](crates/history-semantics/src/compiled_rule.rs).
+[`public_compiled_decision`](crates/history-semantics/src/verify/record_decision.rs) calls the
+actual constructor and decision method. No user-supplied event type or projection law is needed:
 
 ```text
 Ok(None)            The candidate does not match the head.
@@ -201,7 +187,7 @@ Ok(Some(accepted))  The head matches, and accepted equals source-tail
 ```
 
 For a matching head, `accepted` is true exactly when the history is in the tail's language
-under the typed rule semantics (`dsl::rule_evaluation`). This equivalence
+under the record rule semantics (`rule_evaluation`). This equivalence
 rules out both accepting a history outside the declared language and rejecting one
 inside it on a successful evaluation. The result keeps a head mismatch separate from
 a matching head whose tail rejects the history.
@@ -212,7 +198,7 @@ first violating Require or Forbid rule: `Validator::check` ensures `check_step` 
 and every reachable validator state is trace safe
 ([`theorem_trace_safe`](crates/history-semantics/tests/reviewer.rs)). Their constructors
 preserve source order; policy construction also preserves each source's diagnostic pairing. The
-[composition clients](crates/history-semantics/src/verify/typed_decision.rs#L187)
+[composition clients](crates/history-semantics/src/verify/record_decision.rs)
 call the real constructors and decisions. A validator grant appends the exact request
 event and returns its metadata; denial and error preserve committed history.
 Only a selected policy denial calls context and diagnostic, once each, through a
@@ -221,39 +207,24 @@ native invocation leaf. Grants and errors call neither.
 The body proofs cover DSL structure and lowering, constant encoding as codebooks grow,
 numeric compilation and evaluation, raw-to-numeric history correspondence, and cached
 lifecycle and publication receipts. The
-[`retained_history_lifecycle` and `compiled_cached_decision` endpoints](crates/history-semantics/src/verify/typed_decision.rs#L138)
+[`retained_history_lifecycle` and `compiled_cached_decision` endpoints](crates/history-semantics/src/verify/record_decision.rs)
 exercise retained evaluation across append, rollback, replacement, truncation and a
 fresh-owner fork, and the same production method used by cached clients.
 
-Trace observers and result elimination reuse the compiled-policy proofs. Shared
-combination lemmas handle membership inclusion and pointwise Boolean equivalence,
-including empty sequences and duplicate members; atom collection uses one inclusion
-proof for graph and sequence growth. These are proof-only changes: public contracts,
-native signatures and trust boundaries are unchanged.
-
 Coordinate, history-key and store-ID issuance use checked successor, key-absence and
 map-insertion proofs over authorities retained in the process mutexes. Persistent
-receipts distinguish byte and typed issuers and independent typed registries.
-[Independent store construction](crates/history-store/src/typed.rs#L1089) derives both
-registry and scalar owner inequality; the
-[foreign rollback client](crates/history-store/src/history.rs#L1112) takes an actual
-source checkpoint and proves `WrongCheckpointOwner` without changing the target.
+receipts establish byte binding identity and distinguish independent field registries.
+[Store ownership](crates/history-store/src/record.rs) and the
+[foreign rollback client](crates/history-store/src/history.rs) prove that a foreign
+checkpoint returns `WrongCheckpointOwner` without changing the target.
 Stale-frontier failures consume an ID; exhaustion does not. Later consumer failures
 do not remove issued IDs.
 
-The theorem is conditional on stable `Event` projections and component equality that
-agrees with its model. Modeled equality must be reflexive, symmetric and transitive, and
-the verified key hash (`KeyHash`) must be constant on equal keys. These obligations are
-explicit in [`event_obligations` and `key_laws`](crates/junco-core/src/spec/hypotheses.rs),
-proved for every built-in event type, and hypotheses only for hand-written root
-event types (see `VERIFY.md`, Hypotheses). Native field projections, callback invocation, const/static
-installation and reference identity, mutex/Arc/record adapters, container operations
-and reservations remain proof boundaries. Callbacks may panic or diverge; no purity
-or determinism is assumed. Caching remains trusted. Checked byte-record callbacks
-publish lifecycle snapshots at their lock acquisitions; observed byte-binding receipts
-prove path reuse and separation across calls. DSL helpers and `TracePolicy` have checked
-contracts. Root `LockPolicy` remains a native facade caller, and `LockEvent` remains a
-native projection adapter.
+Records retain every input field, including fields no rule mentions. The verified encoder
+maps a present integer or string to a positive byte-interner ID at the field's coordinate;
+an absent field gets zero. Native callbacks, synchronization, cache containers and fallible
+allocation are still trust boundaries. Callbacks may panic or diverge. See [`TRUST.md`](TRUST.md)
+for the inventory; the root policy facades call the verified engine but are not themselves verified.
 
 Public ghost APIs expose source decisions, readiness introductions and result facts
 without revealing writable graphs or native maps. The
@@ -264,18 +235,15 @@ histories, owner checks, diagnostic ordering and lifecycle receipts. The two
 ([analysis](crates/history-analysis/tests/reviewer.rs)) state the monitor theorem and the
 analyzer's guarantees over public items only; `VERIFY.md` is their guide.
 
-Under the native event laws, production compilation and valid decisions exclude
-`HistoryError::Invariant`. Scoped sources also exclude unbound-variable,
-variable-component-conflict and wrapped `InvalidPolicy` errors. Allocation, limits,
-ID/revision exhaustion and foreign owners remain distinct failures. Generic stores
-and encoders retain arbitrary errors unless they opt into the corresponding ghost
-capabilities.
+Ill-typed inputs return errors rather than policy denials. Missing fields are not type
+errors. An input may also exceed field capacity or contain a duplicate name. With a
+well-formed, compatible candidate that fits the shared registry, a validator's only
+error exits are resource failures; a compiled rule additionally checks history ownership.
 
 ## Fast repeated decisions
 
-Related policies and histories share one `Arc<Store<E>>`. Constants, candidates and
-appended events use coordinate-specific codebooks, so evaluation reuses numeric
-history without encoding its raw events again. Each rule retains up to 16 cursors
+Related policies and histories share one `Arc<Store>`. Appends retain both the named record
+and its numeric encoding; evaluation does not re-encode committed history. Each rule retains up to 16 cursors
 keyed by history owner and bindings. A cursor scans backwards from the requested
 endpoint. Repeating that endpoint resumes where it stopped. After an append, recent
 events may settle the decision on their own. If they return the matcher to its root,
@@ -585,9 +553,9 @@ events rather than events: per component, a value that its atoms mention or any 
 Policy coverage first splits the left head's constraint on every covering rule's head constants.
 Within each case it compares the left denial with the union of exactly the firing rules'
 denials, complementing a `Require` tail. Search also splits on constants mentioned by its atoms.
-Components are infinite unless `Domains` declares their values, as an action enum should. A
-generic `Event` cannot be built from components, so a counterexample names each component by a
-constant or by a numbered fresh value.
+A finite domain declaration requires the field to be present in every candidate and history
+record. Other fields may be absent. Counterexamples omit missing fields and represent present
+ones with `Symbolic::Constant(value)` or a numbered `Symbolic::Fresh(n)`.
 
 A residual of `left ∩ ¬right` intersects the parts it requires with the complements of the
 pieces it avoids, as a pair of a state of `left` and a macrostate of `right` does, and the search
@@ -655,25 +623,23 @@ smoke on both Ubuntu and macOS.
 
 ## Packages and runtime features
 
-Import generic APIs from the package that owns them:
+Import the APIs from the package that owns them:
 
 | Package | Responsibility |
 |---|---|
-| `history-syntax` | Generic Rust DSL and tagged event coordinates: `Event`, `Rule`, `Head`, `TestExpr`, `RegexExpr` |
+| `history-syntax` | Named records, string and integer values, and the rule DSL |
 | `junco-core` | Shared IR, encoding, errors and contracts |
 | `history-store` | Histories, interning, graph storage and cache containers |
 | `history-semantics` | Compilation, evaluation, `TracePolicy` and `Validator` |
 | `history-analysis` | Static policy coverage, redundancy, refinement, and tail inclusion: `PolicyAnalyzer` |
 | `junco-policy` | Policy facades: `RulePolicy`, `LockPolicy`, `AgentPolicy`, `FlowPolicy` |
 
-An `Event` is a compact `Copy` value with a policy-chosen arity; see "Policy-defined events".
-Component equality determines policy matching. Histories preserve original events and
-payloads, including distinct values with identical coordinates. Finite Frunk `Coprod!`
-unions and generic approval-payload workloads are supported.
+Histories retain original records, including unmentioned payload fields. Only fields
+mentioned in the policy affect matching; every field is still validated on input.
 
 `TracePolicy` compiles ordered `TraceRule`s once and checks caller-owned history
 without appending. `Validator::builder(store)` uses the same engine with owned history:
-`permits` never appends, while `check(Request<E, M>)` appends only on a successful grant
+`permits` never appends, while `check(Request<M>)` appends only on a successful grant
 and preserves the event and opaque metadata. Denials and operational errors leave
 history unchanged.
 
@@ -756,6 +722,9 @@ The ordering and equality specifications require vstd's `obeys_cmp` and `obeys_e
 their element type.
 
 ## Regorus integration
+
+**Do not run the mirror script until the Regorus compiler has been ported to named fields.**
+The byte-level `HistoryStore::intern` and numeric `RuleRuntime::bindings` interfaces remain available.
 
 `scripts/update_regorus.sh` takes no arguments. It mirrors the four library crates
 under `crates/` into the sibling `../regorus/src/`, deletes stale files inside those

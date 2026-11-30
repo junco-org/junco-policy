@@ -293,6 +293,7 @@ impl Search<'_> {
         hide(junco_core::verify::history_specs::numeric_lang);
         hide(model::lift_regex);hide(model::lift_test);hide(symbolic::regex_primitives);
         hide(paper_search::successor_ok);
+        hide(history_semantics::verify::refinement::finiteness::atom_codes);
         hide(paper_search::steps_ok);hide(paper_search::trace_steps_ok);
         hide(model::unique_nodes);hide(model::tables_wf);
         hide(Seq::<_>::no_duplicates);
@@ -503,7 +504,8 @@ impl Search<'_> {
                     let updated_cases = emitted_cases(updated_records);
                     lemma_archive_add(self.archive@,parent,updated_cases);
                     lemma_emitted_literals(source,atoms@,*self.universes,groups,updated_records);
-                    lemma_archive_atoms_add(crate::verify::ndomains(*self.universes),self.archive@,parent,updated_cases);
+                    lemma_archive_atoms_add(crate::verify::ndomains(*self.universes),self.archive@,parent,updated_cases,
+                        crate::verify::atom_set(atoms@));
                     lemma_archive_insert_within(before_insert.archive@,
                         trace(before_insert,index as nat).nodes,trace(*self,index as nat).nodes,
                         index as nat+1,index as int,updated_cases);
@@ -899,6 +901,8 @@ fn validate_atom(primitive: Primitive) -> Result<(), HistoryError> {
                 ));
             }
         }
+        // The graph compiler canonicalizes the absence atom to Constant(0).
+        Term::Absent => return Err(HistoryError::invariant("noncanonical absence atom")),
     }
     Ok(())
 }
@@ -913,6 +917,7 @@ fn atom(primitive: Primitive) -> Atom {
     let operand = match term {
         Term::Constant(code) => Operand::Constant(code as ConstId),
         Term::Variable(_) => Operand::Register,
+        Term::Absent => Operand::Constant(0),
     };
     Atom {
         component: field.index(),

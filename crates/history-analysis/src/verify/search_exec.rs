@@ -30,9 +30,9 @@ pub(crate) open spec fn search_obligations() -> bool {
 pub(crate) proof fn lemma_search_obligations()
     ensures search_obligations(),
 {
-    junco_core::verify::hypotheses::lemma_key_laws_u32();
+    junco_core::verify::keys::lemma_key_laws_u32();
     RegexId::lemma_key_laws();
-    junco_core::verify::hypotheses::lemma_key_laws_pair::<ConstraintId, RegexId>();
+    junco_core::verify::keys::lemma_key_laws_pair::<ConstraintId, RegexId>();
     crate::constraint::equality::lemma_key_laws_constraint();
     crate::verify::simulation_exec::lemma_memo_obligations();
     crate::verify::prune_exec::lemma_parts_key_obligations();
@@ -735,14 +735,22 @@ pub(crate) proof fn lemma_emitted_literals(g: crate::constraint::Constraint,atom
             crate::verify::domain_view(universes[k]),l.equal,l.value);
         if crate::verify::codes(operands.constants[k].view()).contains(l.value) {
             assert(atom_set(atoms).contains(model::Primitive::Eq(l.component,model::GTerm::Constant(l.value))));
+            assert(encoding::atom_has_code(atom_set(atoms), l.component, l.value));
             assert(finiteness::atom_codes(atom_set(atoms)).contains(l.value));
         }
     }
 }
 
+/// A binder can exclude zero even when no typed atom names it. Such an exclusion
+/// does not make zero an available value for typed witness reconstruction.
+pub(crate) open spec fn register_names(g: implementation::RegisterView) -> Set<nat> {
+    match g { implementation::RegisterView::Equals(v) => set![v],
+        implementation::RegisterView::Differs(ds) => ds.remove(0) }
+}
+
 pub(crate) open spec fn register_in_vocabulary(g: implementation::RegisterView,values: Set<nat>) -> bool {
     match g { implementation::RegisterView::Equals(v) => values.contains(v),
-        implementation::RegisterView::Differs(ds) => ds.subset_of(values) }
+        implementation::RegisterView::Differs(ds) => ds.subset_of(values.insert(0)) }
 }
 
 pub(crate) open spec fn constraint_in_vocabulary(g: implementation::ConstraintView,v: Seq<Set<nat>>) -> bool {
@@ -936,7 +944,7 @@ pub(crate) proof fn lemma_option_vocabulary(source: implementation::RegisterView
             lemma_option_literals(source,target,register,constants,domain,true,v);
         },
         implementation::RegisterView::Differs(ds) => {
-            assert forall|v: nat| ds.contains(v) implies values.contains(v) by {
+            assert forall|v: nat| ds.contains(v) implies values.insert(0).contains(v) by {
                 lemma_option_literals(source,target,register,constants,domain,false,v);
             }
         },
@@ -1017,6 +1025,7 @@ pub(crate) proof fn lemma_generated_letter_coherent(g: crate::constraint::Constr
     assert forall|p: model::Primitive| atom_set(atoms).contains(p) implies match p {
         model::Primitive::Eq(c,model::GTerm::Variable(c2)) => c == c2 && c.0 < g@.len(),
         model::Primitive::Eq(c,model::GTerm::Constant(_)) => c.0 < g@.len(),
+        model::Primitive::Eq(_,model::GTerm::Absent) => false,
     } by {
         let a = choose|a: Atom| atoms.to_set().contains(a) && a@ == p;
         let i = choose|i: int| 0 <= i < atoms.len() && atoms[i] == a;
@@ -1073,7 +1082,7 @@ pub(crate) open spec fn root_vocabulary(l: SymbolicLanguage,u: Universes,g: impl
     -> Seq<Set<nat>> {
     let ps = symbolic::regex_primitives(model::lift_regex(facade::graph(l),facade::root(l)));
     Seq::new(u@.len(),|i: int| facade::primitive_codes(ps,crate::verify::component_at(i as usize))
-        .union(crate::verify::register_codes(g[i])).union(domain_values(u[i])))
+        .union(register_names(g[i])).union(domain_values(u[i])))
 }
 
 pub(crate) open spec fn queue_order(s: Search<'_>) -> bool {
@@ -1153,14 +1162,15 @@ pub(crate) open spec fn letter_numeric_codes(v: Seq<Set<nat>>,u: Universes,
             ==> v[crate::verify::component_index(c) as int].contains(code))
     &&& forall|p: model::Primitive| atoms.contains(p) ==> match p {
         model::Primitive::Eq(c,model::GTerm::Constant(code)) => v[crate::verify::component_index(c) as int].contains(code),
+        model::Primitive::Eq(_,model::GTerm::Absent) => false,
         _ => true,
     }
 }
 
-pub(crate) proof fn lemma_letter_payload<E: history_syntax::Event>(constants: crate::analyzer::Constants<E>,
+pub(crate) proof fn lemma_letter_payload(constants: crate::analyzer::Constants,
     v: Seq<Set<nat>>,u: Universes,l: implementation::LetterView,atoms: Set<model::Primitive>)
     requires letter_numeric_codes(v,u,l,atoms),
-        v.len() == history_syntax::spec::events::arity::<E>(),
+        v.len() == history_syntax::MAX_ARITY,
         forall|c: history_syntax::syntax::Component,code: nat| c.0 < v.len()
             && v[crate::verify::component_index(c) as int].contains(code)
             ==> crate::verify::reconstruction::code_field(constants,c,code),
@@ -1171,6 +1181,7 @@ pub(crate) open spec fn atom_valid(p: junco_core::kernel::Primitive) -> bool {
     match p { junco_core::kernel::Primitive::Eq { field,term } => match term {
         junco_core::kernel::Term::Constant(code) => code <= u32::MAX as u64,
         junco_core::kernel::Term::Variable(component) => component == field,
+        junco_core::kernel::Term::Absent => false,
     } }
 }
 
@@ -1247,15 +1258,21 @@ pub(crate) proof fn lemma_state_frame(a: Search<'_>,b: Search<'_>)
 }
 
 pub(crate) proof fn lemma_archive_atoms_add(d: encoding::NDomains,
-    archive: Map<paper::Item,Set<paper::Case>>,item: paper::Item,cases: Set<paper::Case>)
+    archive: Map<paper::Item,Set<paper::Case>>,item: paper::Item,cases: Set<paper::Case>, atoms: Set<model::Primitive>)
     requires finiteness::cases_from_atoms(d,archive_cases(archive),
         |q: Regex<model::Test>| symbolic::regex_primitives(q)),
+        atoms.subset_of(symbolic::regex_primitives(item.state)),
         forall|c: paper::Case,l: inclusion::Literal| cases.contains(c) && c.constraint.contains(l)
-            ==> item.constraint.contains(l) || finiteness::atom_codes(symbolic::regex_primitives(item.state)).contains(l.value)
+            ==> item.constraint.contains(l) || finiteness::atom_codes(atoms).contains(l.value)
                 || match encoding::n_domain(d,l.component) { Some(vs) => vs.contains(l.value),None => false },
     ensures finiteness::cases_from_atoms(d,archive_cases(archive.insert(item,cases)),
         |q: Regex<model::Test>| symbolic::regex_primitives(q)),
 {
+    let ps = symbolic::regex_primitives(item.state);
+    assert forall|v: nat| finiteness::atom_codes(atoms).contains(v) implies finiteness::atom_codes(ps).contains(v) by {
+        let c = choose|c: history_syntax::Component| #[trigger] encoding::atom_has_code(atoms, c, v);
+        assert(encoding::atom_has_code(ps, c, v));
+    }
     assert forall|i: paper::Item,c: paper::Case,l: inclusion::Literal|
         archive_cases(archive.insert(item,cases))(i).contains(c) && c.constraint.contains(l) implies
         i.constraint.contains(l) || finiteness::atom_codes(symbolic::regex_primitives(i.state)).contains(l.value)
@@ -1676,6 +1693,7 @@ pub(crate) proof fn lemma_numeric_letter(g: crate::constraint::Constraint,o: cra
     }
     assert forall|p: model::Primitive| atom_set(atoms).contains(p) implies match p {
         model::Primitive::Eq(c,model::GTerm::Constant(code)) => v[crate::verify::component_index(c) as int].contains(code),
+        model::Primitive::Eq(_,model::GTerm::Absent) => false,
         _ => true,
     } by {
         let a = choose|a: Atom| atoms.to_set().contains(a) && a@ == p;
@@ -1684,6 +1702,7 @@ pub(crate) proof fn lemma_numeric_letter(g: crate::constraint::Constraint,o: cra
     assert forall|p: model::Primitive| atom_set(atoms).contains(p) implies match p {
         model::Primitive::Eq(c,model::GTerm::Constant(_)) => c.0 < v.len(),
         model::Primitive::Eq(c,model::GTerm::Variable(r)) => c.0 < v.len() && r.0 < v.len(),
+        model::Primitive::Eq(c,model::GTerm::Absent) => c.0 < v.len(),
     } by {
         let a = choose|a: Atom| atoms.to_set().contains(a) && a@ == p;
         let i = choose|i: int| 0 <= i < atoms.len() && atoms[i] == a;

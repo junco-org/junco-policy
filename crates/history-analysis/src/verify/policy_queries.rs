@@ -8,11 +8,10 @@ use crate::analyzer::{Inclusion, NumericDecision, PolicyAnalyzer, RuleId, Stored
 use crate::constraint::{Constraint, Letter};
 use crate::spec::analyzer::{counterexample_spec, rules_of, uncovered};
 use history_semantics::verify::refinement::{encoding, implementation, inclusion, search};
-use history_syntax::spec::events::arity;
-use history_syntax::{Event, Rule};
-use junco_core::flat::{FlatPair, FlatRule};
+use history_syntax::Rule;
+use junco_core::flat::FlatPair;
 use junco_core::kernel::verify as model;
-use junco_core::spec::questions::{capacity_for, cex_arity, cex_has_instance, covers};
+use junco_core::spec::questions::{capacity_for, cex_has_instance, cex_wf, covers};
 use junco_core::verify::history_specs::{EventView, Subst};
 use vstd::prelude::*;
 
@@ -30,32 +29,28 @@ pub(crate) open spec fn selected_rule_ids(ids: Seq<RuleId>, exclude: Option<Rule
     rule_ids(selected_ids(ids, exclude))
 }
 
-pub(crate) open spec fn records<E: Event>(a: PolicyAnalyzer<E>, ids: Seq<RuleId>, exclude: Option<RuleId>) -> Seq<StoredRule<E>> {
+pub(crate) open spec fn records(a: PolicyAnalyzer, ids: Seq<RuleId>, exclude: Option<RuleId>) -> Seq<StoredRule> {
     selected_ids(ids, exclude).map_values(|id: RuleId| a.rules@[id.0 as int])
 }
 
-pub(crate) open spec fn stored_numeric<E: Event>(r: StoredRule<E>) -> encoding::NRule {
+pub(crate) open spec fn stored_numeric(r: StoredRule) -> encoding::NRule {
     source::numeric_rule(r.numeric, r.mode)
 }
 
-pub(crate) open spec fn originals<E: Event>(a: PolicyAnalyzer<E>, ids: Seq<RuleId>, exclude: Option<RuleId>) -> Seq<Rule<E>> {
-    records(a, ids, exclude).map_values(|r: StoredRule<E>| r.original@)
+pub(crate) open spec fn originals(a: PolicyAnalyzer, ids: Seq<RuleId>, exclude: Option<RuleId>) -> Seq<Rule> {
+    records(a, ids, exclude).map_values(|r: StoredRule| r.original@)
 }
 
-pub(crate) open spec fn flats<E: Event>(a: PolicyAnalyzer<E>, ids: Seq<RuleId>, exclude: Option<RuleId>) -> Seq<FlatRule<E::Component>> {
-    records(a, ids, exclude).map_values(|r: StoredRule<E>| r.flat@)
+pub(crate) open spec fn templates(a: PolicyAnalyzer, ids: Seq<RuleId>, exclude: Option<RuleId>) -> Seq<FlatPair<u64>> {
+    records(a, ids, exclude).map_values(|r: StoredRule| r.numeric)
 }
 
-pub(crate) open spec fn templates<E: Event>(a: PolicyAnalyzer<E>, ids: Seq<RuleId>, exclude: Option<RuleId>) -> Seq<FlatPair<u64>> {
-    records(a, ids, exclude).map_values(|r: StoredRule<E>| r.numeric)
-}
-
-pub(crate) open spec fn numeric_policy<E: Event>(a: PolicyAnalyzer<E>, ids: Seq<RuleId>, exclude: Option<RuleId>) -> Seq<encoding::NRule> {
-    records(a, ids, exclude).map_values(|r: StoredRule<E>| stored_numeric(r))
+pub(crate) open spec fn numeric_policy(a: PolicyAnalyzer, ids: Seq<RuleId>, exclude: Option<RuleId>) -> Seq<encoding::NRule> {
+    records(a, ids, exclude).map_values(|r: StoredRule| stored_numeric(r))
 }
 
 /// The executable loop's original-id existential is the firing union of the selected policy.
-pub(crate) proof fn lemma_firing_prefix<E: Event>(a: PolicyAnalyzer<E>, ids: Seq<RuleId>,
+pub(crate) proof fn lemma_firing_prefix(a: PolicyAnalyzer, ids: Seq<RuleId>,
     exclude: Option<RuleId>, g: Constraint, theta: Subst, w: Seq<EventView>)
     requires valid_ids(a, ids),
     ensures verdict::firing_prefix(a, ids, exclude, ids.len() as int, g, theta, w)
@@ -99,7 +94,7 @@ pub(crate) proof fn lemma_firing_prefix<E: Event>(a: PolicyAnalyzer<E>, ids: Seq
     }
 }
 
-pub(crate) proof fn lemma_selected_ids<E: Event>(a: PolicyAnalyzer<E>, ids: Seq<RuleId>, exclude: Option<RuleId>)
+pub(crate) proof fn lemma_selected_ids(a: PolicyAnalyzer, ids: Seq<RuleId>, exclude: Option<RuleId>)
     requires valid_ids(a, ids),
     ensures valid_ids(a, selected_ids(ids, exclude)),
         selected_rule_ids(ids, exclude) == match exclude {
@@ -122,10 +117,10 @@ pub(crate) proof fn lemma_selected_ids<E: Event>(a: PolicyAnalyzer<E>, ids: Seq<
     }
 }
 
-pub(crate) proof fn lemma_stored_rule<E: Event>(a: PolicyAnalyzer<E>, id: RuleId)
+pub(crate) proof fn lemma_stored_rule(a: PolicyAnalyzer, id: RuleId)
     requires analyzer_state_wf(a), id.0 < a.rules@.len(),
     ensures bridge::rule_bridge_wf(a.constants, a.rules@[id.0 as int].original@,
-        a.rules@[id.0 as int].flat@, a.rules@[id.0 as int].numeric,
+        a.rules@[id.0 as int].numeric,
         stored_numeric(a.rules@[id.0 as int])),
         stored_numeric(a.rules@[id.0 as int]).head.len() == views::ndomains(a.universes).len(),
 {
@@ -135,9 +130,9 @@ pub(crate) proof fn lemma_stored_rule<E: Event>(a: PolicyAnalyzer<E>, id: RuleId
     source::lemma_numeric_rule(r.numeric, r.mode);
 }
 
-pub(crate) proof fn lemma_stored_policy<E: Event>(a: PolicyAnalyzer<E>, ids: Seq<RuleId>, exclude: Option<RuleId>)
+pub(crate) proof fn lemma_stored_policy(a: PolicyAnalyzer, ids: Seq<RuleId>, exclude: Option<RuleId>)
     requires analyzer_state_wf(a), valid_ids(a, ids),
-    ensures bridge::policy_bridge_wf(a.constants, originals(a, ids, exclude), flats(a, ids, exclude),
+    ensures bridge::policy_bridge_wf(a.constants, originals(a, ids, exclude),
             templates(a, ids, exclude), numeric_policy(a, ids, exclude)),
         bridge::rule_views(originals(a, ids, exclude))
             == rules_of(a@, selected_rule_ids(ids, exclude)),
@@ -146,7 +141,7 @@ pub(crate) proof fn lemma_stored_policy<E: Event>(a: PolicyAnalyzer<E>, ids: Seq
 {
     lemma_selected_ids(a, ids, exclude);
     assert forall|i: int| 0 <= i < originals(a, ids, exclude).len()
-        implies bridge::rule_bridge_wf(a.constants, originals(a, ids, exclude)[i], flats(a, ids, exclude)[i],
+        implies bridge::rule_bridge_wf(a.constants, originals(a, ids, exclude)[i],
             templates(a, ids, exclude)[i], numeric_policy(a, ids, exclude)[i]) by {
         lemma_stored_rule(a, selected_ids(ids, exclude)[i]);
     }
@@ -157,29 +152,27 @@ pub(crate) proof fn lemma_stored_policy<E: Event>(a: PolicyAnalyzer<E>, ids: Seq
     assert(bridge::rule_views(originals(a, ids, exclude)) =~= rules_of(a@, selected_rule_ids(ids, exclude)));
 }
 
-pub(crate) proof fn lemma_covered_holds<E: Event>(a: PolicyAnalyzer<E>, rule: RuleId,
+pub(crate) proof fn lemma_covered_holds(a: PolicyAnalyzer, rule: RuleId,
     ids: Seq<RuleId>, exclude: Option<RuleId>)
-    requires analyzer_state_wf(a), views::analyzer_obligations::<E>(),
+    requires analyzer_state_wf(a),
         rule.0 < a.rules@.len(), valid_ids(a, ids),
         inclusion::n_covers(views::ndomains(a.universes), numeric_policy(a, ids, exclude),
             stored_numeric(a.rules@[rule.0 as int])),
-    ensures covers::<E>(a@.domains, rules_of(a@, selected_rule_ids(ids, exclude)), a@.rules[rule@ as int]),
+    ensures covers(a@.domains, rules_of(a@, selected_rule_ids(ids, exclude)), a@.rules[rule@ as int]),
 {
     lemma_stored_rule(a, rule);
     lemma_stored_policy(a, ids, exclude);
     let left = a.rules@[rule.0 as int];
-    bridge::lemma_policy_covers(a, left.original@, left.flat@, left.numeric, stored_numeric(left),
-        originals(a, ids, exclude), flats(a, ids, exclude), templates(a, ids, exclude), numeric_policy(a, ids, exclude));
+    bridge::lemma_policy_covers(a, left.original@, left.numeric, stored_numeric(left),
+        originals(a, ids, exclude), templates(a, ids, exclude), numeric_policy(a, ids, exclude));
 }
 
-/// One case's Holds answer establishes inclusion only; the caller accumulates these facts over
-/// the split. A refuted case has the arity and a real instance under capacity;
-/// `lemma_covered_decision_full` adds coverage and counterexample validity under `stored_known`, and minimality is
-/// `policy_minimality::lemma_covered_decision_minimal`'s.
-pub(crate) proof fn lemma_covered_decision<E: Event>(a: PolicyAnalyzer<E>, rule: RuleId,
+/// A held case proves inclusion under its constraint. A reconstructed witness has a
+/// realizable record instance whenever its fields have enough fresh values.
+pub(crate) proof fn lemma_covered_decision(a: PolicyAnalyzer, rule: RuleId,
     ids: Seq<RuleId>, exclude: Option<RuleId>, input: verdict::NumericInput,
-    g: implementation::ConstraintView, decision: NumericDecision<E>)
-    requires analyzer_state_wf(a), views::analyzer_obligations::<E>(),
+    g: implementation::ConstraintView, decision: NumericDecision)
+    requires analyzer_state_wf(a),
         rule.0 < a.rules@.len(), valid_ids(a, ids),
         input.left == inclusion::denial(stored_numeric(a.rules@[rule.0 as int])),
         input.right == inclusion::firing_denials(views::ndomains(a.universes), numeric_policy(a, ids, exclude),
@@ -192,8 +185,8 @@ pub(crate) proof fn lemma_covered_decision<E: Event>(a: PolicyAnalyzer<E>, rule:
     ensures
         decision.inclusion is Holds ==> inclusion::included_under(views::ndomains(a.universes),
             implementation::constraint_of(g), input.left, input.right),
-        decision.inclusion matches Inclusion::Counterexample(c) ==> cex_arity(c@, arity::<E>())
-            && (capacity_for::<E>(a@.domains, a@.known, c@) ==> cex_has_instance::<E>(a@.domains, a@.known, c@)),
+        decision.inclusion matches Inclusion::Counterexample(c) ==> cex_wf(a@.domains, a@.known, c@)
+            && (capacity_for(a@.domains, a@.known, c@) ==> cex_has_instance(a@.domains, a@.known, c@)),
 {
     lemma_stored_rule(a, rule);
     lemma_stored_policy(a, ids, exclude);
@@ -211,12 +204,11 @@ pub(crate) proof fn lemma_covered_decision<E: Event>(a: PolicyAnalyzer<E>, rule:
     }
 }
 
-/// Coverage and counterexample validity for a refuted case: every real instance is uncovered, and an instance refutes coverage
-/// (needs every interned constant known, `stored_known`).
-pub(crate) proof fn lemma_covered_decision_full<E: Event>(a: PolicyAnalyzer<E>, rule: RuleId,
+/// Every record instance of a refuted case is uncovered.
+pub(crate) proof fn lemma_covered_decision_full(a: PolicyAnalyzer, rule: RuleId,
     ids: Seq<RuleId>, exclude: Option<RuleId>, input: verdict::NumericInput,
-    g: implementation::ConstraintView, decision: NumericDecision<E>)
-    requires analyzer_state_wf(a), views::analyzer_obligations::<E>(), stored_known(a),
+    g: implementation::ConstraintView, decision: NumericDecision)
+    requires analyzer_state_wf(a),
         rule.0 < a.rules@.len(), valid_ids(a, ids),
         input.left == inclusion::denial(stored_numeric(a.rules@[rule.0 as int])),
         input.right == inclusion::firing_denials(views::ndomains(a.universes), numeric_policy(a, ids, exclude),
@@ -228,9 +220,9 @@ pub(crate) proof fn lemma_covered_decision_full<E: Event>(a: PolicyAnalyzer<E>, 
         verdict::numeric_decision_ok(a, input, g, decision),
     ensures
         decision.inclusion matches Inclusion::Counterexample(c) ==> (
-            counterexample_spec::<E>(a@, c@, uncovered::<E>(rules_of(a@, selected_rule_ids(ids, exclude)), a@.rules[rule@ as int]))
-            && (cex_has_instance::<E>(a@.domains, a@.known, c@)
-                ==> !covers::<E>(a@.domains, rules_of(a@, selected_rule_ids(ids, exclude)), a@.rules[rule@ as int]))),
+            counterexample_spec(a@, c@, uncovered(rules_of(a@, selected_rule_ids(ids, exclude)), a@.rules[rule@ as int]))
+            && (cex_has_instance(a@.domains, a@.known, c@)
+                ==> !covers(a@.domains, rules_of(a@, selected_rule_ids(ids, exclude)), a@.rules[rule@ as int]))),
 {
     lemma_stored_rule(a, rule);
     lemma_stored_policy(a, ids, exclude);
@@ -244,8 +236,8 @@ pub(crate) proof fn lemma_covered_decision_full<E: Event>(a: PolicyAnalyzer<E>, 
             decision.outcome@ == search::Outcome::Refuted(implementation::constraint_of(refutation@),
                 exec::chain_assignments(letters, alphabets))
             && slots::reconstructed(a.constants, a.universes, refutation, letters, alphabets, c);
-        bridge::lemma_policy_counterexample(a, left.original@, left.flat@, left.numeric, stored_numeric(left),
-            originals(a, ids, exclude), flats(a, ids, exclude), templates(a, ids, exclude), by,
+        bridge::lemma_policy_counterexample(a, left.original@, left.numeric, stored_numeric(left),
+            originals(a, ids, exclude), templates(a, ids, exclude), by,
             refutation, letters, alphabets, c);
     }
 }

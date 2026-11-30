@@ -9,7 +9,8 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use junco_policy::{Action, LockEvent};
+use history_syntax::Record;
+use junco_policy::Action;
 
 use crate::{Agent, PooledPath};
 
@@ -76,18 +77,14 @@ impl fmt::Display for Surprise {
 ///
 /// `BTreeMap`, not `HashMap`: with several surprised principals the reported one must be
 /// deterministic.
-fn replay(history: &[LockEvent<Agent, PooledPath>]) -> (Option<Surprise>, usize) {
+fn replay(history: &[Record]) -> (Option<Surprise>, usize) {
     let mut files: BTreeMap<PooledPath, FileState> = BTreeMap::new();
     let mut views: BTreeMap<(Agent, PooledPath), (Option<Version>, usize)> = BTreeMap::new();
     let mut first: Option<Surprise> = None;
     let mut contended = 0usize;
 
-    for (index, &event) in history.iter().enumerate() {
-        let LockEvent {
-            principal,
-            action,
-            resource,
-        } = event;
+    for (index, event) in history.iter().enumerate() {
+        let (principal, action, resource) = crate::lock_parts(event);
         let before = *files.get(&resource).unwrap_or(&FileState::SEEDED);
         let after = before.apply(action, index);
 
@@ -133,14 +130,14 @@ fn replay(history: &[LockEvent<Agent, PooledPath>]) -> (Option<Surprise>, usize)
 }
 
 /// The first no-surprise violation in `history`, or `None` when the trace has the property.
-pub fn no_surprise_violation(history: &[LockEvent<Agent, PooledPath>]) -> Option<Surprise> {
+pub fn no_surprise_violation(history: &[Record]) -> Option<Surprise> {
     replay(history).0
 }
 
 /// How many events in `history` acted on a resource another principal held an outstanding view of —
 /// the interleavings the property is about. A deterministic sweep whose total is zero would pass
 /// [`no_surprise_violation`] vacuously.
-pub fn contended_events(history: &[LockEvent<Agent, PooledPath>]) -> usize {
+pub fn contended_events(history: &[Record]) -> usize {
     replay(history).1
 }
 
@@ -159,13 +156,13 @@ mod tests {
     const B: Agent = Agent(1);
 
     /// One event on the pooled path every hand-written trace below acts on.
-    fn event(agent: Agent, action: Action) -> LockEvent<Agent, PooledPath> {
-        LockEvent::new(agent, action, PooledPath(0))
+    fn event(agent: Agent, action: Action) -> Record {
+        crate::lock_record(agent.0, action, 0)
     }
 
     /// Every trace the fixed seeded stream produces, each paired with the source name a failure
     /// message names. This test must fail identically on every machine and every run.
-    fn deterministic_traces() -> Vec<(String, History<LockEvent<Agent, PooledPath>>)> {
+    fn deterministic_traces() -> Vec<(String, History)> {
         let seeded = entropy(DETERMINISTIC_SEED, SEEDED_TRACE_COUNT * BYTES_PER_TRACE);
         seeded
             .chunks(BYTES_PER_TRACE)
@@ -195,6 +192,38 @@ mod tests {
             validate_trace(&bytes).expect("first seeded trace validation failed"),
             validate_trace(&bytes).expect("second seeded trace validation failed"),
         );
+    }
+
+    #[test]
+    fn denied_records_replay_at_their_granted_prefix() {
+        use history_semantics::PolicyDecision;
+        use junco_policy::LockPolicy;
+        use std::sync::Arc;
+
+        let mut denied = 0;
+        for bytes in entropy(DETERMINISTIC_SEED, SEEDED_TRACE_COUNT * BYTES_PER_TRACE)
+            .chunks(BYTES_PER_TRACE)
+        {
+            let trace = validate_trace(bytes).unwrap();
+            let store = trace.history.store();
+            let policy = LockPolicy::new(Arc::clone(store)).unwrap();
+            let mut prefix = History::new(Arc::clone(store)).unwrap();
+            for denial in trace.denials {
+                for event in &trace.history.as_slice()[prefix.len()..denial.granted_prefix_len] {
+                    prefix.push(event.clone()).unwrap();
+                }
+                let PolicyDecision::Deny {
+                    failed_precondition,
+                    ..
+                } = policy.decide(&prefix, &denial.event).unwrap()
+                else {
+                    panic!("replay granted denied record {}", denial.event)
+                };
+                assert_eq!(failed_precondition, denial.failed_precondition);
+                denied += 1;
+            }
+        }
+        assert!(denied > 0);
     }
 
     #[test]

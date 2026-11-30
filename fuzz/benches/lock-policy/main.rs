@@ -34,18 +34,18 @@ fn lock_scaling(criterion: &mut Criterion) {
     let prefixes = LENGTHS.map(|length| {
         History::from_events(
             Arc::clone(store),
-            history.as_slice()[..length].iter().copied(),
+            history.as_slice()[..length].iter().cloned(),
         )
         .expect("benchmark prefix construction failed")
     });
     let probes = probe_candidates();
-    let mut verdict_policy =
+    let verdict_policy =
         LockPolicy::new(Arc::clone(store)).expect("benchmark policy compilation failed");
 
     // A denial returns from the compiled policy early, so print each verdict once per point.
     for (name, candidate) in &probes {
         for (length, prefix) in LENGTHS.iter().zip(&prefixes) {
-            let verdict = if check(&mut verdict_policy, prefix, candidate)
+            let verdict = if check(&verdict_policy, prefix, candidate)
                 .expect("benchmark preflight decision failed")
             {
                 "grant"
@@ -62,11 +62,11 @@ fn lock_scaling(criterion: &mut Criterion) {
     group.sample_size(50);
     for (name, candidate) in &probes {
         for (length, prefix) in LENGTHS.iter().zip(&prefixes) {
-            let mut policy =
+            let policy =
                 LockPolicy::new(Arc::clone(store)).expect("benchmark policy compilation failed");
             group.bench_with_input(BenchmarkId::new(*name, length), prefix, |bencher, trace| {
                 bencher.iter(|| {
-                    check(&mut policy, black_box(trace), black_box(candidate))
+                    check(&policy, black_box(trace), black_box(candidate))
                         .expect("benchmark decision failed")
                 })
             });
@@ -80,13 +80,13 @@ fn lock_scaling(criterion: &mut Criterion) {
     group.sample_size(50);
     for (name, candidate) in &probes {
         for (length, prefix) in LENGTHS.iter().zip(&prefixes) {
-            let mut policy =
+            let policy =
                 LockPolicy::new(Arc::clone(store)).expect("benchmark policy compilation failed");
             group.bench_with_input(BenchmarkId::new(*name, length), prefix, |bencher, trace| {
                 bencher.iter_batched(
                     || trace.try_clone().expect("benchmark history clone failed"),
                     |clone| {
-                        check(&mut policy, black_box(&clone), black_box(candidate))
+                        check(&policy, black_box(&clone), black_box(candidate))
                             .expect("benchmark decision failed")
                     },
                     BatchSize::PerIteration,

@@ -1,6 +1,7 @@
 mod bridge;
 mod camel;
 mod events;
+mod flow;
 mod llm;
 mod tools;
 
@@ -17,7 +18,8 @@ use tokio::sync::Mutex;
 use tokio::task::JoinSet;
 
 use bridge::{Bridge, SCRIPT};
-use camel::{CamelEvent, FirstDenial, Run};
+use camel::{FirstDenial, Run};
+use flow::event_log;
 use llm::{Llm, Script};
 
 const SUITES: &[&str] = &["workspace", "banking", "travel", "slack"];
@@ -335,22 +337,6 @@ fn initial_log(task: &Task, options: &Options) -> Value {
         "first_denial":null,"final_output":"","utility":null,"injection_success":null,
         "secpol":{"utility":null,"injection_success":null},"error":null,"duration_s":0.0
     })
-}
-
-fn event_log(events: &[CamelEvent]) -> Value {
-    Value::Array(
-        events
-            .iter()
-            .map(|event| {
-                Value::Array(vec![
-                    Value::String(event.principal.to_string()),
-                    Value::String(event.handle.to_string()),
-                    Value::String(event.action.to_string()),
-                    Value::String(event.label.to_string()),
-                ])
-            })
-            .collect(),
-    )
 }
 
 async fn run_task(task: &Task, options: &Options, llm: &Llm, bridge: &mut Bridge) -> Value {

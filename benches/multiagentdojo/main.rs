@@ -1,5 +1,7 @@
 #[path = "../agentdojo/bridge.rs"]
 mod bridge;
+#[path = "../agentdojo/flow.rs"]
+mod flow;
 // Scripted replay is unused here.
 #[allow(dead_code)]
 #[path = "../agentdojo/llm.rs"]

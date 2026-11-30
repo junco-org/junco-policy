@@ -1,41 +1,39 @@
-use std::sync::Arc;
+use std::{slice::from_ref, sync::Arc};
 
 use history_store::{History, Store};
-use history_syntax::RegexExpr;
+use history_syntax::{Record, RegexExpr};
 
 use super::*;
 
-type Observation = FlowEvent<&'static str, &'static str, &'static str>;
-type Policy = FlowPolicy<&'static str, &'static str, &'static str>;
-
-fn event(
-    principal: &'static str,
-    handle: &'static str,
-    action: FlowAction,
-    label: &'static str,
-) -> Observation {
-    FlowEvent {
-        principal,
-        handle,
-        action,
-        label,
-    }
+fn event(principal: &str, handle: &str, action: FlowAction, label: &str) -> Record {
+    Record::new([
+        (PRINCIPAL, principal.into()),
+        (HANDLE, handle.into()),
+        (ACTION, action.into()),
+        (LABEL, label.into()),
+    ])
 }
 
-fn history(events: &[Observation]) -> History<Observation> {
-    let store = Arc::new(Store::new().unwrap());
-    History::from_events(store, events.iter().copied()).unwrap()
+fn history(events: &[Record]) -> History {
+    let store = Arc::new(Store::new(4).unwrap());
+    History::from_events(store, events.iter().cloned()).unwrap()
 }
 
-fn policy() -> Policy {
-    FlowPolicy::new().rule(FlowRule::no_contact_after_read("untrusted", &["sink"]))
+fn policy() -> FlowPolicy {
+    FlowPolicy::new().rule(FlowRule::no_contact_after_read(
+        "untrusted".into(),
+        &["sink".into()],
+    ))
 }
 
-fn policy_any() -> Policy {
-    FlowPolicy::new().rule(FlowRule::no_contact_after_any_read("untrusted", &["sink"]))
+fn policy_any() -> FlowPolicy {
+    FlowPolicy::new().rule(FlowRule::no_contact_after_any_read(
+        "untrusted".into(),
+        &["sink".into()],
+    ))
 }
 
-fn paper_history() -> History<Observation> {
+fn paper_history() -> History {
     history(&[
         event("A", "$1", FlowAction::Read, "untrusted"),
         event("A", "$2", FlowAction::Receive, "untrusted"),
@@ -48,7 +46,7 @@ fn paper_trace_denies_tainted_contact() {
     let mut history = paper_history();
     let candidate = event("B", "$2", FlowAction::Contact, "sink");
     let denials = policy()
-        .check(&mut history, &[candidate], |_, _| {})
+        .check(&mut history, from_ref(&candidate), |_, _| {})
         .unwrap_err();
     assert_eq!(
         denials,
@@ -68,7 +66,7 @@ fn untainted_handle_is_granted() {
     let mut history = paper_history();
     let candidate = event("B", "$3", FlowAction::Contact, "sink");
     policy()
-        .check(&mut history, &[candidate], |_, _| {})
+        .check(&mut history, from_ref(&candidate), |_, _| {})
         .unwrap();
     assert_eq!(history.as_slice().last(), Some(&candidate));
 }
@@ -148,8 +146,8 @@ fn receiving_tainted_data_again_restores_taint_for_each_sink() {
         event("B", "$2", FlowAction::Receive, "untrusted"),
     ]);
     let policy = FlowPolicy::new().rule(FlowRule::no_contact_after_read(
-        "untrusted",
-        &["sink", "peer"],
+        "untrusted".into(),
+        &["sink".into(), "peer".into()],
     ));
     for sink in ["sink", "peer"] {
         let candidate = event("B", "$2", FlowAction::Contact, sink);
@@ -164,25 +162,28 @@ fn receiving_tainted_data_again_restores_taint_for_each_sink() {
 }
 
 #[test]
-fn custom_rules_convert_into_a_flow_policy() {
-    let rule = FlowRule::custom(TraceRule::new(
+fn trace_rules_keep_the_callers_custom_diagnostic() {
+    let rule = RuleSet::new(vec![TraceRule::new(
         Rule::new(
             RuleMode::Forbid,
             Head::new([
-                ComponentPattern::variable("p"),
-                ComponentPattern::variable("v"),
-                ComponentPattern::constant(FlowComponent::Action(FlowAction::Contact)),
-                ComponentPattern::constant(FlowComponent::Label("sink")),
+                (PRINCIPAL, Pattern::variable("p")),
+                (HANDLE, Pattern::variable("v")),
+                (ACTION, Pattern::constant(FlowAction::Contact)),
+                (LABEL, Pattern::constant("sink")),
             ]),
             RegexExpr::all(),
         ),
-        |event: &Observation| {
+        |event: &Record| {
             (
-                format!("{} cannot contact this sink", event.principal),
+                format!(
+                    "{} cannot contact this sink",
+                    display_value(event.get(PRINCIPAL))
+                ),
                 vec![],
             )
         },
-    ));
+    )]);
     let policy = FlowPolicy::new().rule(rule);
     let history = history(&[]);
     let candidate = event("B", "$2", FlowAction::Contact, "sink");
@@ -193,6 +194,25 @@ fn custom_rules_convert_into_a_flow_policy() {
         policy.decide(&history, &event("B", "$2", FlowAction::Read, "sink")),
         None
     );
+}
+
+#[test]
+fn custom_flow_rules_report_the_violated_mode_and_candidate() {
+    let history = history(&[]);
+    let candidate = Record::new([(ACTION, FlowAction::Contact.into())]);
+    for (mode, tail) in [
+        (RuleMode::Forbid, RegexExpr::all()),
+        (RuleMode::Require, RegexExpr::empty()),
+    ] {
+        let head = Head::new([(ACTION, Pattern::constant(FlowAction::Contact))]);
+        let policy = FlowPolicy::new().rule(FlowRule::custom(Rule::new(mode, head, tail)));
+        let denial = policy.decide(&history, &candidate).unwrap();
+        assert_eq!(
+            denial.failed_precondition,
+            format!("{candidate} violates a custom {mode:?} rule")
+        );
+        assert!(denial.allowed_fixes.is_empty());
+    }
 }
 
 #[test]
@@ -222,4 +242,51 @@ fn principal_scoped_taint_covers_every_handle_until_declassified() {
         event("A", "$3", FlowAction::Receive, "untrusted"),
     ]);
     assert!(policy_any().decide(&retainted, &other_handle).is_some());
+}
+
+#[test]
+fn sparse_history_cannot_clear_taint_and_a_missing_head_field_cannot_bind() {
+    let policy = policy();
+    let observation = |action: FlowAction, label: &str| {
+        Record::new([
+            (PRINCIPAL, "B".into()),
+            (HANDLE, Value::int(2)),
+            (ACTION, action.into()),
+            (LABEL, label.into()),
+        ])
+    };
+    let history = history(&[
+        observation(FlowAction::Read, "untrusted"),
+        Record::new([
+            (ACTION, FlowAction::Declassify.into()),
+            (LABEL, "untrusted".into()),
+        ]),
+    ]);
+    let denied = policy
+        .decide(&history, &observation(FlowAction::Contact, "sink"))
+        .unwrap();
+    assert_eq!(
+        denied.failed_precondition,
+        "B passed $2 to a sink sink after receiving untrusted data"
+    );
+    let no_handle = Record::new([
+        (PRINCIPAL, "B".into()),
+        (ACTION, FlowAction::Contact.into()),
+        (LABEL, "sink".into()),
+    ]);
+    assert_eq!(policy.decide(&history, &no_handle), None);
+}
+
+#[test]
+fn flow_actions_round_trip_through_record_names() {
+    for action in [
+        FlowAction::Read,
+        FlowAction::Receive,
+        FlowAction::Contact,
+        FlowAction::Declassify,
+    ] {
+        assert_eq!(action.as_str().parse(), Ok(action));
+        assert_eq!(Value::from(action), Value::str(action.as_str()));
+    }
+    assert!("send".parse::<FlowAction>().is_err());
 }

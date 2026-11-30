@@ -2877,6 +2877,31 @@ mod tests {
     }
 
     #[test]
+    fn absent_fields_match_zero_atoms_but_do_not_bind() {
+        let mut source = template(vec![FlatRegex::Test(0)]);
+        source.tests[0] = FlatTest::Atom {
+            field: Component(0),
+            term: FlatTerm::Absent,
+            positive: true,
+        };
+        let absent = HistoryStore::new(3).event(&[0, 0, 0]).unwrap();
+        let (present, _) = events();
+        assert!(crate::runtime::RuleRuntime::bindings(&source, &absent).is_none());
+        let bindings = crate::runtime::RuleRuntime::bindings(&source, &present).unwrap();
+        let mut pair = CompiledPair::compile(
+            &source,
+            MAX_GRAPH_BYTES,
+            &mut Unmetered,
+            &mut ObservationWorld,
+        )
+        .unwrap();
+        assert!(decide(&mut pair, &[absent], &bindings));
+        assert!(!decide(&mut pair, &[present], &bindings));
+        source.head[0] = FlatHead::Any;
+        assert!(crate::runtime::RuleRuntime::bindings(&source, &absent).is_some());
+    }
+
+    #[test]
     fn fixed_bindings_share_classes_only_when_truth_words_match() {
         let source = template(vec![FlatRegex::Test(0), FlatRegex::Star(0)]);
         let mut pair = CompiledPair::compile(

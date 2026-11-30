@@ -1,6 +1,6 @@
 //! Canonical ghost syntax for a numeric flat source, without compiling a second graph.
 
-use super::{table, typed_numeric as typed};
+use super::{record_numeric as records, table};
 use alloc::boxed::Box;
 use history_semantics::compile_verify as numeric;
 use history_semantics::verify::refinement::encoding;
@@ -281,7 +281,7 @@ pub(crate) proof fn lemma_source_model(p: FlatPair<u64>)
 }
 
 pub(crate) open spec fn numeric_rule(p: FlatPair<u64>, mode: RuleMode) -> encoding::NRule {
-    encoding::NRule { mode, head: typed::template_head(p), tail: source_model(p, p.root as nat) }
+    encoding::NRule { mode, head: records::template_head(p), tail: source_model(p, p.root as nat) }
 }
 
 pub(crate) proof fn lemma_numeric_rule(p: FlatPair<u64>, mode: RuleMode)

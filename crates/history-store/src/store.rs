@@ -247,6 +247,7 @@ impl Domain {
             domain_forward_authority(*final(self)) == domain_forward_authority(*old(self)),
             domain_reverse_authority(*final(self)) == domain_reverse_authority(*old(self)),
             result is Err ==> final(self)@ == old(self)@,
+            result matches Err(error) ==> junco_core::spec::semantics::resource_error(error),
             result is Err ==> final(self).issued@ == old(self).issued@,
             result is Err ==> final(self).bindings@ == old(self).bindings@,
             result matches Ok((id, receipt)) ==> receipt@.valid()
@@ -270,6 +271,7 @@ impl Domain {
         index: usize,
         domain: &'static str,
         limits: &mut L,
+        world: &mut ObservationWorld,
         numeric_store: &HistoryStore,
     ) -> Result<(u64, Tracked<ByteBindingReceipt>), HistoryError> {
         proof! { reveal(<Domain as View>::view); reveal(domain_wf); }
@@ -309,7 +311,7 @@ impl Domain {
             return Ok((id, verus_exec_expr! { Tracked(binding) }));
         }
         let mut owned = Vec::new();
-        allocation(owned.try_reserve(path.len()))?;
+        allocation(world.try_reserve_vec(&mut owned, path.len()))?;
         owned.extend_from_slice(path);
         limits.enforce_memory()?;
         proof_decl! { let tracked prior = match self.issued.borrow() { Some(previous) => Some(previous), None => None }; }
@@ -477,14 +479,12 @@ verus! {
 pub(crate) enum ComponentIssuer {
     #[cfg(verus_keep_ghost)]
     Byte,
-    #[cfg(verus_keep_ghost)]
-    Typed(vstd::resource::Loc),
 }
 pub(crate) enum HistoryIssuer {
     #[cfg(verus_keep_ghost)]
     Byte,
     #[cfg(verus_keep_ghost)]
-    Typed { store: vstd::resource::Loc, lifecycle: vstd::resource::Loc },
+    Record { store: vstd::resource::Loc, lifecycle: vstd::resource::Loc },
 }
 
 #[cfg(verus_keep_ghost)]
@@ -529,14 +529,6 @@ impl ByteBindingReceipt {
     pub closed spec fn coordinate_authority(self) -> vstd::resource::Loc { self.issuer.id() }
     pub closed spec fn forward_authority(self) -> vstd::resource::Loc { self.forward.id() }
     pub closed spec fn reverse_authority(self) -> vstd::resource::Loc { self.reverse.id() }
-
-    pub(crate) proof fn issuer_receipt(tracked &self) -> (tracked result: ComponentIdReceipt)
-        ensures result.id() == self.coordinate_authority(), result@ == (self.id(), ComponentIssuer::Byte),
-            result.key() == self.id(), result.value() == ComponentIssuer::Byte,
-    {
-        use_type_invariant(self);
-        self.issuer.duplicate()
-    }
 }
 
 pub proof fn lemma_byte_binding_reuse(tracked left: &ByteBindingReceipt, tracked right: &ByteBindingReceipt)
@@ -1036,7 +1028,7 @@ pub mod verify {
                 Ok(id) => 0 < id < u64::MAX
                     && after.paths == before.paths.insert(path, id as nat)
                     && after.ids == before.ids.insert(id),
-                Err(_) => after == before,
+                Err(error) => after == before && junco_core::spec::semantics::resource_error(error),
             }
             && (before.paths.contains_key(path)
                 ==> result == Ok(before.paths[path] as u64) && after == before)
@@ -1097,17 +1089,18 @@ pub mod verify {
         }
     }
 
-    /// Validation reads coordinates in increasing index order, stopping at the first absent ID.
+    /// Only nonzero slots require a domain read, up to and including the first unknown ID.
     #[verifier::prophetic]
     pub open spec fn event_validation_result(store: &HistoryStore, event: Event,
         result: Result<(), HistoryError>) -> bool {
         if event@.len() != store.arity_spec() {
             match result { Err(error) => event_arity_error(error), Ok(_) => false }
         } else {
-            (result == Ok(()) && forall|i: int| 0 <= i < event@.len()
+            (result == Ok(()) && forall|i: int| 0 <= i < event@.len() && event@[i] != 0
                 ==> byte_validation_observed(store, i, event@[i] as u64, true))
-            || (exists|i: int| 0 <= i < event@.len()
-                && (forall|j: int| 0 <= j < i ==> byte_validation_observed(store, j, event@[j] as u64, true))
+            || (exists|i: int| 0 <= i < event@.len() && event@[i] != 0
+                && (forall|j: int| 0 <= j < i && event@[j] != 0
+                    ==> byte_validation_observed(store, j, event@[j] as u64, true))
                 && byte_validation_observed(store, i, event@[i] as u64, false)
                 && result == Err(HistoryError::UnknownId { domain: "component", id: event@[i] as u64 }))
         }
@@ -1124,19 +1117,20 @@ pub mod verify {
         requires event_validation_result(store, event, result),
         ensures result matches Err(error) ==> event_validation_error(event, error),
             result is Ok ==> event@.len() == store.arity_spec()
-                && (forall|i: int| 0 <= i < event@.len()
+                && (forall|i: int| 0 <= i < event@.len() && event@[i] != 0
                     ==> byte_validation_observed(store, i, event@[i] as u64, true)),
             result matches Err(HistoryError::UnknownId { domain, id }) ==>
-                domain == "component" && event@.len() == store.arity_spec()
+                domain == "component" && id != 0 && event@.len() == store.arity_spec()
                 && (exists|i: int| 0 <= i < event@.len() && id == event@[i]
                     && byte_validation_observed(store, i, id, false)
-                    && (forall|j: int| 0 <= j < i
+                    && (forall|j: int| 0 <= j < i && event@[j] != 0
                         ==> byte_validation_observed(store, j, event@[j] as u64, true))),
             result matches Err(HistoryError::InvalidPolicy { .. }) ==> event@.len() != store.arity_spec(),
     {
         if let Err(HistoryError::UnknownId { domain, id }) = result {
-            let i = choose|i: int| 0 <= i < event@.len()
-                && (forall|j: int| 0 <= j < i ==> byte_validation_observed(store, j, event@[j] as u64, true))
+            let i = choose|i: int| 0 <= i < event@.len() && event@[i] != 0
+                && (forall|j: int| 0 <= j < i && event@[j] != 0
+                    ==> byte_validation_observed(store, j, event@[j] as u64, true))
                 && byte_validation_observed(store, i, event@[i] as u64, false)
                 && result == Err(HistoryError::UnknownId { domain: "component", id: event@[i] as u64 });
             assert(event@[i] <= u64::MAX);
@@ -1144,9 +1138,9 @@ pub mod verify {
         }
     }
 
-    /// Errors retain the absent numeric coordinate or report an event/store arity mismatch.
+    /// Errors retain the unknown nonzero ID or report an event/store arity mismatch.
     pub open spec fn event_validation_error(event: Event, error: HistoryError) -> bool {
-        event_arity_error(error) || exists|i: int| 0 <= i < event@.len()
+        event_arity_error(error) || exists|i: int| 0 <= i < event@.len() && event@[i] != 0
             && error == (HistoryError::UnknownId { domain: "component", id: event@[i] as u64 })
     }
 
@@ -1927,8 +1921,7 @@ impl HistoryStore {
         self.domains.len()
     }
 
-    /// Issue a component ID above `last` from the counters shared by byte and typed views,
-    /// so a numeric event from one view can never name another view's identity.
+    /// Issue a never-recycled component ID above the supplied frontier.
     #[verus_spec(result =>
         requires numeric_store_wf(*self),
             match prior@ { None => true, Some(previous) => index < MAX_ARITY && previous.id() == coordinate_authority(index as int) },
@@ -2030,6 +2023,9 @@ impl HistoryStore {
     #[verus_spec(result => requires numeric_store_wf(*self),
         ensures byte_intern_result(self, component.0 as int, bytes@,
             match result { Ok((id, _)) => Ok(id), Err(error) => Err(error) }),
+            result matches Err(error) ==> if component.0 < self.arity_spec() {
+                junco_core::spec::semantics::resource_error(error)
+            } else { component_index_error(error) },
             result matches Ok((id, receipt)) ==> 0 < id < u64::MAX
                 && component.0 < self.arity_spec()
                 && byte_binding_result(self, component.0 as int, bytes@, id, receipt@)
@@ -2039,7 +2035,7 @@ impl HistoryStore {
         component: Component,
         bytes: &[u8],
         limits: &mut L,
-        _world: &mut ObservationWorld,
+        world: &mut ObservationWorld,
     ) -> Result<(u64, Tracked<ByteBindingReceipt>), HistoryError> {
         let index = component.index();
         if index >= self.arity() {
@@ -2049,10 +2045,10 @@ impl HistoryStore {
             ));
         }
         let native = &self.domains[index];
-        let context = (bytes, limits);
+        let context = (bytes, limits, world);
         proof_decl! { let ghost input = context; }
         let operation = verus_exec_expr! {
-            |domain: &mut Domain, context: (&[u8], &mut L)|
+            |domain: &mut Domain, context: (&[u8], &mut L, &mut ObservationWorld)|
                 -> (result: Result<(u64, Tracked<ByteBindingReceipt>), HistoryError>)
                 requires domain_acquired(*old(domain), *native),
                     native_domain_index(*native) == index, numeric_store_wf(*self),
@@ -2064,7 +2060,7 @@ impl HistoryStore {
                     result matches Ok((id, receipt)) ==> byte_binding_result(self, index as int, context.0@, id, receipt@)
                         && 0 < id < u64::MAX
                         && receipt@.coordinate_authority() == coordinate_authority(index as int),
-            { domain.intern(context.0, index, "component", context.1, self) }
+            { domain.intern(context.0, index, "component", context.1, context.2, self) }
         };
         let result = native.with_domain(context, operation);
         proof! {
@@ -2121,7 +2117,7 @@ impl HistoryStore {
         Ok(handle)
     }
 
-    /// Build an inline event from IDs belonging to this store's byte domains.
+    /// Build an inline event from byte-domain IDs; zero denotes an absent field.
     /// Wrong arity and unknown IDs are rejected before the event is returned.
     #[verus_verify]
     #[verus_spec(result => requires numeric_store_wf(*self),
@@ -2151,7 +2147,7 @@ impl HistoryStore {
         Ok(event)
     }
 
-    /// Validate arity, then coordinates in index order at separate read linearizations.
+    /// Validate arity, then nonzero IDs in index order at separate read linearizations.
     #[verus_verify]
     #[verus_spec(result => requires numeric_store_wf(*self),
         ensures event_validation_result(self, *event, result),
@@ -2168,12 +2164,17 @@ impl HistoryStore {
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant numeric_store_wf(*self),
                 index <= arity == self.arity_spec(), event@.len() == arity,
-                forall|i: int| 0 <= i < index ==> byte_validation_observed(self, i, event@[i] as u64, true),
+                forall|i: int| 0 <= i < index && event@[i] != 0
+                    ==> byte_validation_observed(self, i, event@[i] as u64, true),
             decreases arity - index,
         ))]
         while index < arity {
-            let native = &self.domains[index];
             let id = event.component(index);
+            if id == 0 {
+                index += 1;
+                continue;
+            }
+            let native = &self.domains[index];
             let operation = verus_exec_expr! {
                 |domain: &mut Domain, id: u64| -> (result: Result<(), HistoryError>)
                     requires domain_acquired(*old(domain), *native),
@@ -2374,14 +2375,6 @@ mod tests {
         ])
     }
 
-    fn typed_event() -> Event {
-        // A fresh typed view issues IDs that are never members of a byte domain.
-        crate::typed::Store::<((), (), ())>::new()
-            .unwrap()
-            .encode_event(&((), (), ()))
-            .unwrap()
-    }
-
     #[test]
     fn global_owners_share_identities_and_handles() {
         let first = HistoryStore::new(3);
@@ -2494,13 +2487,8 @@ mod tests {
                 store.event(&[1; MAX_ARITY + 1]),
                 Err(HistoryError::InvalidPolicy { .. })
             ));
-            assert!(matches!(
-                store.event(&[0; MAX_ARITY][..arity]),
-                Err(HistoryError::UnknownId {
-                    domain: "component",
-                    id: 0
-                })
-            ));
+            let absent = &[0; MAX_ARITY][..arity];
+            assert_eq!(store.event(absent).unwrap(), Event::from_encoded(absent));
             assert!(matches!(
                 store.validate_event(&malformed),
                 Err(HistoryError::InvalidPolicy { .. })
@@ -2802,14 +2790,15 @@ mod tests {
             .new_history(&mut Unmetered, &mut ObservationWorld)
             .unwrap();
         let valid = event(&store);
-        let typed = typed_event();
+        // The byte allocator never issues u64::MAX, even in a shared domain.
+        let unknown = Event::from_encoded(&[u64::MAX; 3]);
         store
             .append(&history, &[valid], &mut Unmetered, &mut ObservationWorld)
             .unwrap();
         assert!(matches!(
             store.append(
                 &history,
-                &[valid, typed],
+                &[valid, unknown],
                 &mut Unmetered,
                 &mut ObservationWorld
             ),
@@ -2824,7 +2813,7 @@ mod tests {
         assert!(matches!(
             store.validate_event(&Event::from_encoded(&[
                 valid.component(0),
-                typed.component(1),
+                unknown.component(1),
                 valid.component(2),
             ])),
             Err(HistoryError::UnknownId {
@@ -2834,19 +2823,19 @@ mod tests {
         ));
         assert!(matches!(
             store.validate_event(&Event::from_encoded(&[
-                valid.component(0),
+                0,
                 valid.component(1),
-                typed.component(2),
+                unknown.component(2),
             ])),
             Err(HistoryError::UnknownId {
                 domain: "component",
-                ..
-            })
+                id,
+            }) if id == unknown.component(2)
         ));
         store
             .append(
                 &history,
-                &[valid, valid],
+                &[valid, Event::from_encoded(&[0, valid.component(1), 0])],
                 &mut Unmetered,
                 &mut ObservationWorld,
             )

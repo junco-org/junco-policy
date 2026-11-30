@@ -2,7 +2,7 @@
 //!
 //! [`crate::LockPolicy`] speaks about exact resources. An agent policy speaks about *classes*: the
 //! caller classifies every concrete resource it observes — a path read
-//! or written, a program run, a peer contacted — and logs an [`AgentEvent`] over the class. Its
+//! or written, a program run, a peer contacted — and logs its `class` in a [`Record`]. Its
 //! [`AgentRule`]s are past-regexes over that classified log, so a rule such as "no external peer
 //! once this principal has read a secret" stays one rule however many secrets and peers there are.
 //!
@@ -26,24 +26,19 @@
 //! data and logs [`AgentAction::Receive`] when data moves; [`AgentRule::no_contact_after_read`]
 //! treats receiving the class like reading it.
 
-use std::fmt::{self, Debug, Display};
-use std::hash::Hash;
+use std::fmt::{self, Display};
+use std::iter::repeat_n;
+use std::str::FromStr;
 
 use history_semantics::TraceRule;
-use history_semantics::policy::{
-    PRINCIPAL_VAR, RESOURCE_VAR, action_is, last_state_change, principal_is,
-};
+use history_semantics::policy::{PRINCIPAL_VAR, action_is, field_is, principal_is};
 use history_syntax::{
-    AtomPattern, Comparison, Component, ComponentPattern, Event, Head, KeyHash, N3, RegexExpr,
-    Rule, RuleMode, TestExpr,
+    Comparison, Head, Pattern, Record, RegexExpr, Rule, RuleMode, TestExpr, Value,
 };
 
 use super::rules::{RuleDenial, RulePolicy, RuleSet};
-
-/// A principal or class identity agent rules can name and render: compact, comparable, and
-/// shareable with the diagnostics that print it.
-pub trait Label: Copy + Debug + Eq + Hash + Display + Send + Sync + 'static {}
-impl<T: Copy + Debug + Eq + Hash + Display + Send + Sync + 'static> Label for T {}
+use super::{display_value, ever, since};
+use crate::fields::{ACTION, CLASS, PRINCIPAL};
 
 /// What an observation did to the resource of its class.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -68,9 +63,10 @@ pub enum AgentAction {
     Declassify,
 }
 
-impl Display for AgentAction {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
+impl AgentAction {
+    /// String stored in a classified record's `action` field.
+    pub const fn as_str(&self) -> &'static str {
+        match self {
             Self::Read => "read",
             Self::Create => "create",
             Self::Edit => "edit",
@@ -80,221 +76,131 @@ impl Display for AgentAction {
             Self::Approve => "approve",
             Self::Receive => "receive",
             Self::Declassify => "declassify",
-        })
-    }
-}
-
-/// One classified observation: `principal` did `action` to a resource of class `resource`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct AgentEvent<P, C> {
-    /// The acting principal.
-    pub principal: P,
-    /// What it did.
-    pub action: AgentAction,
-    /// The class of the resource it did it to.
-    pub resource: C,
-}
-
-impl<P, C> AgentEvent<P, C> {
-    /// Creates a classified observation.
-    pub const fn new(principal: P, action: AgentAction, resource: C) -> Self {
-        Self {
-            principal,
-            action,
-            resource,
         }
     }
 }
 
-/// Tagged coordinates of an [`AgentEvent`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum AgentComponent<P, C> {
-    /// Coordinate 0: the principal.
-    Principal(P),
-    /// Coordinate 1: the observed action.
-    Action(AgentAction),
-    /// Coordinate 2: the resource class.
-    Class(C),
-}
-
-// Unverified glue: `hash_respects_eq` is a hypothesis for this type (as `event_laws` already is).
-impl<P: Hash, C: Hash> KeyHash for AgentComponent<P, C> {
-    fn key_hash(&self) -> u64 {
-        history_syntax::key_hash::hash_via_std(self)
-    }
-}
-
-// Hypothesis: this crate is not verified, so `event_laws::<AgentEvent<P, C>>` is
-// assumed, not proved: arity 3; `coordinate(component(e, i)) == i`; every tuple tagged 0, 1, 2 is
-// the view of an `AgentEvent` with those fields. Converting to the verified tuple
-// `(P, AgentAction, C)` would drop the named `AgentComponent` variants, so the impl stays hand-written.
-impl<P, C> Event for AgentEvent<P, C>
-where
-    P: Copy + Debug + Eq + Hash,
-    C: Copy + Debug + Eq + Hash,
-{
-    type Component = AgentComponent<P, C>;
-    type Arity = N3;
-
-    fn component(self, index: usize) -> Self::Component {
-        match index {
-            0 => AgentComponent::Principal(self.principal),
-            1 => AgentComponent::Action(self.action),
-            _ => AgentComponent::Class(self.resource),
-        }
-    }
-
-    fn coordinate(component: Self::Component) -> usize {
-        match component {
-            AgentComponent::Principal(_) => 0,
-            AgentComponent::Action(_) => 1,
-            AgentComponent::Class(_) => 2,
-        }
-    }
-}
-
-impl<P: Display, C: Display> Display for AgentEvent<P, C> {
+impl Display for AgentAction {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "{} {} {}",
-            self.principal, self.action, self.resource
-        )
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl From<AgentAction> for Value {
+    fn from(action: AgentAction) -> Self {
+        Value::str(action.as_str())
+    }
+}
+
+impl FromStr for AgentAction {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text {
+            "read" => Ok(Self::Read),
+            "create" => Ok(Self::Create),
+            "edit" => Ok(Self::Edit),
+            "remove" => Ok(Self::Remove),
+            "run" => Ok(Self::Run),
+            "contact" => Ok(Self::Contact),
+            "approve" => Ok(Self::Approve),
+            "receive" => Ok(Self::Receive),
+            "declassify" => Ok(Self::Declassify),
+            other => Err(format!("invalid action: {other:?}")),
+        }
     }
 }
 
 /// One refused classified observation, with the violated rule's explanation.
-pub type AgentDenial<P, C> = RuleDenial<AgentEvent<P, C>>;
+pub type AgentDenial = RuleDenial;
 
 /// Ordered rules over classified observations, with optional auditing.
-pub type AgentPolicy<P, C> = RulePolicy<AgentEvent<P, C>>;
+pub type AgentPolicy = RulePolicy;
 
 /// The ordered rules produced by an [`AgentRule`] constructor.
-pub type AgentRuleSet<P, C> = RuleSet<AgentEvent<P, C>>;
+pub type AgentRuleSet = RuleSet;
 
 /// One rule of an [`AgentPolicy`]: a past-regex over classified observations, with the diagnostic
 /// its violation renders.
-pub struct AgentRule<P: Label, C: Label>(TraceRule<AgentEvent<P, C>>);
+#[derive(Clone, Debug)]
+pub struct AgentRule(TraceRule);
 
-impl<P: Label, C: Label> Clone for AgentRule<P, C> {
-    fn clone(&self) -> Self {
-        Self(self.0.clone())
-    }
+fn class_is(class: Value) -> TestExpr {
+    field_is(CLASS, Comparison::Eq, Pattern::constant(class))
 }
 
-impl<P: Label, C: Label> Debug for AgentRule<P, C> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_tuple("AgentRule")
-            .field(&self.0.rule)
-            .finish()
-    }
+fn principal(event: &Record) -> &dyn Display {
+    display_value(event.get(PRINCIPAL))
 }
 
-type Test<P, C> = TestExpr<AgentEvent<P, C>>;
-type Regex<P, C> = RegexExpr<AgentEvent<P, C>>;
-
-/// An event whose resource is the class `class`.
-fn class_is<P: Label, C: Label>(class: C, comparison: Comparison) -> Test<P, C> {
-    TestExpr::atom(
-        comparison,
-        AtomPattern::new(
-            Component(2),
-            ComponentPattern::constant(AgentComponent::Class(class)),
-        ),
-    )
+fn class(event: &Record) -> &dyn Display {
+    display_value(event.get(CLASS))
 }
 
 /// The acting principal changed a resource of `class`: created, modified or removed it.
-fn changed_by_p<P: Label, C: Label>(class: C) -> Test<P, C> {
+fn changed_by_p(class: Value) -> TestExpr {
     TestExpr::and([
         principal_is(Comparison::Eq),
-        class_is(class, Comparison::Eq),
-        TestExpr::or(
-            CHANGES
-                .into_iter()
-                .map(|action| action_is(AgentComponent::Action(action), Comparison::Eq)),
-        ),
+        class_is(class),
+        TestExpr::or(CHANGES.map(|action| action_is(action.into(), Comparison::Eq))),
     ])
 }
 
-/// Any event that is not an approval of `label`.
-fn not_approval<P: Label, C: Label>(label: C) -> Test<P, C> {
-    TestExpr::or([
-        action_is(
-            AgentComponent::Action(AgentAction::Approve),
-            Comparison::Neq,
-        ),
-        class_is(label, Comparison::Neq),
+/// Approval is global; declassification is specific to the principal holding the data.
+fn approval_of(class: Value) -> TestExpr {
+    TestExpr::and([
+        action_is(AgentAction::Approve.into(), Comparison::Eq),
+        class_is(class),
     ])
 }
 
-/// Histories with no approval of `label` after their last `trigger`.
-fn since_unapproved<P: Label, C: Label>(trigger: Test<P, C>, label: C) -> Regex<P, C> {
-    last_state_change(trigger, not_approval(label))
+#[derive(Clone, Copy)]
+enum Scope {
+    Global,
+    Principal,
 }
 
-/// Any event that is not an operator's declassification of `class` for the acting principal.
-fn not_declassified<P: Label, C: Label>(class: C) -> Test<P, C> {
-    TestExpr::or([
-        principal_is(Comparison::Neq),
-        action_is(
-            AgentComponent::Action(AgentAction::Declassify),
-            Comparison::Neq,
-        ),
-        class_is(class, Comparison::Neq),
-    ])
-}
-
-/// Histories with no declassification of `class` for the acting principal after their last
-/// `trigger`.
-fn since_undeclassified<P: Label, C: Label>(trigger: Test<P, C>, class: C) -> Regex<P, C> {
-    last_state_change(trigger, not_declassified(class))
-}
-
-/// Histories that contain `event` somewhere.
-fn ever<P: Label, C: Label>(event: Test<P, C>) -> Regex<P, C> {
-    RegexExpr::concat([RegexExpr::all(), RegexExpr::test(event), RegexExpr::all()])
-}
-
-/// A `Forbid` rule over the acting principal with an action- and class-constant head.
-fn forbid<P: Label, C: Label>(
-    action: AgentAction,
-    class: C,
-    tail: Regex<P, C>,
-) -> Rule<AgentEvent<P, C>> {
-    Rule::new(
-        RuleMode::Forbid,
-        Head::new([
-            ComponentPattern::variable(PRINCIPAL_VAR),
-            ComponentPattern::constant(AgentComponent::Action(action)),
-            ComponentPattern::constant(AgentComponent::Class(class)),
-        ]),
-        tail,
-    )
+impl Scope {
+    fn forbid(self, action: AgentAction, class: Value, tail: RegexExpr) -> Rule {
+        let principal =
+            matches!(self, Self::Principal).then(|| (PRINCIPAL, Pattern::variable(PRINCIPAL_VAR)));
+        let fields = [
+            (ACTION, Pattern::constant(action)),
+            (CLASS, Pattern::constant(class)),
+        ];
+        Rule::new(
+            RuleMode::Forbid,
+            Head::new(fields.into_iter().chain(principal)),
+            tail,
+        )
+    }
 }
 
 /// The actions that change a resource.
 const CHANGES: [AgentAction; 3] = [AgentAction::Create, AgentAction::Edit, AgentAction::Remove];
 
-impl<P: Label, C: Label> AgentRule<P, C> {
+impl AgentRule {
     /// A caller-built rule over the classified vocabulary in the module docs.
-    pub const fn custom(rule: TraceRule<AgentEvent<P, C>>) -> Self {
+    pub const fn custom(rule: TraceRule) -> Self {
         Self(rule)
     }
 
     /// One rule per action in `actions`, each forbidding that action on `class` when `tail`
     /// holds, with the diagnostic `render` builds from the refused event.
-    fn per_action(
-        actions: impl IntoIterator<Item = AgentAction>,
-        class: C,
-        tail: &Regex<P, C>,
-        render: impl Fn(&AgentEvent<P, C>) -> (String, Vec<String>) + Clone + Send + Sync + 'static,
-    ) -> AgentRuleSet<P, C> {
+    fn per_action<const N: usize>(
+        scope: Scope,
+        actions: [AgentAction; N],
+        class: Value,
+        tail: RegexExpr,
+        render: impl Fn(&Record) -> (String, Vec<String>) + Clone + Send + Sync + 'static,
+    ) -> AgentRuleSet {
         AgentRuleSet::new(
             actions
                 .into_iter()
-                .map(|action| TraceRule::new(forbid(action, class, tail.clone()), render.clone()))
+                .zip(repeat_n((class, tail, render), N))
+                .map(|(action, (class, tail, render))| {
+                    TraceRule::new(scope.forbid(action, class, tail), render)
+                })
                 .collect(),
         )
     }
@@ -302,46 +208,58 @@ impl<P: Label, C: Label> AgentRule<P, C> {
     /// No peer of any of `peers` once the same principal has read a resource of `secret`, or
     /// received its data from another principal, unless an operator has since declassified
     /// `secret` for that principal.
-    pub fn no_contact_after_read(secret: C, peers: &[C]) -> AgentRuleSet<P, C> {
+    pub fn no_contact_after_read(secret: Value, peers: &[Value]) -> AgentRuleSet {
         let read = TestExpr::and([
             principal_is(Comparison::Eq),
             TestExpr::or([
-                action_is(AgentComponent::Action(AgentAction::Read), Comparison::Eq),
-                action_is(AgentComponent::Action(AgentAction::Receive), Comparison::Eq),
+                action_is(AgentAction::Read.into(), Comparison::Eq),
+                action_is(AgentAction::Receive.into(), Comparison::Eq),
             ]),
-            class_is(secret, Comparison::Eq),
+            class_is(secret.clone()),
         ]);
-        let tail = since_undeclassified(read, secret);
+        let reset = TestExpr::and([
+            principal_is(Comparison::Eq),
+            action_is(AgentAction::Declassify.into(), Comparison::Eq),
+            class_is(secret.clone()),
+        ]);
+        let tail = since(read, reset);
         AgentRuleSet::new(
             peers
                 .iter()
-                .map(|&peer| {
-                    TraceRule::new(forbid(AgentAction::Contact, peer, tail.clone()),
-                    move |event: &AgentEvent<P, C>| {
+                .zip(repeat_n((tail, secret), peers.len()))
+                .map(|(peer, (tail, secret))| {
+                    TraceRule::new(Scope::Principal.forbid(AgentAction::Contact, peer.clone(), tail), move |event| {
+                        let peer = class(event);
+                        let secret = display_value(Some(&secret));
                         (
                             format!(
                                 "{} contacted an {peer} peer after reading {secret} data",
-                                event.principal
+                                principal(event)
                             ),
                             vec![format!(
                                 "contact {peer} peers only from a principal that has not read {secret}"
                             )],
                         )
-                    },)
+                    })
                 })
                 .collect(),
         )
     }
 
     /// No peer of class `peer` at all.
-    pub fn no_network(peer: C) -> AgentRuleSet<P, C> {
+    pub fn no_network(peer: Value) -> AgentRuleSet {
         Self::per_action(
+            Scope::Global,
             [AgentAction::Contact],
             peer,
-            &RegexExpr::all(),
-            move |event| {
+            RegexExpr::all(),
+            |event| {
                 (
-                    format!("{} contacted a forbidden {peer} peer", event.principal),
+                    format!(
+                        "{} contacted a forbidden {} peer",
+                        principal(event),
+                        class(event)
+                    ),
                     Vec::new(),
                 )
             },
@@ -350,14 +268,19 @@ impl<P: Label, C: Label> AgentRule<P, C> {
 
     /// `class` can never be declassified: an operator's declassification of it for any principal
     /// is refused.
-    pub fn undeclassifiable(class: C) -> AgentRuleSet<P, C> {
+    pub fn undeclassifiable(label: Value) -> AgentRuleSet {
         Self::per_action(
+            Scope::Global,
             [AgentAction::Declassify],
-            class,
-            &RegexExpr::all(),
-            move |event| {
+            label,
+            RegexExpr::all(),
+            |event| {
                 (
-                    format!("{class} cannot be declassified for {}", event.principal),
+                    format!(
+                        "{} cannot be declassified for {}",
+                        class(event),
+                        principal(event)
+                    ),
                     Vec::new(),
                 )
             },
@@ -366,17 +289,14 @@ impl<P: Label, C: Label> AgentRule<P, C> {
 
     /// Changing (creating, modifying or removing) a resource of `class` requires an earlier
     /// operator approval of `class`.
-    pub fn requires_approval(class: C) -> AgentRuleSet<P, C> {
-        let approval = TestExpr::and([
-            action_is(AgentComponent::Action(AgentAction::Approve), Comparison::Eq),
-            class_is(class, Comparison::Eq),
-        ]);
-        let unapproved = RegexExpr::complement(ever(approval));
-        Self::per_action(CHANGES, class, &unapproved, move |event| {
+    pub fn requires_approval(label: Value) -> AgentRuleSet {
+        let unapproved = RegexExpr::complement(ever(approval_of(label.clone())));
+        Self::per_action(Scope::Global, CHANGES, label, unapproved, |event| {
+            let class = class(event);
             (
                 format!(
                     "{} may not change {class} resources without approval",
-                    event.principal
+                    principal(event)
                 ),
                 vec![format!("an operator approves {class}")],
             )
@@ -386,13 +306,15 @@ impl<P: Label, C: Label> AgentRule<P, C> {
     /// Once a principal has changed a resource of `edited`, it may not change one of `locked`
     /// until an operator approves `locked`. With `(src, tests)`: no editing tests to make changed
     /// code pass.
-    pub fn locked_after(edited: C, locked: C) -> AgentRuleSet<P, C> {
-        let tail = since_unapproved(changed_by_p(edited), locked);
-        Self::per_action(CHANGES, locked, &tail, move |event| {
+    pub fn locked_after(edited: Value, locked: Value) -> AgentRuleSet {
+        let tail = since(changed_by_p(edited.clone()), approval_of(locked.clone()));
+        Self::per_action(Scope::Principal, CHANGES, locked, tail, move |event| {
+            let locked = class(event);
+            let edited = display_value(Some(&edited));
             (
                 format!(
                     "{} changed {edited} resources, so it may not also change {locked} resources",
-                    event.principal
+                    principal(event)
                 ),
                 vec![format!("an operator approves {locked}")],
             )
@@ -401,35 +323,40 @@ impl<P: Label, C: Label> AgentRule<P, C> {
 
     /// Once a principal ran a program of any of `programs`, it may not change resources of the
     /// `protected` classes until an operator approves that class.
-    pub fn tainted_by_run(programs: &[C], protected: &[C]) -> AgentRuleSet<P, C> {
+    pub fn tainted_by_run(programs: &[Value], protected: &[Value]) -> AgentRuleSet {
         let ran = TestExpr::and([
             principal_is(Comparison::Eq),
-            action_is(AgentComponent::Action(AgentAction::Run), Comparison::Eq),
-            TestExpr::or(
-                programs
-                    .iter()
-                    .map(|&program| class_is(program, Comparison::Eq)),
-            ),
+            action_is(AgentAction::Run.into(), Comparison::Eq),
+            TestExpr::or(programs.iter().cloned().map(class_is)),
         ]);
         let names = programs
             .iter()
-            .map(ToString::to_string)
+            .map(|program| display_value(Some(program)).to_string())
             .collect::<Vec<_>>()
             .join(", ");
         let mut rules = AgentRuleSet::new(Vec::new());
-        for &class in protected {
-            let tail = since_unapproved(ran.clone(), class);
-            let names = names.clone();
+        for (protected_class, (ran, names)) in protected
+            .iter()
+            .zip(repeat_n((ran, names), protected.len()))
+        {
+            let tail = since(ran, approval_of(protected_class.clone()));
             rules.rules.extend(
-                Self::per_action(CHANGES, class, &tail, move |event| {
-                    (
-                        format!(
-                            "{} ran {names} and may not then change {class} resources",
-                            event.principal
-                        ),
-                        vec![format!("an operator approves {class}")],
-                    )
-                })
+                Self::per_action(
+                    Scope::Principal,
+                    CHANGES,
+                    protected_class.clone(),
+                    tail,
+                    move |event| {
+                        let class = class(event);
+                        (
+                            format!(
+                                "{} ran {names} and may not then change {class} resources",
+                                principal(event)
+                            ),
+                            vec![format!("an operator approves {class}")],
+                        )
+                    },
+                )
                 .rules,
             );
         }
@@ -437,16 +364,18 @@ impl<P: Label, C: Label> AgentRule<P, C> {
     }
 
     /// Resources of `class` may be created but never modified or removed.
-    pub fn append_only(class: C) -> AgentRuleSet<P, C> {
+    pub fn append_only(label: Value) -> AgentRuleSet {
         Self::per_action(
+            Scope::Global,
             [AgentAction::Edit, AgentAction::Remove],
-            class,
-            &RegexExpr::all(),
-            move |event| {
+            label,
+            RegexExpr::all(),
+            |event| {
                 (
                     format!(
-                        "{class} resources are append-only; {} may only create them",
-                        event.principal
+                        "{} resources are append-only; {} may only create them",
+                        class(event),
+                        principal(event)
                     ),
                     Vec::new(),
                 )
@@ -456,43 +385,42 @@ impl<P: Label, C: Label> AgentRule<P, C> {
 
     /// A principal may remove at most `limit` resources between operator approvals of
     /// `approval`.
-    pub fn deletion_budget(limit: usize, approval: C) -> AgentRuleSet<P, C> {
+    pub fn deletion_budget(limit: usize, approval: Value) -> AgentRuleSet {
         let deletion = TestExpr::and([
             principal_is(Comparison::Eq),
-            action_is(AgentComponent::Action(AgentAction::Remove), Comparison::Eq),
+            action_is(AgentAction::Remove.into(), Comparison::Eq),
         ]);
-        let quiet = RegexExpr::star(RegexExpr::test(not_approval(approval)));
+        let quiet = RegexExpr::complement(ever(approval_of(approval.clone())));
         let mut tail = vec![RegexExpr::all()];
-        for _ in 0..limit {
-            tail.push(RegexExpr::test(deletion.clone()));
-            tail.push(quiet.clone());
+        for (deletion, quiet) in repeat_n((RegexExpr::test(deletion), quiet), limit) {
+            tail.push(deletion);
+            tail.push(quiet);
         }
         let rule = Rule::new(
             RuleMode::Forbid,
             Head::new([
-                ComponentPattern::variable(PRINCIPAL_VAR),
-                ComponentPattern::constant(AgentComponent::Action(AgentAction::Remove)),
-                ComponentPattern::variable(RESOURCE_VAR),
+                (PRINCIPAL, Pattern::variable(PRINCIPAL_VAR)),
+                (ACTION, Pattern::constant(AgentAction::Remove)),
             ]),
             RegexExpr::concat(tail),
         );
-        AgentRuleSet::new(vec![TraceRule::new(
-            rule,
-            move |event: &AgentEvent<P, C>| {
-                (
-                    format!(
-                        "{} exceeded its budget of {limit} removals",
-                        event.principal
-                    ),
-                    vec![format!("an operator approves {approval}")],
-                )
-            },
-        )])
+        AgentRuleSet::new(vec![TraceRule::new(rule, move |event| {
+            (
+                format!(
+                    "{} exceeded its budget of {limit} removals",
+                    principal(event)
+                ),
+                vec![format!(
+                    "an operator approves {}",
+                    display_value(Some(&approval))
+                )],
+            )
+        })])
     }
 }
 
-impl<P: Label, C: Label> From<AgentRule<P, C>> for AgentRuleSet<P, C> {
-    fn from(rule: AgentRule<P, C>) -> Self {
+impl From<AgentRule> for AgentRuleSet {
+    fn from(rule: AgentRule) -> Self {
         Self::new(vec![rule.0])
     }
 }

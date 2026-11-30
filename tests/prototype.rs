@@ -1,61 +1,41 @@
+mod common;
+
+use common::lock;
 use history_semantics::{Decision, Validator};
 use history_store::Store;
-use history_syntax::{
-    AtomPattern, Comparison, Component, ComponentPattern, Head, RegexExpr, Rule, RuleMode, TestExpr,
-};
+use history_syntax::{AtomPattern, Comparison, Head, Pattern, RegexExpr, Rule, RuleMode, TestExpr};
 use junco_core::{CompileError, Request};
-use junco_policy::{Action, LockComponent, LockEvent};
+use junco_policy::{
+    Action,
+    fields::{ACTION, PRINCIPAL, RESOURCE},
+};
 use std::sync::Arc;
 
-/// Caller-owned principal identities.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Actor {
-    Alice,
-    Bob,
+fn request<M>(actor: &str, action: Action, path: &str, metadata: M) -> Request<M> {
+    Request::new(lock(actor, action, path), metadata)
 }
 
-/// Caller-owned resource identities.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Path {
-    SrcA,
-    A,
-    B,
-    Elsewhere,
-}
-
-fn request<M>(
-    actor: Actor,
-    action: Action,
-    path: Path,
-    metadata: M,
-) -> Request<LockEvent<Actor, Path>, M> {
-    Request::new(LockEvent::new(actor, action, path), metadata)
-}
-
-fn same_actor_edit_before_release() -> Rule<LockEvent<Actor, Path>> {
+fn same_actor_edit_before_release() -> Rule {
     let principal = TestExpr::atom(
         Comparison::Eq,
-        AtomPattern::new(Component(0), ComponentPattern::variable("actor")),
+        AtomPattern::new(PRINCIPAL, Pattern::variable("actor")),
     );
     let action = TestExpr::atom(
         Comparison::Eq,
-        AtomPattern::new(
-            Component(1),
-            ComponentPattern::constant(LockComponent::Action(Action::Edit)),
-        ),
+        AtomPattern::new(ACTION, Pattern::constant(Action::Edit)),
     );
     let resource = TestExpr::atom(
         Comparison::Eq,
-        AtomPattern::new(Component(2), ComponentPattern::variable("target")),
+        AtomPattern::new(RESOURCE, Pattern::variable("target")),
     );
     let event = RegexExpr::test(TestExpr::and([principal, action, resource]));
     let tail = RegexExpr::concat([RegexExpr::all(), event]);
     Rule::new(
         RuleMode::Require,
         Head::new([
-            ComponentPattern::variable("actor"),
-            ComponentPattern::constant(LockComponent::Action(Action::Release)),
-            ComponentPattern::variable("target"),
+            (PRINCIPAL, Pattern::variable("actor")),
+            (ACTION, Pattern::constant(Action::Release)),
+            (RESOURCE, Pattern::variable("target")),
         ]),
         tail,
     )
@@ -63,24 +43,23 @@ fn same_actor_edit_before_release() -> Rule<LockEvent<Actor, Path>> {
 
 #[test]
 fn require_rule_uses_only_committed_pre_candidate_history() {
-    let store = Arc::new(Store::new().unwrap());
-    let mut builder = Validator::builder(Arc::clone(&store));
+    let mut builder = Validator::builder(Arc::new(Store::new(3).unwrap()));
     builder.add_rule(same_actor_edit_before_release()).unwrap();
     let mut validator = builder.finish().unwrap();
 
     let denied = validator
-        .check(request(Actor::Alice, Action::Release, Path::SrcA, 1))
+        .check(request("alice", Action::Release, "src/a", 1))
         .unwrap();
     assert!(matches!(denied, Decision::Denied(_)));
     assert!(validator.history().is_empty());
 
     let edit = validator
-        .check(request(Actor::Alice, Action::Edit, Path::SrcA, 2))
+        .check(request("alice", Action::Edit, "src/a", 2))
         .unwrap();
     assert!(matches!(edit, Decision::Grant(grant) if grant.metadata == 2));
 
     let release = validator
-        .check(request(Actor::Alice, Action::Release, Path::SrcA, 3))
+        .check(request("alice", Action::Release, "src/a", 3))
         .unwrap();
     assert!(matches!(release, Decision::Grant(grant) if grant.metadata == 3));
     assert_eq!(validator.history().len(), 2);
@@ -90,42 +69,38 @@ fn require_rule_uses_only_committed_pre_candidate_history() {
 fn forbid_rule_denies_duplicate_remove_without_mutating_history() {
     let action = TestExpr::atom(
         Comparison::Eq,
-        AtomPattern::new(
-            Component(1),
-            ComponentPattern::constant(LockComponent::Action(Action::Remove)),
-        ),
+        AtomPattern::new(ACTION, Pattern::constant(Action::Remove)),
     );
     let resource = TestExpr::atom(
         Comparison::Eq,
-        AtomPattern::new(Component(2), ComponentPattern::variable("target")),
+        AtomPattern::new(RESOURCE, Pattern::variable("target")),
     );
     let matching_remove = RegexExpr::test(TestExpr::and([action, resource]));
     let tail = RegexExpr::concat([RegexExpr::all(), matching_remove, RegexExpr::all()]);
     let rule = Rule::new(
         RuleMode::Forbid,
         Head::new([
-            ComponentPattern::variable("actor"),
-            ComponentPattern::constant(LockComponent::Action(Action::Remove)),
-            ComponentPattern::variable("target"),
+            (PRINCIPAL, Pattern::variable("actor")),
+            (ACTION, Pattern::constant(Action::Remove)),
+            (RESOURCE, Pattern::variable("target")),
         ]),
         tail,
     );
 
-    let store = Arc::new(Store::new().unwrap());
-    let mut builder = Validator::builder(Arc::clone(&store));
+    let mut builder = Validator::builder(Arc::new(Store::new(3).unwrap()));
     builder.add_rule(rule).unwrap();
     let mut validator = builder.finish().unwrap();
 
     assert!(
         validator
-            .check(request(Actor::Alice, Action::Remove, Path::A, ()))
+            .check(request("alice", Action::Remove, "a", ()))
             .unwrap()
             .is_grant()
     );
     let history = validator.history().to_vec();
 
     let denied = validator
-        .check(request(Actor::Alice, Action::Remove, Path::A, ()))
+        .check(request("alice", Action::Remove, "a", ()))
         .unwrap();
     assert!(
         matches!(denied, Decision::Denied(denial) if denial.index == 0 && denial.mode == RuleMode::Forbid)
@@ -134,7 +109,7 @@ fn forbid_rule_denies_duplicate_remove_without_mutating_history() {
 
     assert!(
         validator
-            .check(request(Actor::Alice, Action::Remove, Path::B, ()))
+            .check(request("alice", Action::Remove, "b", ()))
             .unwrap()
             .is_grant()
     );
@@ -144,61 +119,57 @@ fn forbid_rule_denies_duplicate_remove_without_mutating_history() {
 fn complement_is_exact_over_complete_history() {
     let edit = RegexExpr::test(TestExpr::atom(
         Comparison::Eq,
-        AtomPattern::new(
-            Component(1),
-            ComponentPattern::constant(LockComponent::Action(Action::Edit)),
-        ),
+        AtomPattern::new(ACTION, Pattern::constant(Action::Edit)),
     ));
     let contains_edit = RegexExpr::concat([RegexExpr::all(), edit, RegexExpr::all()]);
     let rule = Rule::new(
         RuleMode::Require,
         Head::new([
-            ComponentPattern::variable("actor"),
-            ComponentPattern::constant(LockComponent::Action(Action::Release)),
-            ComponentPattern::variable("target"),
+            (PRINCIPAL, Pattern::variable("actor")),
+            (ACTION, Pattern::constant(Action::Release)),
+            (RESOURCE, Pattern::variable("target")),
         ]),
         RegexExpr::complement(contains_edit),
     );
 
-    let store = Arc::new(Store::new().unwrap());
-    let mut builder = Validator::builder(Arc::clone(&store));
+    let mut builder = Validator::builder(Arc::new(Store::new(3).unwrap()));
     builder.add_rule(rule).unwrap();
     let mut validator = builder.finish().unwrap();
 
     assert!(
         validator
-            .check(request(Actor::Alice, Action::Release, Path::A, ()))
+            .check(request("alice", Action::Release, "a", ()))
             .unwrap()
             .is_grant()
     );
     assert!(
         validator
-            .check(request(Actor::Bob, Action::Edit, Path::Elsewhere, ()))
+            .check(request("bob", Action::Edit, "elsewhere", ()))
             .unwrap()
             .is_grant()
     );
     assert!(matches!(
         validator
-            .check(request(Actor::Alice, Action::Release, Path::A, ()))
+            .check(request("alice", Action::Release, "a", ()))
             .unwrap(),
         Decision::Denied(_)
     ));
 }
 
 #[test]
-fn construction_rejects_unbound_and_cross_component_variables() {
-    let store = Arc::new(Store::new().unwrap());
-    let mut builder = Validator::<LockEvent<Actor, Path>>::builder(Arc::clone(&store));
+fn construction_rejects_unbound_and_cross_field_variables() {
+    let store = Arc::new(Store::new(3).unwrap());
+    let mut builder = Validator::builder(Arc::clone(&store));
     let missing = builder.add_rule(Rule::new(
         RuleMode::Require,
         Head::new([
-            ComponentPattern::variable("actor"),
-            ComponentPattern::constant(LockComponent::Action(Action::Release)),
-            ComponentPattern::variable("target"),
+            (PRINCIPAL, Pattern::variable("actor")),
+            (ACTION, Pattern::constant(Action::Release)),
+            (RESOURCE, Pattern::variable("target")),
         ]),
         RegexExpr::test(TestExpr::atom(
             Comparison::Eq,
-            AtomPattern::new(Component(0), ComponentPattern::variable("missing")),
+            AtomPattern::new(PRINCIPAL, Pattern::variable("missing")),
         )),
     ));
     assert!(matches!(
@@ -206,78 +177,74 @@ fn construction_rejects_unbound_and_cross_component_variables() {
         Err(CompileError::UnboundVariable { name }) if name == "missing"
     ));
 
-    let mut builder = Validator::<LockEvent<Actor, Path>>::builder(Arc::clone(&store));
+    let mut builder = Validator::builder(store);
     let conflict = builder.add_rule(Rule::new(
         RuleMode::Require,
         Head::new([
-            ComponentPattern::variable("same"),
-            ComponentPattern::variable("same"),
-            ComponentPattern::constant(LockComponent::Resource(Path::A)),
+            (PRINCIPAL, Pattern::variable("same")),
+            (ACTION, Pattern::variable("same")),
+            (RESOURCE, Pattern::constant("a")),
         ]),
         RegexExpr::all(),
     ));
     assert!(matches!(
         conflict,
-        Err(CompileError::VariableComponentConflict { name }) if name == "same"
+        Err(CompileError::VariableFieldConflict { name }) if name == "same"
     ));
 
-    // Principal and resource share one Rust type; coordinates must still stay distinct.
-    let mut builder =
-        Validator::<LockEvent<Actor, Actor>>::builder(Arc::new(Store::new().unwrap()));
+    // Sharing a value type does not let a variable bind on two different fields.
+    let mut builder = Validator::builder(Arc::new(Store::new(3).unwrap()));
     let head_conflict = builder.add_rule(Rule::new(
         RuleMode::Require,
         Head::new([
-            ComponentPattern::variable("same"),
-            ComponentPattern::constant(LockComponent::Action(Action::Release)),
-            ComponentPattern::variable("same"),
+            (PRINCIPAL, Pattern::variable("same")),
+            (ACTION, Pattern::constant(Action::Release)),
+            (RESOURCE, Pattern::variable("same")),
         ]),
         RegexExpr::all(),
     ));
     assert!(matches!(
         head_conflict,
-        Err(CompileError::VariableComponentConflict { name }) if name == "same"
+        Err(CompileError::VariableFieldConflict { name }) if name == "same"
     ));
 
-    let mut builder =
-        Validator::<LockEvent<Actor, Actor>>::builder(Arc::new(Store::new().unwrap()));
+    let mut builder = Validator::builder(Arc::new(Store::new(3).unwrap()));
     let tail_conflict = builder.add_rule(Rule::new(
         RuleMode::Require,
         Head::new([
-            ComponentPattern::variable("same"),
-            ComponentPattern::constant(LockComponent::Action(Action::Release)),
-            ComponentPattern::constant(LockComponent::Resource(Actor::Bob)),
+            (PRINCIPAL, Pattern::variable("same")),
+            (ACTION, Pattern::constant(Action::Release)),
+            (RESOURCE, Pattern::constant("bob")),
         ]),
         RegexExpr::test(TestExpr::atom(
             Comparison::Eq,
-            AtomPattern::new(Component(2), ComponentPattern::variable("same")),
+            AtomPattern::new(RESOURCE, Pattern::variable("same")),
         )),
     ));
     assert!(matches!(
         tail_conflict,
-        Err(CompileError::VariableComponentConflict { name }) if name == "same"
+        Err(CompileError::UnboundVariable { name }) if name == "same"
     ));
 }
 
 #[test]
 fn checkpoint_restores_append_only_history() {
-    let store = Arc::new(Store::new().unwrap());
-    let mut validator = Validator::builder(Arc::clone(&store)).finish().unwrap();
+    let mut validator = Validator::builder(Arc::new(Store::new(3).unwrap()))
+        .finish()
+        .unwrap();
     assert!(
         validator
-            .check(request(Actor::Alice, Action::Read, Path::A, ()))
+            .check(request("alice", Action::Read, "a", ()))
             .unwrap()
             .is_grant()
     );
     let checkpoint = validator.checkpoint();
     assert!(
         validator
-            .check(request(Actor::Bob, Action::Remove, Path::B, ()))
+            .check(request("bob", Action::Remove, "b", ()))
             .unwrap()
             .is_grant()
     );
     validator.rollback(checkpoint).unwrap();
-    assert_eq!(
-        validator.history(),
-        &[LockEvent::new(Actor::Alice, Action::Read, Path::A)]
-    );
+    assert_eq!(validator.history(), &[lock("alice", Action::Read, "a")]);
 }

@@ -30,11 +30,15 @@ use history_semantics::policy::{
     principal_is, resource_is,
 };
 use history_store::{History, Store};
-use history_syntax::{Comparison, ComponentPattern, Head, Rule, RuleMode, TestExpr};
-use junco_policy::{Action, LockComponent, LockEvent};
+use history_syntax::Record;
+use history_syntax::{Comparison, Head, Pattern, Rule, RuleMode, TestExpr};
+use junco_policy::{
+    Action,
+    fields::{ACTION, PRINCIPAL, RESOURCE},
+};
+use lock_policy_harness::{lock_parts, lock_record};
 
-type TraceEvent = LockEvent<u64, u64>;
-type Junco = CompiledPolicy<TraceEvent, ()>;
+type Junco = CompiledPolicy<()>;
 
 const SCHEMA: &str = r#"
 namespace Bench {
@@ -71,23 +75,23 @@ when temporal {
 };
 "#;
 
-fn junco(store: Arc<Store<TraceEvent>>) -> Junco {
+fn junco(store: Arc<Store>) -> Junco {
     let same_read = TestExpr::and([
         principal_is(Comparison::Eq),
-        action_is(LockComponent::Action(Action::Read), Comparison::Eq),
+        action_is(Action::Read.into(), Comparison::Eq),
         resource_is(Comparison::Eq),
     ]);
     let not_same_edit = TestExpr::or([
         principal_is(Comparison::Neq),
-        action_is(LockComponent::Action(Action::Edit), Comparison::Neq),
+        action_is(Action::Edit.into(), Comparison::Neq),
         resource_is(Comparison::Neq),
     ]);
     let rule = Rule::new(
         RuleMode::Require,
         Head::new([
-            ComponentPattern::variable(PRINCIPAL_VAR),
-            ComponentPattern::constant(LockComponent::Action(Action::Release)),
-            ComponentPattern::variable(RESOURCE_VAR),
+            (PRINCIPAL, Pattern::variable(PRINCIPAL_VAR)),
+            (ACTION, Pattern::constant(Action::Release)),
+            (RESOURCE, Pattern::variable(RESOURCE_VAR)),
         ]),
         last_state_change(same_read, not_same_edit),
     );
@@ -108,8 +112,9 @@ fn dogwood(parsed: &ParsedPolicySet, schema: &PolicySchema) -> Authorizer {
         .expect("Dogwood authorizer builds")
 }
 
-fn dogwood_event(event: &TraceEvent, kind: &str, timestamp: i64) -> Event {
-    let action = match event.action {
+fn dogwood_event(event: &Record, kind: &str, timestamp: i64) -> Event {
+    let (principal, action, resource) = lock_parts(event);
+    let action = match action {
         Action::Read => "Read",
         Action::Edit => "Edit",
         Action::Release => "Release",
@@ -117,16 +122,16 @@ fn dogwood_event(event: &TraceEvent, kind: &str, timestamp: i64) -> Event {
     };
     Event::builder(&format!("Bench::Action::{action}"), kind)
         .timestamp(timestamp)
-        .principal_for("Bench::Agent", &event.principal.to_string())
-        .resource_for("Bench::Path", &event.resource.to_string())
+        .principal_for("Bench::Agent", &principal.0.to_string())
+        .resource_for("Bench::Path", &resource.0.to_string())
         .build()
 }
 
 fn agrees(
     policy: &mut Junco,
-    history: &History<TraceEvent>,
+    history: &History,
     authorizer: &mut Authorizer,
-    candidate: &TraceEvent,
+    candidate: &Record,
     timestamp: i64,
     expected: bool,
 ) {
@@ -151,31 +156,31 @@ fn agrees(
 }
 
 fn preflight(parsed: &ParsedPolicySet, schema: &PolicySchema) {
-    let store = Arc::new(Store::new().expect("store"));
+    let store = Arc::new(Store::new(3).expect("store"));
     let mut history = History::new(Arc::clone(&store)).expect("history");
     let mut policy = junco(store);
     let mut authorizer = dogwood(parsed, schema);
-    let candidate = TraceEvent::new(0, Action::Release, 0);
+    let candidate = lock_record(0, Action::Release, 0);
     agrees(&mut policy, &history, &mut authorizer, &candidate, 0, false);
     for (index, (event, expected)) in [
-        (TraceEvent::new(1, Action::Read, 0), false),
-        (TraceEvent::new(0, Action::Read, 1), false),
-        (TraceEvent::new(0, Action::Read, 0), true),
-        (TraceEvent::new(1, Action::Edit, 0), true),
-        (TraceEvent::new(0, Action::Edit, 1), true),
-        (TraceEvent::new(0, Action::Edit, 0), false),
-        (TraceEvent::new(0, Action::Read, 0), true),
+        (lock_record(1, Action::Read, 0), false),
+        (lock_record(0, Action::Read, 1), false),
+        (lock_record(0, Action::Read, 0), true),
+        (lock_record(1, Action::Edit, 0), true),
+        (lock_record(0, Action::Edit, 1), true),
+        (lock_record(0, Action::Edit, 0), false),
+        (lock_record(0, Action::Read, 0), true),
     ]
     .into_iter()
     .enumerate()
     {
         let timestamp = 2 * index as i64 + 1;
-        history.push(event).expect("append");
         assert!(
             authorizer
                 .is_authorized(&dogwood_event(&event, "response", timestamp))
                 .is_none()
         );
+        history.push(event).expect("append");
         agrees(
             &mut policy,
             &history,
@@ -209,15 +214,15 @@ fn binding_churn(criterion: &mut Criterion) {
     group.measurement_time(Duration::from_secs(1));
     for length in [1025, 16385, 65537] {
         for width in [16, 17, 32] {
-            let store = Arc::new(Store::new().expect("store"));
+            let store = Arc::new(Store::new(3).expect("store"));
             let events: Vec<_> = (0..length)
-                .map(|index| TraceEvent::new((index % width) as u64, Action::Read, 0))
+                .map(|index| lock_record(index % width, Action::Read, 0))
                 .collect();
             let history =
-                History::from_events(Arc::clone(&store), events.iter().copied()).expect("history");
+                History::from_events(Arc::clone(&store), events.iter().cloned()).expect("history");
             let mut policy = junco(store);
             let candidates: Vec<_> = (0..width)
-                .map(|principal| TraceEvent::new(principal as u64, Action::Release, 0))
+                .map(|principal| lock_record(principal, Action::Release, 0))
                 .collect();
             let responses: Vec<_> = events
                 .iter()

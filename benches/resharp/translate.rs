@@ -1,46 +1,8 @@
 //! Translates standard regex syntax (parsed by `regex_syntax` in byte mode) into
-//! `history_syntax` regexes over `Symbol` events, one byte per event.
+//! `history_syntax` regexes over records with one integer field `c` per byte.
 
-use history_syntax::{
-    AtomPattern, Comparison, Component, Component3, ComponentPattern, Event, N3, RegexExpr,
-    TestExpr,
-};
+use history_syntax::{AtomPattern, Comparison, Pattern, RegexExpr, TestExpr};
 use regex_syntax::hir::{Class, Hir, HirKind, Look};
-
-/// One haystack byte as an open-domain resource, or the candidate triggering the rule.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Symbol {
-    Byte(u8),
-    Candidate,
-}
-
-// Unverified glue: `hash_respects_eq` is a hypothesis for this type (as `event_laws` already is).
-impl history_syntax::KeyHash for Symbol {
-    fn key_hash(&self) -> u64 {
-        history_syntax::key_hash::hash_via_std(self)
-    }
-}
-
-impl Event for Symbol {
-    type Component = Component3<(), (), Symbol>;
-    type Arity = N3;
-
-    fn component(self, index: usize) -> Self::Component {
-        match index {
-            0 => Component3::C0(()),
-            1 => Component3::C1(()),
-            _ => Component3::C2(self),
-        }
-    }
-
-    fn coordinate(component: Self::Component) -> usize {
-        match component {
-            Component3::C0(_) => 0,
-            Component3::C1(_) => 1,
-            Component3::C2(_) => 2,
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Edge {
@@ -50,7 +12,7 @@ pub enum Edge {
 }
 
 pub struct Translated {
-    pub regex: RegexExpr<Symbol>,
+    pub regex: RegexExpr,
     pub left: Edge,
     pub right: Edge,
 }
@@ -91,18 +53,18 @@ pub fn translate(pattern: &str) -> Translated {
     }
 }
 
-pub fn plain(pattern: &str) -> RegexExpr<Symbol> {
+pub fn plain(pattern: &str) -> RegexExpr {
     let translated = translate(pattern);
     assert_eq!(translated.left, Edge::Open, "{pattern}");
     assert_eq!(translated.right, Edge::Open, "{pattern}");
     translated.regex
 }
 
-pub fn contains(regex: RegexExpr<Symbol>) -> RegexExpr<Symbol> {
+pub fn contains(regex: RegexExpr) -> RegexExpr {
     RegexExpr::concat([RegexExpr::all(), regex, RegexExpr::all()])
 }
 
-pub fn tail(translated: Translated) -> RegexExpr<Symbol> {
+pub fn tail(translated: Translated) -> RegexExpr {
     let non_word = || class((0..=255u8).filter(|b| !(b.is_ascii_alphanumeric() || *b == b'_')));
     let left = match translated.left {
         Edge::Open => RegexExpr::all(),
@@ -123,7 +85,7 @@ pub fn tail(translated: Translated) -> RegexExpr<Symbol> {
     RegexExpr::concat([left, translated.regex, right])
 }
 
-pub fn class(members: impl IntoIterator<Item = u8>) -> RegexExpr<Symbol> {
+pub fn class(members: impl IntoIterator<Item = u8>) -> RegexExpr {
     let mut table = [false; 256];
     for byte in members {
         table[usize::from(byte)] = true;
@@ -132,10 +94,7 @@ pub fn class(members: impl IntoIterator<Item = u8>) -> RegexExpr<Symbol> {
     let atom = |comparison, byte| {
         TestExpr::atom(
             comparison,
-            AtomPattern::new(
-                Component(2),
-                ComponentPattern::constant(Component3::C2(Symbol::Byte(byte))),
-            ),
+            AtomPattern::new("c", Pattern::constant(i64::from(byte))),
         )
     };
     match count {
@@ -158,11 +117,11 @@ pub fn class(members: impl IntoIterator<Item = u8>) -> RegexExpr<Symbol> {
     }
 }
 
-pub fn literal(bytes: &[u8]) -> RegexExpr<Symbol> {
+pub fn literal(bytes: &[u8]) -> RegexExpr {
     RegexExpr::concat(bytes.iter().map(|&byte| class([byte])))
 }
 
-fn repeat(regex: RegexExpr<Symbol>, lo: u32, hi: Option<u32>) -> RegexExpr<Symbol> {
+fn repeat(regex: RegexExpr, lo: u32, hi: Option<u32>) -> RegexExpr {
     let tail = match hi {
         None => Some(RegexExpr::star(regex.clone())),
         Some(hi) => {
@@ -179,7 +138,7 @@ fn repeat(regex: RegexExpr<Symbol>, lo: u32, hi: Option<u32>) -> RegexExpr<Symbo
     RegexExpr::concat((0..lo).map(|_| regex.clone()).chain(tail))
 }
 
-fn emit(hir: &Hir, pattern: &str) -> RegexExpr<Symbol> {
+fn emit(hir: &Hir, pattern: &str) -> RegexExpr {
     match hir.kind() {
         HirKind::Empty => RegexExpr::epsilon(),
         HirKind::Literal(lit) => literal(&lit.0),

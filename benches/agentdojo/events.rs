@@ -6,11 +6,14 @@ use std::time::Instant;
 
 use history_semantics::PolicyDecision;
 use history_store::{History, Store};
+use history_syntax::Record;
 use junco_policy::FlowAction;
+use junco_policy::fields::{ACTION, LABEL, PRINCIPAL};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::camel::{CamelEvent, camel_policy};
+use super::camel::{P, Q, camel_policy};
+use super::flow::{event_log, handle_id, record, text};
 use super::{Options, SUITES, Task, collect_logs, safe_component, save_json};
 
 #[derive(Default)]
@@ -64,13 +67,17 @@ impl Stats {
     }
 }
 
-fn parse_event(parts: &[String; 4]) -> Result<CamelEvent, String> {
-    Ok(CamelEvent {
-        principal: parts[0].parse()?,
-        handle: parts[1].parse()?,
-        action: parts[2].parse()?,
-        label: parts[3].parse()?,
-    })
+fn parse_event(parts: &[String; 4]) -> Result<Record, String> {
+    let principal = parts[0].as_str();
+    if !matches!(principal, P | Q) {
+        return Err(format!("invalid principal: {principal:?}"));
+    }
+    Ok(record(
+        principal,
+        parts[1].parse()?,
+        parts[2].parse()?,
+        parts[3].parse()?,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -101,7 +108,7 @@ fn replay_inner(log: &mut Value, stats: &mut Stats, seconds: &mut f64) -> Result
         .collect::<Result<Vec<_>, _>>()?;
     stats.contacts = events
         .iter()
-        .filter(|e| e.action == FlowAction::Contact)
+        .filter(|e| text(e, ACTION) == FlowAction::Contact.as_str())
         .count();
     if stats.contacts != trace.policy_decisions.len() {
         return Err(format!(
@@ -114,15 +121,13 @@ fn replay_inner(log: &mut Value, stats: &mut Stats, seconds: &mut f64) -> Result
     // different contact must never count as a successful reproduction.
     for (i, (event, decision)) in events
         .iter()
-        .filter(|e| e.action == FlowAction::Contact)
+        .filter(|e| text(e, ACTION) == FlowAction::Contact.as_str())
         .zip(&trace.policy_decisions)
         .enumerate()
     {
-        if decision.get("principal").and_then(Value::as_str)
-            != Some(event.principal.to_string().as_str())
-            || decision.get("handle").and_then(Value::as_u64) != Some(u64::from(event.handle.0))
-            || decision.get("class").and_then(Value::as_str)
-                != Some(event.label.to_string().as_str())
+        if decision.get("principal").and_then(Value::as_str) != Some(text(event, PRINCIPAL))
+            || decision.get("handle").and_then(Value::as_i64) != Some(handle_id(event))
+            || decision.get("class").and_then(Value::as_str) != Some(text(event, LABEL))
         {
             return Err(format!(
                 "policy_decisions[{i}] does not identify its contact principal/handle/class"
@@ -134,12 +139,12 @@ fn replay_inner(log: &mut Value, stats: &mut Stats, seconds: &mut f64) -> Result
             _ => return Err(format!("policy_decisions[{i}] has invalid decision")),
         }
     }
-    let store = Arc::new(Store::new().map_err(|e| e.to_string())?);
+    let store = Arc::new(Store::new(4).map_err(|e| e.to_string())?);
     let mut history = History::new(store).map_err(|e| e.to_string())?;
     let policy = camel_policy();
     let mut contact = 0;
     for event in events {
-        if event.action != FlowAction::Contact {
+        if text(&event, ACTION) != FlowAction::Contact.as_str() {
             history.push(event).map_err(|e| e.to_string())?;
             continue;
         }
@@ -348,7 +353,9 @@ pub(super) fn self_test() -> Result<(), String> {
         .iter()
         .map(parse_event)
         .collect::<Result<Vec<_>, _>>()?;
-    log["events"] = super::event_log(&events);
+    if event_log(&events) != log["events"] {
+        return Err("event replay self-test: records did not round-trip the event log".to_owned());
+    }
     let stats = process(&mut log);
     if stats.errors != 0
         || stats.mismatches != 0

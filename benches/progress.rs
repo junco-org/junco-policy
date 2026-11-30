@@ -19,61 +19,61 @@ use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use history_semantics::Validator;
 use history_store::{Checkpoint, Store};
 use history_syntax::{
-    AtomPattern, Comparison, Component, ComponentPattern, Head, RegexExpr, Rule, RuleMode, TestExpr,
+    AtomPattern, Comparison, Head, Pattern, Record, RegexExpr, Rule, RuleMode, TestExpr, Value,
 };
 use junco_core::Request;
-use junco_policy::{Action, LockComponent, LockEvent};
+use junco_policy::{
+    Action,
+    fields::{ACTION, PRINCIPAL, RESOURCE},
+};
 use std::sync::Arc;
 
 const HISTORY_LENGTHS: [usize; 4] = [16, 4096, 8192, 16384];
 
-/// Benchmark principal identity.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct Actor(u32);
+const ALICE: i64 = 0;
+const BOB: i64 = 1;
+const DOCUMENT: i64 = 0;
+const OTHER_RESOURCE: i64 = 1;
 
-/// Benchmark resource identity.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct Path(u32);
+fn record(actor: i64, action: Action, resource: i64) -> Record {
+    Record::new([
+        (PRINCIPAL, Value::int(actor)),
+        (ACTION, action.into()),
+        (RESOURCE, Value::int(resource)),
+    ])
+}
 
-const ALICE: Actor = Actor(0);
-const BOB: Actor = Actor(1);
-const RESOURCE: Path = Path(0);
-const OTHER_RESOURCE: Path = Path(1);
-
-fn principal_is(comparison: Comparison) -> TestExpr<LockEvent<Actor, Path>> {
+fn principal_is(comparison: Comparison) -> TestExpr {
     TestExpr::atom(
         comparison,
-        AtomPattern::new(Component(0), ComponentPattern::variable("actor")),
+        AtomPattern::new(PRINCIPAL, Pattern::variable("actor")),
     )
 }
 
-fn resource_is(comparison: Comparison) -> TestExpr<LockEvent<Actor, Path>> {
+fn resource_is(comparison: Comparison) -> TestExpr {
     TestExpr::atom(
         comparison,
-        AtomPattern::new(Component(2), ComponentPattern::variable("resource")),
+        AtomPattern::new(RESOURCE, Pattern::variable("resource")),
     )
 }
 
-fn action_is(action: Action, comparison: Comparison) -> TestExpr<LockEvent<Actor, Path>> {
+fn action_is(action: Action, comparison: Comparison) -> TestExpr {
     TestExpr::atom(
         comparison,
-        AtomPattern::new(
-            Component(1),
-            ComponentPattern::constant(LockComponent::Action(action)),
-        ),
+        AtomPattern::new(ACTION, Pattern::constant(action)),
     )
 }
 
-fn release_head() -> Head<LockEvent<Actor, Path>> {
+fn release_head() -> Head {
     Head::new([
-        ComponentPattern::variable("actor"),
-        ComponentPattern::constant(LockComponent::Action(Action::Release)),
-        ComponentPattern::variable("resource"),
+        (PRINCIPAL, Pattern::variable("actor")),
+        (ACTION, Pattern::constant(Action::Release)),
+        (RESOURCE, Pattern::variable("resource")),
     ])
 }
 
 /// `All · Test(principal = actor ∧ action = Edit ∧ resource = resource) · All`.
-fn prior_edit_rule() -> Rule<LockEvent<Actor, Path>> {
+fn prior_edit_rule() -> Rule {
     let matching_edit = TestExpr::and([
         principal_is(Comparison::Eq),
         action_is(Action::Edit, Comparison::Eq),
@@ -91,7 +91,7 @@ fn prior_edit_rule() -> Rule<LockEvent<Actor, Path>> {
 }
 
 /// `All · Edit(r) · NonEdit(r)* · Approval(r, principal ≠ actor) · NonEdit(r)*`.
-fn release_approval_rule() -> Rule<LockEvent<Actor, Path>> {
+fn release_approval_rule() -> Rule {
     let edit = TestExpr::and([
         resource_is(Comparison::Eq),
         action_is(Action::Edit, Comparison::Eq),
@@ -119,13 +119,13 @@ fn release_approval_rule() -> Rule<LockEvent<Actor, Path>> {
 }
 
 /// Alice reads throughout, with her matching edit at the midpoint.
-fn prior_edit_event(index: usize, history_len: usize) -> LockEvent<Actor, Path> {
+fn prior_edit_event(index: usize, history_len: usize) -> Record {
     let action = if index == history_len / 2 {
         Action::Edit
     } else {
         Action::Read
     };
-    LockEvent::new(ALICE, action, RESOURCE)
+    record(ALICE, action, DOCUMENT)
 }
 
 /// Release-approval seed variants and whether Alice may then release the resource.
@@ -153,8 +153,8 @@ const RELEASE_CASES: [(ReleaseCase, bool); 8] = [
 ];
 
 /// Alice reads throughout; her edit sits at one third and Bob's approval at two thirds.
-fn release_event(case: ReleaseCase, index: usize, history_len: usize) -> LockEvent<Actor, Path> {
-    let (mut actor, mut action, mut resource) = (ALICE, Action::Read, RESOURCE);
+fn release_event(case: ReleaseCase, index: usize, history_len: usize) -> Record {
+    let (mut actor, mut action, mut resource) = (ALICE, Action::Read, DOCUMENT);
     if index == history_len / 3 {
         match case {
             ReleaseCase::ApprovalBeforeEdit => (actor, action) = (BOB, Action::Remove),
@@ -180,21 +180,21 @@ fn release_event(case: ReleaseCase, index: usize, history_len: usize) -> LockEve
             _ => {}
         }
     }
-    LockEvent::new(actor, action, resource)
+    record(actor, action, resource)
 }
 
 /// A seeded validator plus the checkpoint immediately before its final committed event.
 struct Scenario {
-    validator: Validator<LockEvent<Actor, Path>>,
+    validator: Validator,
     before_final: Checkpoint,
-    final_event: LockEvent<Actor, Path>,
+    final_event: Record,
 }
 
 fn seed(
-    store: Arc<Store<LockEvent<Actor, Path>>>,
-    rule: Rule<LockEvent<Actor, Path>>,
+    store: Arc<Store>,
+    rule: Rule,
     history_len: usize,
-    event: impl Fn(usize) -> LockEvent<Actor, Path>,
+    event: impl Fn(usize) -> Record,
 ) -> Scenario {
     let mut builder = Validator::builder(store);
     builder.add_rule(rule).expect("benchmark rule compiles");
@@ -208,10 +208,11 @@ fn seed(
         assert!(decision.is_grant(), "seed history must be accepted");
     }
     assert_eq!(validator.history().len(), history_len);
-    let final_event = *validator
+    let final_event = validator
         .history()
         .last()
-        .expect("benchmarked histories are non-empty");
+        .expect("benchmarked histories are non-empty")
+        .clone();
     Scenario {
         validator,
         before_final,
@@ -219,12 +220,12 @@ fn seed(
     }
 }
 
-fn candidate() -> LockEvent<Actor, Path> {
-    LockEvent::new(ALICE, Action::Release, RESOURCE)
+fn candidate() -> Record {
+    record(ALICE, Action::Release, DOCUMENT)
 }
 
 /// Seeds the prior-edit scenario and checks its grant outside timing.
-fn prior_edit_scenario(store: Arc<Store<LockEvent<Actor, Path>>>, history_len: usize) -> Scenario {
+fn prior_edit_scenario(store: Arc<Store>, history_len: usize) -> Scenario {
     let mut scenario = seed(store, prior_edit_rule(), history_len, |index| {
         prior_edit_event(index, history_len)
     });
@@ -233,12 +234,9 @@ fn prior_edit_scenario(store: Arc<Store<LockEvent<Actor, Path>>>, history_len: u
 }
 
 /// Seeds the approved release scenario after preflighting every release verdict outside timing.
-fn release_approval_scenario(
-    store: Arc<Store<LockEvent<Actor, Path>>>,
-    history_len: usize,
-) -> Scenario {
+fn release_approval_scenario(store: Arc<Store>, history_len: usize) -> Scenario {
     for (case, expected) in RELEASE_CASES {
-        let case_store = Arc::new(Store::new().unwrap());
+        let case_store = Arc::new(Store::new(3).unwrap());
         let mut scenario = seed(case_store, release_approval_rule(), history_len, |index| {
             release_event(case, index, history_len)
         });
@@ -272,7 +270,7 @@ impl Workload {
         }
     }
 
-    fn scenario(self, store: Arc<Store<LockEvent<Actor, Path>>>, history_len: usize) -> Scenario {
+    fn scenario(self, store: Arc<Store>, history_len: usize) -> Scenario {
         match self {
             Self::PriorEdit => prior_edit_scenario(store, history_len),
             Self::ReleaseApproval => release_approval_scenario(store, history_len),
@@ -293,16 +291,13 @@ fn configure<'criterion>(
 }
 
 fn tagged_replay(criterion: &mut Criterion) {
-    eprintln!(
-        "size_of::<LockEvent<Actor, Path>>() = {} bytes",
-        size_of::<LockEvent<Actor, Path>>()
-    );
+    eprintln!("size_of::<Record>() = {} bytes", size_of::<Record>());
     let mut group = configure(criterion, "tagged_replay");
     for workload in Workload::ALL {
         for history_len in HISTORY_LENGTHS {
-            let store = Arc::new(Store::new().unwrap());
+            let store = Arc::new(Store::new(3).unwrap());
             let mut scenario = workload.scenario(store, history_len);
-            assert_eq!(scenario.final_event.action, Action::Read);
+            assert_eq!(scenario.final_event.get(ACTION), Some(&Action::Read.into()));
             let candidate = candidate();
             group.bench_function(BenchmarkId::new(workload.name(), history_len), |bencher| {
                 bencher.iter_custom(|iterations| {
@@ -311,7 +306,7 @@ fn tagged_replay(criterion: &mut Criterion) {
                         scenario.validator.rollback(scenario.before_final).unwrap();
                         let reappended = scenario
                             .validator
-                            .check(Request::new(scenario.final_event, ()))
+                            .check(Request::new(scenario.final_event.clone(), ()))
                             .unwrap();
                         assert!(reappended.is_grant());
                         let start = Instant::now();
@@ -331,7 +326,7 @@ fn progress_warm(criterion: &mut Criterion) {
     let mut group = configure(criterion, "progress_warm");
     for workload in Workload::ALL {
         for history_len in HISTORY_LENGTHS {
-            let store = Arc::new(Store::new().unwrap());
+            let store = Arc::new(Store::new(3).unwrap());
             let mut scenario = workload.scenario(store, history_len);
             let candidate = candidate();
             group.bench_function(BenchmarkId::new(workload.name(), history_len), |bencher| {
@@ -354,11 +349,11 @@ fn progress_warm(criterion: &mut Criterion) {
 #[cfg(feature = "bench-cursor-cache")]
 fn cursor_after_append(criterion: &mut Criterion) {
     let mut group = configure(criterion, "cursor_after_append");
-    let read = LockEvent::new(ALICE, Action::Read, RESOURCE);
+    let read = record(ALICE, Action::Read, DOCUMENT);
     let release = candidate();
     for length in HISTORY_LENGTHS {
         for (mode, retain) in [("enabled", true), ("disabled", false)] {
-            let store = Arc::new(Store::new().unwrap());
+            let store = Arc::new(Store::new(3).unwrap());
             let mut builder = Validator::builder(store);
             builder.add_rule(prior_edit_rule()).unwrap();
             let mut validator = if retain {
@@ -368,7 +363,12 @@ fn cursor_after_append(criterion: &mut Criterion) {
             }
             .unwrap();
             for _ in 0..length {
-                assert!(validator.check(Request::new(read, ())).unwrap().is_grant());
+                assert!(
+                    validator
+                        .check(Request::new(read.clone(), ()))
+                        .unwrap()
+                        .is_grant()
+                );
             }
             let prefix = validator.checkpoint();
             group.bench_function(BenchmarkId::new(mode, length), |bencher| {
@@ -378,7 +378,12 @@ fn cursor_after_append(criterion: &mut Criterion) {
                         // No edit exists: the new read returns to root, so only a retained
                         // cursor can avoid scanning the older reads to deny the release.
                         assert!(!validator.permits(&release).unwrap());
-                        assert!(validator.check(Request::new(read, ())).unwrap().is_grant());
+                        assert!(
+                            validator
+                                .check(Request::new(read.clone(), ()))
+                                .unwrap()
+                                .is_grant()
+                        );
                         #[cfg(feature = "test-util")]
                         validator.reset_work_events();
                         let start = Instant::now();

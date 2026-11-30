@@ -21,30 +21,18 @@ use dogwood_language::{
     Validator,
 };
 use history_semantics::PolicyDecision;
-use history_semantics::policy::{CompiledPolicy, PolicyRule, component_equals, component_is};
+use history_semantics::policy::{CompiledPolicy, PolicyRule, field_is};
 use history_store::{History, Store};
 use history_syntax::{
-    Comparison, Component, Component2, ComponentPattern, Head, KeyHash, RegexExpr, Rule, RuleMode,
-    TestExpr,
+    Comparison, Head, Pattern, Record, RegexExpr, Rule, RuleMode, TestExpr, Value,
 };
+use junco_policy::fields::ACTION;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Action {
-    Approve,
-    Refund,
+fn payment(action: &str, refund: i64) -> Record {
+    Record::new([(ACTION, Value::str(action)), ("refund", Value::int(refund))])
 }
 
-impl KeyHash for Action {
-    fn key_hash(&self) -> u64 {
-        match self {
-            Self::Approve => 0,
-            Self::Refund => 1,
-        }
-    }
-}
-
-type RefundEvent = (Action, u64);
-type Junco = CompiledPolicy<RefundEvent, ()>;
+type Junco = CompiledPolicy<()>;
 
 const LENGTHS: [usize; 3] = [1025, 16385, 65537];
 const ABORTED_COUNTS: [usize; 2] = [0, 16];
@@ -78,20 +66,16 @@ when temporal {
 };
 "#;
 
-fn junco(store: Arc<Store<RefundEvent>>) -> Junco {
+fn junco(store: Arc<Store>) -> Junco {
     let approval = TestExpr::and([
-        component_equals(
-            Component(0),
-            Component2::C0(Action::Approve),
-            Comparison::Eq,
-        ),
-        component_is(Component(1), "refund", Comparison::Eq),
+        field_is(ACTION, Comparison::Eq, Pattern::constant("approve")),
+        field_is("refund", Comparison::Eq, Pattern::variable("refund")),
     ]);
     let rule = Rule::new(
         RuleMode::Require,
         Head::new([
-            ComponentPattern::constant(Component2::C0(Action::Refund)),
-            ComponentPattern::variable("refund"),
+            (ACTION, Pattern::constant("refund")),
+            ("refund", Pattern::variable("refund")),
         ]),
         RegexExpr::concat([
             RegexExpr::all(),
@@ -147,10 +131,17 @@ impl Dogwood {
     }
 }
 
-fn dogwood_event((action, refund): RefundEvent, kind: &str, timestamp: i64) -> Event {
-    let action = match action {
-        Action::Approve => "Approve",
-        Action::Refund => "Refund",
+fn dogwood_event(record: &Record, kind: &str, timestamp: i64) -> Event {
+    let Some(Value::Str(action)) = record.get(ACTION) else {
+        panic!("expected payment action")
+    };
+    let action = match action.as_str() {
+        "approve" => "Approve",
+        "refund" => "Refund",
+        _ => panic!("unknown payment action {action}"),
+    };
+    let Some(Value::Int(refund)) = record.get("refund") else {
+        panic!("expected refund ID")
     };
     Event::builder(&format!("Payments::Action::{action}"), kind)
         .timestamp(timestamp)
@@ -169,12 +160,7 @@ fn dogwood_decision(authorizer: &mut Authorizer, request: &Event, expected: bool
     assert_eq!(response.allowed(), expected);
 }
 
-fn junco_decision(
-    policy: &mut Junco,
-    history: &History<RefundEvent>,
-    candidate: &RefundEvent,
-    expected: bool,
-) {
+fn junco_decision(policy: &mut Junco, history: &History, candidate: &Record, expected: bool) {
     assert_eq!(
         matches!(
             policy
@@ -187,47 +173,47 @@ fn junco_decision(
 }
 
 fn preflight(dogwood: &Dogwood) {
-    let store = Arc::new(Store::new().expect("store"));
+    let store = Arc::new(Store::new(2).expect("store"));
     let mut history = History::new(Arc::clone(&store)).expect("history");
     let mut policy = junco(store);
     let mut authorizer = dogwood.authorizer();
-    let candidate = (Action::Refund, 1);
+    let candidate = payment("refund", 1);
     junco_decision(&mut policy, &history, &candidate, false);
     dogwood_decision(
         &mut authorizer,
-        &dogwood_event(candidate, "request", 0),
+        &dogwood_event(&candidate, "request", 0),
         false,
     );
     for (index, (event, expected)) in [
-        ((Action::Approve, 0), false),
-        ((Action::Refund, 0), false),
-        ((Action::Approve, 1), true),
-        ((Action::Refund, 1), true),
-        ((Action::Approve, 2), true),
+        (payment("approve", 0), false),
+        (payment("refund", 0), false),
+        (payment("approve", 1), true),
+        (payment("refund", 1), true),
+        (payment("approve", 2), true),
     ]
     .into_iter()
     .enumerate()
     {
         let timestamp = 2 * index as i64 + 1;
-        history.push(event).expect("append");
         assert!(
             authorizer
-                .is_authorized(&dogwood_event(event, "response", timestamp))
+                .is_authorized(&dogwood_event(&event, "response", timestamp))
                 .is_none()
         );
+        history.push(event).expect("append");
         junco_decision(&mut policy, &history, &candidate, expected);
         dogwood_decision(
             &mut authorizer,
-            &dogwood_event(candidate, "request", timestamp + 1),
+            &dogwood_event(&candidate, "request", timestamp + 1),
             expected,
         );
     }
     for (refund, expected) in [(2, true), (3, false)] {
-        let candidate = (Action::Refund, refund);
+        let candidate = payment("refund", refund);
         junco_decision(&mut policy, &history, &candidate, expected);
         dogwood_decision(
             &mut authorizer,
-            &dogwood_event(candidate, "request", 12 + refund as i64),
+            &dogwood_event(&candidate, "request", 12 + refund),
             expected,
         );
     }
@@ -235,13 +221,13 @@ fn preflight(dogwood: &Dogwood) {
 
 fn junco_stream(
     policy: &mut Junco,
-    history: &mut History<RefundEvent>,
+    history: &mut History,
     aborted: usize,
-    next_refund: &mut u64,
+    next_refund: &mut i64,
 ) -> Duration {
     let initial_length = history.len();
     for offset in 0..aborted {
-        let candidate = (Action::Refund, (initial_length + offset) as u64);
+        let candidate = payment("refund", (initial_length + offset) as i64);
         junco_decision(policy, history, &candidate, false);
     }
     let mut elapsed = Duration::ZERO;
@@ -249,9 +235,9 @@ fn junco_stream(
         let refund = *next_refund;
         *next_refund = next_refund.checked_add(1).expect("refund ID exhaustion");
         history
-            .push((Action::Approve, refund))
+            .push(payment("approve", refund))
             .expect("append approval");
-        let candidate = (Action::Refund, refund);
+        let candidate = payment("refund", refund);
         let start = Instant::now();
         let decision = black_box(
             policy
@@ -270,13 +256,13 @@ fn dogwood_stream(
     authorizer: &mut Authorizer,
     initial_length: usize,
     aborted: usize,
-    next_refund: &mut u64,
+    next_refund: &mut i64,
 ) -> Duration {
     for offset in 0..aborted {
-        let candidate = (Action::Refund, (initial_length + offset) as u64);
+        let candidate = payment("refund", (initial_length + offset) as i64);
         dogwood_decision(
             authorizer,
-            &dogwood_event(candidate, "request", (initial_length + offset) as i64),
+            &dogwood_event(&candidate, "request", (initial_length + offset) as i64),
             false,
         );
     }
@@ -285,10 +271,10 @@ fn dogwood_stream(
         let refund = *next_refund;
         *next_refund = next_refund.checked_add(1).expect("refund ID exhaustion");
         let timestamp = (initial_length + aborted + 3 * index) as i64;
-        let approval = dogwood_event((Action::Approve, refund), "response", timestamp);
-        let candidate = (Action::Refund, refund);
-        let request = dogwood_event(candidate, "request", timestamp + 1);
-        let commit = dogwood_event(candidate, "response", timestamp + 2);
+        let approval = dogwood_event(&payment("approve", refund), "response", timestamp);
+        let candidate = payment("refund", refund);
+        let request = dogwood_event(&candidate, "request", timestamp + 1);
+        let commit = dogwood_event(&candidate, "response", timestamp + 2);
         assert!(authorizer.is_authorized(&approval).is_none());
         let start = Instant::now();
         let response = black_box(
@@ -319,21 +305,21 @@ fn refund_benchmarks(criterion: &mut Criterion) {
     group.measurement_time(Duration::from_secs(1));
     group.throughput(Throughput::Elements(REFUNDS_PER_STREAM as u64));
     for length in LENGTHS {
-        let store = Arc::new(Store::new().expect("store"));
+        let store = Arc::new(Store::new(2).expect("store"));
         let events: Vec<_> = (0..length)
-            .map(|refund| (Action::Approve, refund as u64))
+            .map(|refund| payment("approve", refund as i64))
             .collect();
         let responses: Vec<_> = events
             .iter()
             .enumerate()
-            .map(|(index, event)| dogwood_event(*event, "response", index as i64))
+            .map(|(index, event)| dogwood_event(event, "response", index as i64))
             .collect();
         for aborted in ABORTED_COUNTS {
             let mut policy = junco(Arc::clone(&store));
-            let first_refund = (length + 16) as u64;
+            let first_refund = (length + 16) as i64;
             let mut next_refund = first_refund;
             for _ in 0..2 {
-                let mut history = History::from_events(Arc::clone(&store), events.iter().copied())
+                let mut history = History::from_events(Arc::clone(&store), events.iter().cloned())
                     .expect("history");
                 let mut authorizer = dogwood.ingested(&responses);
                 let mut dogwood_next = next_refund;
@@ -351,7 +337,7 @@ fn refund_benchmarks(criterion: &mut Criterion) {
                     let mut total = Duration::ZERO;
                     for _ in 0..iters {
                         let mut history =
-                            History::from_events(Arc::clone(&store), events.iter().copied())
+                            History::from_events(Arc::clone(&store), events.iter().cloned())
                                 .expect("history");
                         total += junco_stream(&mut policy, &mut history, aborted, &mut next_refund);
                     }

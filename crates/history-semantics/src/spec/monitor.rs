@@ -1,80 +1,93 @@
-//! The monitor's guarantees (Theorem `thm:matcher` at the level of `Validator`).
-//!
-//! A `Validator` is read through `ValidatorView`: the rules passed to `add_rule`, in order, and
-//! the committed history (oldest first). `check_step` is the meaning of one `check` against the
-//! state before it, `check_frame` what it does to the state; `trace_safe` is the invariant they
-//! preserve. All three are stated with the semantics' (`junco_core::spec::semantics`) `policy_permits` and `least_violation` over events.
-//! The guarantee is conditional on the hypotheses' (`junco_core::spec::hypotheses`) `event_obligations::<E>()` where the contracts say so:
-//! the compiled rules' hash containers are trusted only for faithful keys.
+//! Ordered decisions over source rules and committed records. The registry retained by a
+//! validator may lag other users of its store; input errors refer to the encoding transaction.
 
 use crate::validator::Decision;
-use history_syntax::Event;
-use history_syntax::spec::events::RuleView;
+use history_store::record::verify::{Transaction, encode_result};
+use history_store::store::Event as NumericEvent;
+use history_syntax::Record;
+use history_syntax::spec::records::*;
 use junco_core::HistoryError;
+use junco_core::compile::{registry_names, registry_ty};
 use junco_core::event::Request;
-use junco_core::spec::semantics::{least_violation, policy_permits, resource_error};
+use junco_core::spec::semantics::{input_error, least_violation, policy_permits, resource_error};
 use vstd::prelude::*;
 
 verus! {
 
-/// What a reviewer needs of a `Validator`: the rules passed to `add_rule`, in order, and the
-/// committed history (oldest first).
-pub struct ValidatorView<E: Event> {
-    pub rules: Seq<RuleView<E::Component>>,
-    pub history: Seq<E>,
+/// Rules are in registration order; history is oldest first. Types and names are the last
+/// publication observed by this validator, not a pure view of a shared mutex.
+pub struct ValidatorView {
+    pub rules: Seq<RuleView>,
+    pub history: Seq<Record>,
+    pub store_ty: TyMap,
+    pub store_fields: Set<FieldView>,
+    pub capacity: nat,
 }
 
-/// Frame of one `check`: rules unchanged; a grant appends exactly the candidate; a denial or an
-/// error leaves the history as it was.
-pub open spec fn check_frame<E: Event, M>(
-    before: ValidatorView<E>, after: ValidatorView<E>, request: Request<E, M>,
-    result: Result<Decision<E, M>, HistoryError>,
-) -> bool {
+pub open spec fn typed_frame(before: ValidatorView, after: ValidatorView) -> bool {
+    ty_le(before.store_ty, after.store_ty) && before.store_fields.subset_of(after.store_fields)
+        && after.capacity == before.capacity
+}
+
+/// Conflict checks and their converse are against the state acquired under the lock.
+pub open spec fn input_valid(tx: Transaction, q: Record) -> bool {
+    record_wf(q) && compatible(registry_ty(tx.before.fields), record_ty(q@))
+        && (registry_names(tx.before.fields) + q@.dom()).len() <= tx.before.book.len()
+}
+
+/// A checked input error is the encoder's exact error (field, tags, and committed prefix).
+/// Resource failures may instead interrupt evaluation or prevent the append.
+pub open spec fn input_outcome<T>(tx: Transaction, q: Record, result: Result<T, HistoryError>) -> bool {
+    match result {
+        Ok(_) => exists|n: NumericEvent| #[trigger] encode_result(tx, q, Ok(n)),
+        Err(e) => encode_result(tx, q, Err(e)) || (resource_error(e)
+            && exists|n: NumericEvent| #[trigger] encode_result(tx, q, Ok(n))),
+    }
+}
+
+pub open spec fn check_frame<M>(before: ValidatorView, after: ValidatorView, request: Request<M>,
+    result: Result<Decision<M>, HistoryError>) -> bool {
     after.rules == before.rules && match result {
         Ok(Decision::Grant(grant)) => grant.event == request.event && grant.metadata == request.metadata
-            && after.history == before.history.push(request.event),
+            && after.history.len() == before.history.len() + 1 && after.history.drop_last() == before.history
+            && after.history.last().field_seq() == request.event.field_seq(),
         Ok(Decision::Denied(denial)) => denial.event == request.event && after.history == before.history,
         Err(_) => after.history == before.history,
     }
 }
 
-/// Meaning of one `check` against the state before it (`thm:matcher`): Grant iff no rule is
-/// violated; Denied identifies the least violated rule and its mode; errors are operational resource failures.
-pub open spec fn check_step<E: Event, M>(
-    before: ValidatorView<E>, request: Request<E, M>, result: Result<Decision<E, M>, HistoryError>,
-) -> bool {
-    match result {
-        Ok(Decision::Grant(_)) => policy_permits(before.rules, request.event, before.history),
-        Ok(Decision::Denied(denial)) =>
-            least_violation(before.rules, request.event, before.history, denial.index as int)
-                && denial.mode == before.rules[denial.index as int].mode,
-        Err(error) => resource_error(error),
+pub open spec fn check_step<M>(before: ValidatorView, tx: Transaction, request: Request<M>,
+    result: Result<Decision<M>, HistoryError>) -> bool {
+    input_outcome(tx, request.event, result) && match result {
+        Ok(Decision::Grant(_)) => record_wf(request.event) && policy_permits(before.rules, request.event, before.history),
+        Ok(Decision::Denied(d)) => record_wf(request.event)
+            && least_violation(before.rules, request.event, before.history, d.index as int)
+            && d.mode == before.rules[d.index as int].mode,
+        Err(e) => resource_error(e) || input_error(e),
     }
 }
 
-/// Meaning of `permits`: the answer is whether the policy permits the candidate after the
-/// committed history, without committing anything.
-pub open spec fn permits_result<E: Event>(
-    v: ValidatorView<E>, candidate: E, result: Result<bool, HistoryError>,
-) -> bool {
-    match result {
-        Ok(permitted) => permitted == policy_permits(v.rules, candidate, v.history),
-        Err(error) => resource_error(error),
+pub open spec fn check_total<M>(before: ValidatorView, tx: Transaction, request: Request<M>,
+    result: Result<Decision<M>, HistoryError>) -> bool {
+    input_valid(tx, request.event) ==> !(result matches Err(e) && input_error(e))
+}
+
+pub open spec fn permits_result(before: ValidatorView, tx: Transaction, candidate: Record,
+    result: Result<bool, HistoryError>) -> bool {
+    input_outcome(tx, candidate, result) && match result {
+        Ok(permitted) => record_wf(candidate) && permitted == policy_permits(before.rules, candidate, before.history),
+        Err(e) => resource_error(e) || (input_error(e) && !input_valid(tx, candidate)),
     }
 }
 
-/// `rollback` only truncates to a prefix; on error nothing changes.
-pub open spec fn rollback_step<E: Event>(
-    before: ValidatorView<E>, after: ValidatorView<E>, result: Result<(), HistoryError>,
-) -> bool {
-    after.rules == before.rules && match result {
-        Ok(()) => after.history.is_prefix_of(before.history),
-        Err(_) => after.history == before.history,
-    }
+pub open spec fn rollback_step(before: ValidatorView, after: ValidatorView, result: Result<(), HistoryError>) -> bool {
+    after.rules == before.rules && after.store_ty == before.store_ty && after.store_fields == before.store_fields
+        && after.capacity == before.capacity && match result {
+            Ok(()) => after.history.is_prefix_of(before.history), Err(_) => after.history == before.history,
+        }
 }
 
-/// Trace safety: every committed event was permitted by every rule against its prefix.
-pub open spec fn trace_safe<E: Event>(v: ValidatorView<E>) -> bool {
+pub open spec fn trace_safe(v: ValidatorView) -> bool {
     forall|j: int| 0 <= j < v.history.len()
         ==> policy_permits(v.rules, #[trigger] v.history[j], v.history.take(j))
 }

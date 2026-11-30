@@ -7,15 +7,15 @@ the proofs. Paths are relative to the repository root.
 
 ## What is proved
 
-All statements are over real events `E` and are stated in six interface files, which a reader
-can check against the paper without reading the proofs:
+The monitor statements use concrete `Record`s. The analyzer statements use their field-to-value
+views. Six interface files define the terms used by the public proof clients:
 
 | File | Defines |
 |---|---|
-| `crates/history-syntax/src/spec/events.rs` | what an event is: arity, projections, the rule syntax views |
+| `crates/history-syntax/src/spec/records.rs` | record, value and rule views; field types, compatibility and least upper bounds |
 | `crates/junco-core/src/spec/semantics.rs` | the paper's semantics: head matching, tests, tail languages, rule and policy violation |
 | `crates/junco-core/src/spec/questions.rs` | the analysis questions (coverage, refinement, tail inclusion) and symbolic counterexamples |
-| `crates/junco-core/src/spec/hypotheses.rs` | the assumptions on an event type |
+| `crates/junco-core/src/spec/hypotheses.rs` | equality and hash laws for numeric and value keys |
 | `crates/history-semantics/src/spec/monitor.rs` | what each monitor call does |
 | `crates/history-analysis/src/spec/analyzer.rs` | what each analyzer query returns |
 
@@ -29,10 +29,9 @@ Verus clients of these files in `crates/history-semantics/tests/reviewer.rs` (mo
 - *grant*: no rule of $P$ is violated by $e$ after $u$, and the history becomes $u\,e$;
 - *denial*: the history stays $u$, and the denial carries the index and mode of the first rule
   of $P$ that $e$ violates after $u$;
-- *an error*: the history stays $u$, and the error is one of a fixed set of resource kinds
-  (`resource_error`: graph budget or index overflow, or allocation, arena, identifier, revision
-  or configured-limit exhaustion), never an input, unknown-identifier, ownership or invariant
-  error.
+- *an error*: the history stays $u$. A duplicate field, conflicting field type, or excess field
+  count is reported at the first offending field. The store retains registrations made before
+  that failure. The other possible errors are resource failures (`resource_error`).
 
 The contract restricts the kind of error but does not prove that a resource was exhausted:
 allocation failures come from trusted wrappers that may fail at any time, and each rule has a
@@ -40,10 +39,14 @@ fixed 100 KiB graph budget.
 Every state reached by `check` and `rollback` from a new validator is trace safe: each committed
 event was permitted by every rule against the history before it (`theorem_trace_safe`).
 `Validator::permits` answers the same question without committing.
+The type and capacity guarantees use the registry snapshot acquired for this operation. This
+matters when other policies share a store, or a rollback removed the first record that fixed a
+field's type. A successful encoding puts every input field below the store's type map. Compatible
+inputs therefore admit a common policy/history type; the converse requires the store type map to
+be exactly the least upper bound of the retained rules and history.
 
-**Analyzer.** `PolicyAnalyzer` holds rules and, optionally, finite domains declared for some
-event components. Its four queries answer, for every candidate and history inside the declared
-domains:
+**Analyzer.** `PolicyAnalyzer` holds rules and optional finite domains for named fields. Its
+four queries answer, for every candidate and history inside the declared domains:
 
 | Query | Question |
 |---|---|
@@ -55,20 +58,18 @@ domains:
 Each query terminates and returns `Holds`, a counterexample, `Exhausted`, or an error.
 
 - `Holds` implies the property, with no further assumption.
-- A counterexample is a candidate and a history whose values are constants or *fresh* values,
-  meaning values distinct from every constant the analyzer knows. Every way of choosing the fresh
-  values gives a real failure of the property. Fresh values occur only at components without a
-  declared domain. A counterexample has such an instance, and so refutes the property, whenever
-  each undeclared component has enough values besides the known constants; every infinite type
-  does (`theorem_counterexample_has_instance`).
+- A counterexample contains named records; omitted fields are absent. A present field holds a
+  constant or a fresh identifier. Every admissible assignment to the fresh identifiers refutes
+  the property. A declared field is present and never fresh. An instance exists when each
+  undeclared field has enough distinct values of its type outside the known constants
+  (`theorem_counterexample_has_instance`).
 - A counterexample has a shortest history: among all counterexamples for `tail_included`; among
-  the counterexamples whose candidate agrees with it on every known constant for the other
-  queries; for `at_least_as_strict`, among those the same rule of `q` denies.
+  the counterexamples whose candidate agrees on presence and equality to each known constant
+  for the other queries; for `at_least_as_strict`, among those the same rule of `q` denies.
 - The contracts make no claim about `Exhausted` (the implementation returns it when a search or
-  compilation exceeds the graph budget). For identifiers the analyzer issued and well-formed,
-  correctly tagged rules of the event's arity, an error is one of the resource kinds above; adding
-  such a rule never fails with an input error. So if the property fails, a query that returns
-  neither `Exhausted` nor an error returns a counterexample.
+  compilation exceeds the graph budget). For owned identifiers, well-scoped rules with
+  compatible types, and enough registry capacity, errors are resource failures. Invalid rule
+  IDs, conflicting constants, and exhausted field capacity have distinct input errors.
 
 Rule vacuity (a rule that denies nothing, or denies every request its head matches) is decided
 with `at_least_as_strict` (`theorem_vacuity_corollaries`). If `at_least_as_strict(p, q)` returns
@@ -84,43 +85,35 @@ history fold (`residual_folds`) of the monitor, and the analyzer's search (`Sear
 
 ## Assumptions
 
-- **Event types.** Every guarantee about a type `E` assumes `event_obligations::<E>()`: the
-  projections are tagged with their component, the arity is between one and eight, every tuple
-  of component values is an event, and component equality (as computed by `Eq`) is an
-  equivalence that the key hash (`KeyHash`) respects. For the built-in tuple events (for example
-  `(u32, u64)`) all of this is proved (`theorem_event_obligations_u32_u64`). The event types of
-  the root crate and the benchmarks implement `Event` and `KeyHash` by hand in unverified code, so
-  these laws are assumed for them.
+- **Records.** No caller-supplied event laws. Missing fields satisfy neither equality nor
+  inequality; a head variable requires a present value. A store admits one to eight distinct
+  field names. Integer and string byte encodings are injective and never collide with absence.
 - **Hashing.** The hash containers are verified code (`history_store::keyed::KeyedMap`) and
   `hash_respects_eq` is proved for every built-in key type, so no hashing law is assumed for them.
   The successor cache's trusted contract separately assumes that the derived hashing of its key
   type agrees with its equality.
-- **Declared domains.** Analyzer results hold for requests and histories inside the declared
-  domains; the monitor does not check membership. A declared domain must be nonempty.
-- **Capacity.** Creating an analyzer, adding a rule and `tail_included` require that the
-  constants fit the analyzer's 32-bit identifiers.
+- **Declared domains.** A declaration requires the field to be present in every candidate and
+  history record, with a value from the nonempty, single-type domain. The monitor does not
+  check analyzer domain assumptions.
+- **Capacity.** Analyzer constants have 32-bit IDs. Zero is reserved for absence.
 - **Toolchain.** Verus, Z3 and Rust at the versions below.
 
 ## What is trusted
 
-`TRUST.md`, generated by `scripts/trust-scan.sh`, lists every place where a fact is assumed
-rather than proved. There are no `admit`s, `assume`s or axioms. In the five crates it counts 19
-`assume_specification`s for the standard library and `smallvec` (tested against the real
-implementations by `scripts/spec-check.sh`), 55 `external_body` items at native boundaries
-(interior-mutable tables, caches, callback adapters, allocation reservation), 33 uninterpreted
-specification functions for native identities and views, 17 claims about derived equality, and
-two iterator constructors whose termination is unchecked. The verified
-helper crates `verus-bumpalo` and `hashconsius` add 17 items, listed separately. No algorithm of
+`TRUST.md`, generated by `scripts/trust-scan.sh`, lists trusted native boundaries and library
+specifications at their current source locations. The latter can be checked against the real
+implementations with `scripts/spec-check.sh`. The inventory lists the verified helper crates
+`verus-bumpalo` and `hashconsius` separately. No algorithm of
 the compiler, normalizer, derivative, matcher, evaluator or search is trusted. The root crate
 (`src/`), which provides the lock and flow policies used in the evaluation, is not verified: it
 calls the verified decision procedures and commits events itself.
 
 ## Differences from the paper
 
-1. Events share one component type tagged with the coordinate, instead of a product of domains;
-   `views_surjective` makes the two readings equivalent.
+1. Records have named, optional fields. A flat numeric event uses the store's coordinates and
+   reserves zero for absence. A source comparison against an absent field is false.
 2. Rule variables are named and scoped rather than positional.
-3. Equality of components is the type's specification-level equality (`eq_spec`).
+3. Value equality compares the concrete integer or string, including its type.
 4. Policies are sequences, and the monitor reports the first violated rule in source order.
 5. The analyzer covers `require` rules as well as `forbid` rules, through the complement of the
    tail.
@@ -187,16 +180,16 @@ count the client theorems only):
 
 | Configuration (`cargo verus verify --locked ...`) | Verified, errors |
 |---|---|
-| `-p history-syntax --no-default-features` | 72, 0 |
-| `-p history-syntax --features serde,std` | 72, 0 |
-| `-p junco-core --no-default-features` | 211, 0 |
-| `-p junco-core --features runtime,std,serde` | 301, 0 |
-| `-p history-store --no-default-features --features runtime` | 297, 0 |
-| `-p history-store --features runtime,std` | 297, 0 |
-| `-p history-semantics --no-default-features --features runtime` | 1618, 0 |
-| `-p history-semantics --features runtime,std,cache` | 1623, 0 |
+| `-p history-syntax --no-default-features` | 80, 0 |
+| `-p history-syntax --features serde,std` | 80, 0 |
+| `-p junco-core --no-default-features` | 245, 0 |
+| `-p junco-core --features runtime,std,serde` | 335, 0 |
+| `-p history-store --no-default-features --features runtime` | 312, 0 |
+| `-p history-store --features runtime,std` | 312, 0 |
+| `-p history-semantics --no-default-features --features runtime` | 1616, 0 |
+| `-p history-semantics --features runtime,std,cache` | 1621, 0 |
 | `-p history-semantics --features runtime,std,cache --test public_specs` | 19, 0 |
 | `-p history-semantics --features runtime,std,cache --test reviewer` | 9, 0 |
-| `-p history-analysis --no-default-features --features runtime` | 620, 0 |
-| `-p history-analysis --no-default-features --features runtime,std` | 620, 0 |
-| `-p history-analysis --no-default-features --features runtime,std --test reviewer` | 18, 0 |
+| `-p history-analysis --no-default-features --features runtime` | 601, 0 |
+| `-p history-analysis --no-default-features --features runtime,std` | 601, 0 |
+| `-p history-analysis --no-default-features --features runtime,std --test reviewer` | 16, 0 |

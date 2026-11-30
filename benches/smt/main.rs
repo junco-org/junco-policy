@@ -8,39 +8,33 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use criterion::{BenchmarkId, Criterion, SamplingMode, criterion_group, criterion_main};
-use history_analysis::{Components, Domains, Inclusion, PolicyAnalyzer, Value};
+use history_analysis::{Domains, Inclusion, PolicyAnalyzer, Symbolic, SymbolicRecord};
 use history_semantics::CompiledRule;
 use history_store::{History, Store};
-use history_syntax::{Component, Component3, ComponentPattern, Head, Rule, RuleMode};
+use history_syntax::{Head, Pattern, Record, Rule, RuleMode, Value};
 
 mod regexlib_subset;
 
-use regexlib_subset::{ALPHABET, Char, INSTANCES};
+use regexlib_subset::{ALPHABET, INSTANCES};
 
-fn concrete(components: &Components<Char>) -> Char {
-    let [
-        Value::Constant(Component3::C0(())),
-        Value::Constant(Component3::C1(byte)),
-        Value::Constant(Component3::C2(())),
-    ] = components.values.as_slice()
-    else {
-        panic!("counterexample contains a fresh, mistagged or malformed declared coordinate");
+fn concrete(record: &SymbolicRecord) -> Record {
+    let [(field, Symbolic::Constant(Value::Int(code)))] = record.0.as_slice() else {
+        panic!("counterexample lacks a single concrete character");
     };
+    assert_eq!(field, "c", "unexpected counterexample field");
+    let byte = u8::try_from(*code).expect("character outside byte range");
     assert!(
-        ALPHABET.binary_search(byte).is_ok(),
+        ALPHABET.binary_search(&byte).is_ok(),
         "character outside declared alphabet"
     );
-    Char(*byte)
+    Record::new([("c", Value::int(*code))])
 }
 
 /// Times `tail_included`; the head, analyzer and regexes are built outside the timed call.
 fn benchmark_regexlib_subset(criterion: &mut Criterion) {
     // These tails have no variables, so any inhabited candidate head gives the same inclusion.
-    let head = Head::<Char>::new([
-        ComponentPattern::constant(Component3::C0(())),
-        ComponentPattern::constant(Component3::C1(ALPHABET[0])),
-        ComponentPattern::constant(Component3::C2(())),
-    ]);
+    let first = i64::from(ALPHABET[0]);
+    let head = Head::new([("c", Pattern::constant(first))]);
     let mut group = criterion.benchmark_group("regexlib_subset");
     group
         .sampling_mode(SamplingMode::Flat)
@@ -51,13 +45,9 @@ fn benchmark_regexlib_subset(criterion: &mut Criterion) {
     for instance in &INSTANCES {
         let (left, right) = ((instance.left)(), (instance.right)());
         let mut analyzer = PolicyAnalyzer::new(
-            Domains::<Char>::infinite()
-                .with_domain(Component(0), &[Component3::C0(())])
-                .expect("principal domain")
-                .with_domain(Component(1), &ALPHABET.map(Component3::C1))
-                .expect("action domain")
-                .with_domain(Component(2), &[Component3::C2(())])
-                .expect("resource domain"),
+            Domains::infinite()
+                .with_domain("c", &ALPHABET.map(|byte| Value::int(i64::from(byte))))
+                .expect("character domain"),
         );
         let verdict = analyzer
             .tail_included(&head, &left, &right)
@@ -65,7 +55,7 @@ fn benchmark_regexlib_subset(criterion: &mut Criterion) {
         // Reuse concrete matchers and history outside the measured query. Initialize them only
         // when this instance returns its first counterexample.
         let mut concrete_matchers = None;
-        let mut check = |verdict: &Inclusion<Char>| {
+        let mut check = |verdict: &Inclusion| {
             assert_eq!(
                 matches!(verdict, Inclusion::Holds),
                 instance.included,
@@ -78,13 +68,13 @@ fn benchmark_regexlib_subset(criterion: &mut Criterion) {
                 Inclusion::Counterexample(witness) => {
                     let candidate = concrete(&witness.candidate);
                     assert_eq!(
-                        candidate.0, ALPHABET[0],
+                        candidate.get("c"),
+                        Some(&Value::int(first)),
                         "counterexample must match the head"
                     );
                     let (history, left_matcher, right_matcher) = concrete_matchers
                         .get_or_insert_with(|| {
-                            let store =
-                                Arc::new(Store::<Char>::new().expect("concrete validation store"));
+                            let store = Arc::new(Store::new(1).expect("concrete validation store"));
                             let history =
                                 History::new(store.clone()).expect("concrete validation history");
                             let left_matcher = CompiledRule::new(
@@ -149,7 +139,7 @@ fn benchmark_regexlib_subset(criterion: &mut Criterion) {
     }
     group.finish();
     eprintln!(
-        "validated {checked_counterexamples} concrete counterexamples; no fresh values at declared coordinates"
+        "validated {checked_counterexamples} concrete counterexamples; no fresh values in the declared character domain"
     );
 }
 

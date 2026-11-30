@@ -15,13 +15,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(length > 0 && repeats > 0);
     let events = granted_history(&entropy(SEED, length * BYTES_PER_EVENT), length)?;
     let store = Arc::clone(events.store());
-    let mut policy = LockPolicy::new(Arc::clone(&store))?;
+    let policy = LockPolicy::new(Arc::clone(&store))?;
     let start = Instant::now();
     for _ in 0..repeats {
         let mut history = History::new(Arc::clone(&store))?;
         for event in events.as_slice() {
-            assert!(check(&mut policy, &history, event)?);
-            history.push(*event)?;
+            assert!(check(&policy, &history, event)?);
+            history.push(event.clone())?;
         }
         assert_eq!(history.len(), length);
     }

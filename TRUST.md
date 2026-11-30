@@ -34,80 +34,81 @@ is not verified at all (see Unverified glue below).
 |---|---:|---:|---:|---:|---:|---:|
 | `assume_specification` | 0 | 0 | 0 | 0 | 19 | 19 |
 | `external_fn_specification` | 0 | 0 | 0 | 0 | 0 | 0 |
-| `external_body` | 0 | 14 | 37 | 1 | 3 | 55 |
-| `external_type_specification` | 0 | 0 | 2 | 2 | 3 | 7 |
-| `external_trait_specification` | 0 | 0 | 0 | 3 | 1 | 4 |
+| `external_body` | 0 | 14 | 37 | 0 | 3 | 54 |
+| `external_type_specification` | 0 | 0 | 2 | 0 | 3 | 5 |
+| `external_trait_specification` | 0 | 0 | 0 | 1 | 1 | 2 |
 | `external` | 0 | 0 | 2 | 0 | 0 | 2 |
 | `admit` | 0 | 0 | 0 | 0 | 0 | 0 |
 | `assume` | 0 | 0 | 0 | 0 | 0 | 0 |
-| `exec_allows_no_decreases_clause` | 0 | 1 | 1 | 0 | 0 | 2 |
+| `exec_allows_no_decreases_clause` | 0 | 1 | 1 | 1 | 0 | 3 |
 | `axiom` | 0 | 0 | 0 | 0 | 0 | 0 |
 | `uninterp` | 0 | 9 | 21 | 0 | 3 | 33 |
-| `derived_eq_claim` | 3 | 0 | 1 | 3 | 10 | 17 |
-| `unannotated_pub_fn` | 0 | 16 | 3 | 1 | 0 | 20 |
-| **total** | **3** | **40** | **67** | **10** | **39** | **159** |
+| `derived_eq_claim` | 3 | 0 | 1 | 1 | 10 | 15 |
+| `unannotated_pub_fn` | 0 | 17 | 3 | 1 | 0 | 21 |
+| **total** | **3** | **41** | **67** | **4** | **39** | **154** |
 
 ## `crates/history-analysis`
 
 ### `derived_eq_claim` (3)
 
-- `crates/history-analysis/src/constraint.rs:876`: `impl vstd::std_specs::cmp::PartialEqSpecImpl for RegisterConstraint`
-- `crates/history-analysis/src/constraint.rs:918`: `impl vstd::std_specs::cmp::PartialEqSpecImpl for Constraint`
+- `crates/history-analysis/src/constraint.rs:878`: `impl vstd::std_specs::cmp::PartialEqSpecImpl for RegisterConstraint`
+- `crates/history-analysis/src/constraint.rs:920`: `impl vstd::std_specs::cmp::PartialEqSpecImpl for Constraint`
 - `crates/history-analysis/src/prune.rs:61`: `impl vstd::std_specs::cmp::PartialEqSpecImpl for Parts`
 
 ## `crates/history-semantics`
 
 ### `external_body` (14)
 
-- `crates/history-semantics/src/compiled_rule.rs:437`: `impl<E: Event> CompiledRule<E> :: fn same_owner`
-- `crates/history-semantics/src/policy/evaluate.rs:69`: `fn render_denial`
-- `crates/history-semantics/src/policy/evaluate.rs:161`: `fn unpack_policy_rule`
-- `crates/history-semantics/src/policy/rule.rs:23`: `struct PolicyRule<E: Event, C>`
-- `crates/history-semantics/src/policy/rule.rs:35`: `struct NativeDiagnostic<C>`
-- `crates/history-semantics/src/policy/rule.rs:67`: `fn diagnostic_from_fn`
-- `crates/history-semantics/src/policy/rule.rs:92`: `fn pack_policy_rule`
-- `crates/history-semantics/src/policy/trace.rs:38`: `struct NativeTraceDiagnostic<E>`
-- `crates/history-semantics/src/policy/trace.rs:195`: `fn store_trace_diagnostic`
-- `crates/history-semantics/src/policy/trace.rs:220`: `fn pack_trace_rule`
-- `crates/history-semantics/src/policy/trace.rs:228`: `fn unpack_trace_rule`
-- `crates/history-semantics/src/policy/trace.rs:239`: `fn forward_trace_diagnostic`
-- `crates/history-semantics/src/policy/trace.rs:273`: `struct TraceRule<E: Event>`
-- `crates/history-semantics/src/policy/trace.rs:304`: `impl<E: Event> Clone for TraceRule<E> :: fn clone`
+- `crates/history-semantics/src/compiled_rule.rs:421`: `impl CompiledRule :: fn same_owner`
+- `crates/history-semantics/src/policy/evaluate.rs:74`: `fn render_denial`
+- `crates/history-semantics/src/policy/evaluate.rs:169`: `fn unpack_policy_rule`
+- `crates/history-semantics/src/policy/rule.rs:23`: `struct PolicyRule<C>`
+- `crates/history-semantics/src/policy/rule.rs:34`: `struct NativeDiagnostic<C>`
+- `crates/history-semantics/src/policy/rule.rs:66`: `fn diagnostic_from_fn`
+- `crates/history-semantics/src/policy/rule.rs:91`: `fn pack_policy_rule`
+- `crates/history-semantics/src/policy/trace.rs:38`: `struct NativeTraceDiagnostic`
+- `crates/history-semantics/src/policy/trace.rs:212`: `fn store_trace_diagnostic`
+- `crates/history-semantics/src/policy/trace.rs:237`: `fn pack_trace_rule`
+- `crates/history-semantics/src/policy/trace.rs:245`: `fn unpack_trace_rule`
+- `crates/history-semantics/src/policy/trace.rs:256`: `fn forward_trace_diagnostic`
+- `crates/history-semantics/src/policy/trace.rs:288`: `struct TraceRule`
+- `crates/history-semantics/src/policy/trace.rs:316`: `impl Clone for TraceRule :: fn clone`
 
 ### `exec_allows_no_decreases_clause` (1)
 
-- `crates/history-semantics/src/policy/evaluate.rs:383`: `impl<E: Event, C> CompiledPolicy<E, C> :: fn from_iterator`
+- `crates/history-semantics/src/policy/evaluate.rs:418`: `impl<C> CompiledPolicy<C> :: fn from_iterator`
 
 ### `uninterp` (9)
 
-- `crates/history-semantics/src/policy/rule.rs:45`: `fn id`
-- `crates/history-semantics/src/policy/rule.rs:51`: `fn policy_rule_source` — **meaning**: the source rule a policy rule was built from
-- `crates/history-semantics/src/policy/rule.rs:52`: `fn policy_rule_diagnostic` — **meaning**: the diagnostic callback a policy rule retains
-- `crates/history-semantics/src/policy/rule.rs:59`: `fn diagnostic_output` — **meaning**: what a policy rule's diagnostic callback returns for a denial
-- `crates/history-semantics/src/policy/trace.rs:51`: `fn trace_callback_identity`
-- `crates/history-semantics/src/policy/trace.rs:52`: `fn trace_diagnostic_identity`
-- `crates/history-semantics/src/policy/trace.rs:54`: `fn trace_arc_call` — **meaning**: the result of invoking a trace diagnostic callback
-- `crates/history-semantics/src/policy/trace.rs:56`: `fn trace_rule_source` — **meaning**: the source rule a trace rule was built from
-- `crates/history-semantics/src/policy/trace.rs:57`: `fn trace_rule_diagnostic` — **meaning**: the diagnostic callback a trace rule retains
+- `crates/history-semantics/src/policy/rule.rs:44`: `fn id`
+- `crates/history-semantics/src/policy/rule.rs:50`: `fn policy_rule_source` — **meaning**: the source rule a policy rule was built from
+- `crates/history-semantics/src/policy/rule.rs:51`: `fn policy_rule_diagnostic` — **meaning**: the diagnostic callback a policy rule retains
+- `crates/history-semantics/src/policy/rule.rs:58`: `fn diagnostic_output` — **meaning**: what a policy rule's diagnostic callback returns for a denial
+- `crates/history-semantics/src/policy/trace.rs:50`: `fn trace_callback_identity`
+- `crates/history-semantics/src/policy/trace.rs:51`: `fn trace_diagnostic_identity`
+- `crates/history-semantics/src/policy/trace.rs:53`: `fn trace_arc_call` — **meaning**: the result of invoking a trace diagnostic callback
+- `crates/history-semantics/src/policy/trace.rs:55`: `fn trace_rule_source` — **meaning**: the source rule a trace rule was built from
+- `crates/history-semantics/src/policy/trace.rs:56`: `fn trace_rule_diagnostic` — **meaning**: the diagnostic callback a trace rule retains
 
-### `unannotated_pub_fn` (16)
+### `unannotated_pub_fn` (17)
 
-- `crates/history-semantics/src/compiled_rule.rs:669`: `impl<E: Event> CompiledRule<E> :: fn new_lazy`
-- `crates/history-semantics/src/compiled_rule.rs:673`: `impl<E: Event> CompiledRule<E> :: fn work_counters`
-- `crates/history-semantics/src/compiled_rule.rs:677`: `impl<E: Event> CompiledRule<E> :: fn work_events`
-- `crates/history-semantics/src/compiled_rule.rs:681`: `impl<E: Event> CompiledRule<E> :: fn reset_work_events`
-- `crates/history-semantics/src/compiled_rule.rs:685`: `impl<E: Event> CompiledRule<E> :: fn cursor_positions`
-- `crates/history-semantics/src/compiled_rule.rs:691`: `impl<E: Event> CompiledRule<E> :: fn replace_graph_byte_pressure`
-- `crates/history-semantics/src/compiled_rule.rs:695`: `impl<E: Event> CompiledRule<E> :: fn set_answer_checkpoint_failure`
-- `crates/history-semantics/src/progress.rs:2808`: `impl CompiledPair :: fn reset_work_events`
-- `crates/history-semantics/src/progress.rs:2812`: `impl CompiledPair :: fn work_events`
-- `crates/history-semantics/src/progress.rs:2816`: `impl CompiledPair :: fn set_answer_checkpoint_failure`
-- `crates/history-semantics/src/runtime.rs:842`: `impl RuleRuntime :: fn work_counters`
-- `crates/history-semantics/src/runtime.rs:846`: `impl RuleRuntime :: fn reset_work_events`
-- `crates/history-semantics/src/runtime.rs:850`: `impl RuleRuntime :: fn work_events`
-- `crates/history-semantics/src/runtime.rs:855`: `impl RuleRuntime :: fn cursor_positions`
-- `crates/history-semantics/src/runtime.rs:871`: `impl RuleRuntime :: fn replace_graph_byte_pressure`
-- `crates/history-semantics/src/runtime.rs:875`: `impl RuleRuntime :: fn set_answer_checkpoint_failure`
+- `crates/history-semantics/src/compiled_rule.rs:688`: `impl CompiledRule :: fn new_lazy`
+- `crates/history-semantics/src/compiled_rule.rs:700`: `impl CompiledRule :: fn work_counters`
+- `crates/history-semantics/src/compiled_rule.rs:704`: `impl CompiledRule :: fn work_events`
+- `crates/history-semantics/src/compiled_rule.rs:708`: `impl CompiledRule :: fn reset_work_events`
+- `crates/history-semantics/src/compiled_rule.rs:712`: `impl CompiledRule :: fn cursor_positions`
+- `crates/history-semantics/src/compiled_rule.rs:718`: `impl CompiledRule :: fn replace_graph_byte_pressure`
+- `crates/history-semantics/src/compiled_rule.rs:722`: `impl CompiledRule :: fn set_answer_checkpoint_failure`
+- `crates/history-semantics/src/progress.rs:2803`: `impl CompiledPair :: fn reset_work_events`
+- `crates/history-semantics/src/progress.rs:2807`: `impl CompiledPair :: fn work_events`
+- `crates/history-semantics/src/progress.rs:2811`: `impl CompiledPair :: fn set_answer_checkpoint_failure`
+- `crates/history-semantics/src/runtime.rs:939`: `impl RuleRuntime :: fn work_counters`
+- `crates/history-semantics/src/runtime.rs:943`: `impl RuleRuntime :: fn reset_work_events`
+- `crates/history-semantics/src/runtime.rs:947`: `impl RuleRuntime :: fn work_events`
+- `crates/history-semantics/src/runtime.rs:952`: `impl RuleRuntime :: fn cursor_positions`
+- `crates/history-semantics/src/runtime.rs:968`: `impl RuleRuntime :: fn replace_graph_byte_pressure`
+- `crates/history-semantics/src/runtime.rs:972`: `impl RuleRuntime :: fn set_answer_checkpoint_failure`
+- `crates/history-semantics/src/validator.rs:335`: `impl ValidatorBuilder :: fn finish_without_cursor_cache`
 
 ## `crates/history-store`
 
@@ -116,111 +117,102 @@ is not verified at all (see Unverified glue below).
 - `crates/history-store/src/cache.rs:71`: `impl GraphCaches :: fn successor_cache`
 - `crates/history-store/src/cache.rs:81`: `impl GraphCaches :: fn successor_get`
 - `crates/history-store/src/cache.rs:95`: `impl GraphCaches :: fn successor_put`
-- `crates/history-store/src/cache.rs:131`: `impl HistoryCursor :: fn position`
-- `crates/history-store/src/keyed.rs:164`: `impl<K: Eq + KeyHash, V> KeyedMap<K, V> :: fn reserve_one`
+- `crates/history-store/src/cache.rs:133`: `impl HistoryCursor :: fn position`
+- `crates/history-store/src/keyed.rs:165`: `impl<K: Eq + KeyHash, V> KeyedMap<K, V> :: fn reserve_one`
+- `crates/history-store/src/record.rs:107`: `struct NativeStoreIds`
+- `crates/history-store/src/record.rs:113`: `impl NativeStoreIds :: fn new`
+- `crates/history-store/src/record.rs:120`: `impl NativeStoreIds :: fn with_state`
+- `crates/history-store/src/record.rs:269`: `struct NativeRegistry`
+- `crates/history-store/src/record.rs:273`: `impl NativeRegistry :: fn new`
+- `crates/history-store/src/record.rs:282`: `impl NativeRegistry :: fn with_state`
+- `crates/history-store/src/record.rs:318`: `fn share_store`
+- `crates/history-store/src/record.rs:328`: `fn borrow_store`
+- `crates/history-store/src/record.rs:336`: `fn process_store_ids_ref`
 - `crates/history-store/src/store.rs:214`: `impl Domain :: fn path_lookup`
 - `crates/history-store/src/store.rs:225`: `impl Domain :: fn path_insert`
 - `crates/history-store/src/store.rs:233`: `impl Domain :: fn path_remove`
-- `crates/history-store/src/store.rs:680`: `struct NativeCoordinates`
-- `crates/history-store/src/store.rs:686`: `impl NativeCoordinates :: fn new`
-- `crates/history-store/src/store.rs:695`: `impl NativeCoordinates :: fn with_state`
-- `crates/history-store/src/store.rs:713`: `struct NativeHistoryKeys`
-- `crates/history-store/src/store.rs:719`: `impl NativeHistoryKeys :: fn new`
-- `crates/history-store/src/store.rs:728`: `impl NativeHistoryKeys :: fn with_state`
-- `crates/history-store/src/store.rs:749`: `struct NativeDomain`
-- `crates/history-store/src/store.rs:767`: `impl NativeDomain :: fn place`
-- `crates/history-store/src/store.rs:780`: `impl NativeDomain :: fn with_domain`
-- `crates/history-store/src/store.rs:861`: `struct NativeRecord`
-- `crates/history-store/src/store.rs:889`: `impl NativeRecord :: fn place_cell`
-- `crates/history-store/src/store.rs:900`: `impl NativeRecord :: fn with_record`
-- `crates/history-store/src/store.rs:921`: `impl Clone for NativeRecord :: fn clone`
-- `crates/history-store/src/store.rs:1645`: `fn borrow_numeric_owner`
-- `crates/history-store/src/store.rs:1652`: `fn same_numeric_reference`
-- `crates/history-store/src/store.rs:1660`: `fn share_numeric_owner`
-- `crates/history-store/src/store.rs:1807`: `struct NativeRecordReadGuard<'a>`
-- `crates/history-store/src/store.rs:1814`: `impl<'a> NativeRecordReadGuard<'a> :: fn acquire`
-- `crates/history-store/src/store.rs:1823`: `impl<'a> NativeRecordReadGuard<'a> :: fn cell`
-- `crates/history-store/src/store.rs:1887`: `impl HistoryStore :: fn new`
-- `crates/history-store/src/typed.rs:115`: `struct NativeStoreIds`
-- `crates/history-store/src/typed.rs:121`: `impl NativeStoreIds :: fn new`
-- `crates/history-store/src/typed.rs:128`: `impl NativeStoreIds :: fn with_state`
-- `crates/history-store/src/typed.rs:415`: `struct NativeBooks<E: Event>`
-- `crates/history-store/src/typed.rs:422`: `impl<E: Event> NativeBooks<E> :: fn new`
-- `crates/history-store/src/typed.rs:434`: `impl<E: Event> NativeBooks<E> :: fn with_books`
-- `crates/history-store/src/typed.rs:476`: `fn share_store`
-- `crates/history-store/src/typed.rs:486`: `fn borrow_store`
-- `crates/history-store/src/typed.rs:494`: `fn process_store_ids_ref`
+- `crates/history-store/src/store.rs:672`: `struct NativeCoordinates`
+- `crates/history-store/src/store.rs:678`: `impl NativeCoordinates :: fn new`
+- `crates/history-store/src/store.rs:687`: `impl NativeCoordinates :: fn with_state`
+- `crates/history-store/src/store.rs:705`: `struct NativeHistoryKeys`
+- `crates/history-store/src/store.rs:711`: `impl NativeHistoryKeys :: fn new`
+- `crates/history-store/src/store.rs:720`: `impl NativeHistoryKeys :: fn with_state`
+- `crates/history-store/src/store.rs:741`: `struct NativeDomain`
+- `crates/history-store/src/store.rs:759`: `impl NativeDomain :: fn place`
+- `crates/history-store/src/store.rs:772`: `impl NativeDomain :: fn with_domain`
+- `crates/history-store/src/store.rs:853`: `struct NativeRecord`
+- `crates/history-store/src/store.rs:881`: `impl NativeRecord :: fn place_cell`
+- `crates/history-store/src/store.rs:892`: `impl NativeRecord :: fn with_record`
+- `crates/history-store/src/store.rs:913`: `impl Clone for NativeRecord :: fn clone`
+- `crates/history-store/src/store.rs:1639`: `fn borrow_numeric_owner`
+- `crates/history-store/src/store.rs:1646`: `fn same_numeric_reference`
+- `crates/history-store/src/store.rs:1654`: `fn share_numeric_owner`
+- `crates/history-store/src/store.rs:1801`: `struct NativeRecordReadGuard<'a>`
+- `crates/history-store/src/store.rs:1808`: `impl<'a> NativeRecordReadGuard<'a> :: fn acquire`
+- `crates/history-store/src/store.rs:1817`: `impl<'a> NativeRecordReadGuard<'a> :: fn cell`
+- `crates/history-store/src/store.rs:1881`: `impl HistoryStore :: fn new`
 
 ### `external_type_specification` (2)
 
-- `crates/history-store/src/cache.rs:244`: `struct ExSuccessorHasher(lru::DefaultHasher) (opaque)`
-- `crates/history-store/src/cache.rs:247`: `struct ExLruCache<K, V, S>(LruCache<K, V, S>) (opaque)`
+- `crates/history-store/src/cache.rs:249`: `struct ExSuccessorHasher(lru::DefaultHasher) (opaque)`
+- `crates/history-store/src/cache.rs:252`: `struct ExLruCache<K, V, S>(LruCache<K, V, S>) (opaque)`
 
 ### `external` (2)
 
-- `crates/history-store/src/graph.rs:522`: `impl Drop for ArenaStorage`
-- `crates/history-store/src/graph.rs:1377`: `impl core::fmt::Debug for ArenaStorage`
+- `crates/history-store/src/graph.rs:525`: `impl Drop for ArenaStorage`
+- `crates/history-store/src/graph.rs:1380`: `impl core::fmt::Debug for ArenaStorage`
 
 ### `exec_allows_no_decreases_clause` (1)
 
-- `crates/history-store/src/history.rs:310`: `impl<E: TypedEvent> History<E> :: fn from_iterator`
+- `crates/history-store/src/history.rs:438`: `impl History :: fn from_iterator`
 
 ### `uninterp` (21)
 
-- `crates/history-store/src/cache.rs:260`: `fn successor_cache_view` — **meaning**: the entries of the LRU successor cache; contracts allow eviction, never a fabricated entry
-- `crates/history-store/src/store.rs:872`: `fn record_id`
-- `crates/history-store/src/store.rs:873`: `fn lifecycle_id`
-- `crates/history-store/src/store.rs:934`: `fn native_domain_valid`
-- `crates/history-store/src/store.rs:935`: `fn native_domain_index`
-- `crates/history-store/src/store.rs:936`: `fn native_domain_forward_authority`
-- `crates/history-store/src/store.rs:937`: `fn native_domain_reverse_authority`
-- `crates/history-store/src/store.rs:944`: `fn record_valid`
-- `crates/history-store/src/store.rs:1291`: `fn coordinate_ids`
-- `crates/history-store/src/store.rs:1292`: `fn coordinates_mutex_valid`
-- `crates/history-store/src/store.rs:1296`: `fn history_keys_id`
-- `crates/history-store/src/store.rs:1297`: `fn history_keys_mutex_valid`
-- `crates/history-store/src/store.rs:1498`: `fn singleton_store` — **meaning**: the process-wide numeric store of an arity (static installation)
-- `crates/history-store/src/store.rs:1499`: `fn numeric_authorities` — **meaning**: the process-wide coordinate and history-key allocators (static installation)
-- `crates/history-store/src/store.rs:1833`: `fn cell_view`
-- `crates/history-store/src/store.rs:1834`: `fn record_view`
-- `crates/history-store/src/typed.rs:1011`: `fn store_ids_authority_id`
-- `crates/history-store/src/typed.rs:1012`: `fn process_store_ids` — **meaning**: the process-wide store-id allocator (static installation)
-- `crates/history-store/src/typed.rs:1016`: `fn store_ids_mutex_valid`
-- `crates/history-store/src/typed.rs:1200`: `fn snapshot_published` — **meaning**: persistent provenance of a codebook snapshot under the registry resource
-- `crates/history-store/src/typed.rs:1330`: `fn mutex_valid`
+- `crates/history-store/src/cache.rs:265`: `fn successor_cache_view` — **meaning**: the entries of the LRU successor cache; contracts allow eviction, never a fabricated entry
+- `crates/history-store/src/record.rs:659`: `fn store_ids_authority_id`
+- `crates/history-store/src/record.rs:660`: `fn process_store_ids` — **meaning**: the process-wide store-id allocator (static installation)
+- `crates/history-store/src/record.rs:664`: `fn store_ids_mutex_valid`
+- `crates/history-store/src/record.rs:782`: `fn snapshot_published` — **meaning**: persistent provenance of a codebook snapshot under the registry resource
+- `crates/history-store/src/record.rs:867`: `fn mutex_valid`
+- `crates/history-store/src/store.rs:864`: `fn record_id`
+- `crates/history-store/src/store.rs:865`: `fn lifecycle_id`
+- `crates/history-store/src/store.rs:926`: `fn native_domain_valid`
+- `crates/history-store/src/store.rs:927`: `fn native_domain_index`
+- `crates/history-store/src/store.rs:928`: `fn native_domain_forward_authority`
+- `crates/history-store/src/store.rs:929`: `fn native_domain_reverse_authority`
+- `crates/history-store/src/store.rs:936`: `fn record_valid`
+- `crates/history-store/src/store.rs:1285`: `fn coordinate_ids`
+- `crates/history-store/src/store.rs:1286`: `fn coordinates_mutex_valid`
+- `crates/history-store/src/store.rs:1290`: `fn history_keys_id`
+- `crates/history-store/src/store.rs:1291`: `fn history_keys_mutex_valid`
+- `crates/history-store/src/store.rs:1492`: `fn singleton_store` — **meaning**: the process-wide numeric store of an arity (static installation)
+- `crates/history-store/src/store.rs:1493`: `fn numeric_authorities` — **meaning**: the process-wide coordinate and history-key allocators (static installation)
+- `crates/history-store/src/store.rs:1827`: `fn cell_view`
+- `crates/history-store/src/store.rs:1828`: `fn record_view`
 
 ### `derived_eq_claim` (1)
 
-- `crates/history-store/src/store.rs:1514`: `impl vstd::std_specs::cmp::PartialEqSpecImpl for Event`
+- `crates/history-store/src/store.rs:1508`: `impl vstd::std_specs::cmp::PartialEqSpecImpl for Event`
 
 ### `unannotated_pub_fn` (3)
 
-- `crates/history-store/src/graph.rs:1800`: `impl CanonicalStore :: fn replace_graph_byte_pressure`
-- `crates/history-store/src/graph.rs:1804`: `impl CanonicalStore :: fn charged_bytes`
-- `crates/history-store/src/graph.rs:1811`: `impl CanonicalStore :: fn table_counts`
+- `crates/history-store/src/graph.rs:1803`: `impl CanonicalStore :: fn replace_graph_byte_pressure`
+- `crates/history-store/src/graph.rs:1807`: `impl CanonicalStore :: fn charged_bytes`
+- `crates/history-store/src/graph.rs:1814`: `impl CanonicalStore :: fn table_counts`
 
 ## `crates/history-syntax`
 
-### `external_body` (1)
+### `external_trait_specification` (1)
 
-- `crates/history-syntax/src/event.rs:239`: `fn absurd_nil`
-
-### `external_type_specification` (2)
-
-- `crates/history-syntax/src/event.rs:303`: `struct ExCoproduct<H, T>(Coproduct<H, T>)`
-- `crates/history-syntax/src/event.rs:308`: `struct ExCNil(CNil) (opaque)`
-
-### `external_trait_specification` (3)
-
-- `crates/history-syntax/src/event.rs:293`: `trait ExArity: sealed::Sealed (with external_trait_extension)`
-- `crates/history-syntax/src/event.rs:313`: `trait ExEvent: Copy + Debug + Eq + Hash (with external_trait_extension)`
 - `crates/history-syntax/src/key_hash.rs:94`: `trait ExKeyHash (with external_trait_extension)`
 
-### `derived_eq_claim` (3)
+### `exec_allows_no_decreases_clause` (1)
 
-- `crates/history-syntax/src/event.rs:380`: `impl<A: PartialEq + PartialEqSpec, B: PartialEq + PartialEqSpec> PartialEqSpecImpl for Component2<A, B>`
-- `crates/history-syntax/src/event.rs:393`: `impl<A: PartialEq + PartialEqSpec, B: PartialEq + PartialEqSpec, C: PartialEq + PartialEqSpec> PartialEqSpecIm`
-- `crates/history-syntax/src/event.rs:409`: `impl<A: PartialEq + PartialEqSpec, B: PartialEq + PartialEqSpec, C: PartialEq + PartialEqSpec, D: PartialEq + `
+- `crates/history-syntax/src/record.rs:60`: `fn sorted_fields`
+
+### `derived_eq_claim` (1)
+
+- `crates/history-syntax/src/record/value.rs:134`: `impl vstd::std_specs::cmp::PartialEqSpecImpl for Value`
 
 ### `unannotated_pub_fn` (1)
 
@@ -274,16 +266,16 @@ is not verified at all (see Unverified glue below).
 
 ### `derived_eq_claim` (10)
 
-- `crates/junco-core/src/kernel.rs:1031`: `impl PartialEqSpecImpl for $id`
-- `crates/junco-core/src/kernel.rs:1039`: `impl OrdSpecImpl for $id`
-- `crates/junco-core/src/kernel.rs:1047`: `impl PartialOrdSpecImpl for $id`
-- `crates/junco-core/src/kernel.rs:1135`: `impl PartialEqSpecImpl for super::Term`
-- `crates/junco-core/src/kernel.rs:1139`: `impl PartialEqSpecImpl for super::Primitive`
-- `crates/junco-core/src/kernel.rs:1143`: `impl PartialEqSpecImpl for TestView<'_>`
-- `crates/junco-core/src/kernel.rs:1147`: `impl PartialEqSpecImpl for RegexKindView<'_>`
-- `crates/junco-core/src/kernel.rs:1151`: `impl PartialEqSpecImpl for RegexView<'_>`
-- `crates/junco-core/src/kernel.rs:1155`: `impl PartialEqSpecImpl for TransitionView<'_>`
-- `crates/junco-core/src/kernel.rs:1178`: `impl PartialEqSpecImpl for Bindings`
+- `crates/junco-core/src/kernel.rs:1033`: `impl PartialEqSpecImpl for $id`
+- `crates/junco-core/src/kernel.rs:1041`: `impl OrdSpecImpl for $id`
+- `crates/junco-core/src/kernel.rs:1049`: `impl PartialOrdSpecImpl for $id`
+- `crates/junco-core/src/kernel.rs:1137`: `impl PartialEqSpecImpl for super::Term`
+- `crates/junco-core/src/kernel.rs:1141`: `impl PartialEqSpecImpl for super::Primitive`
+- `crates/junco-core/src/kernel.rs:1145`: `impl PartialEqSpecImpl for TestView<'_>`
+- `crates/junco-core/src/kernel.rs:1149`: `impl PartialEqSpecImpl for RegexKindView<'_>`
+- `crates/junco-core/src/kernel.rs:1153`: `impl PartialEqSpecImpl for RegexView<'_>`
+- `crates/junco-core/src/kernel.rs:1157`: `impl PartialEqSpecImpl for TransitionView<'_>`
+- `crates/junco-core/src/kernel.rs:1184`: `impl PartialEqSpecImpl for Bindings`
 
 ## Helper crates (pinned git dependencies of `history-store`)
 
@@ -359,15 +351,15 @@ Verus verifies `verus-bumpalo` and `hashconsius` as dependencies at the revision
   correctness does not depend on hits, only on the cached values being the ones once inserted.
   Exact lookup assumes that the derived `Hash`/`Eq` of its key `EventClass` agree with equality
   of `class_key`, a hashing fact outside `key_laws`.
-- `crates/history-store/src/keyed.rs`: `KeyedMap`, the verified hash container behind the store's
-  codebooks and the analyzer's `NativeSet`/`NativeGroups` (`crates/history-analysis/src/native.rs`),
+- `crates/history-store/src/keyed.rs`: `KeyedMap`, the verified hash container behind the
+  analyzer's constant indexes, `NativeSet` and `NativeGroups` (`crates/history-analysis/src/native.rs`),
   over hashconsius's `index::Buckets`. Its lookup contract on `eq_spec` classes is proved from
   `key_laws` (`crates/junco-core/src/spec/hypotheses.rs`: `KeyHash::hash_spec` respects
   `eq_spec`); only `reserve_one` (capacity reservation, test-util fault injection) is external_body.
 - Identity of stores: `arc_identity`/`reference_identity` are functions of the pointee's spec
   value (Verus erases `Arc<T>` and `&T` to `T`). The wrappers that equate them with pointer
   comparison are faithful because `HistoryStore` is one static singleton per arity and
-  `Store<E>` carries a never-recycled id from the verified allocator; neither is `Clone`.
+  `Store` carries a never-recycled id from the verified allocator; neither is `Clone`.
 
 ## Unverified glue
 
@@ -377,9 +369,5 @@ Verus verifies `verus-bumpalo` and `hashconsius` as dependencies at the revision
   granted events; audit mode, which also appends denied events; and error-to-deny (compile or
   history errors become `Deny`). The verified `check_step` covers each `TracePolicy::decide`,
   not this composition.
-- The root event types `LockEvent`, `FlowEvent`, `AgentEvent` implement `Event` by hand in the
-  unverified crate; `event_laws` (`history_syntax::spec::events`) and `hash_respects_eq`
-  (`junco_core::spec::hypotheses`, their `KeyHash` being `hash_via_std`, FNV-1a over
-  `std::hash::Hash`) are hypotheses for them, stated at each impl.
-- User `Eq`/`KeyHash` code runs under the store lock; a panic there unwinds through the lock and
-  is outside the trusted base (the store assumes its lock invariant on re-entry).
+- The built-in policies, diagnostics and benchmark adapters construct named `Record`s in
+  unverified Rust. The record value encoding and the laws of the analyzer's value keys are verified.
