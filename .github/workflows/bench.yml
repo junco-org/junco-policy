@@ -36,7 +36,20 @@ jobs:
           cargo bench --locked --bench validator --bench smt --bench resharp
           cargo bench --locked --bench progress --features bench-cursor-cache
           cargo bench --locked --manifest-path fuzz/Cargo.toml --bench lock_policy --bench lock --bench other --bench refunds --bench binding_churn
-          echo '<meta http-equiv="refresh" content="0; url=report/">' > "$CRITERION_HOME/index.html"
+
+      - name: Memory-limit test matrix page
+        run: scripts/mlimit-page.sh "$CRITERION_HOME/mlimit"
+
+      - name: Write the site index
+        run: |
+          cat > "$CRITERION_HOME/index.html" <<'HTML'
+          <!doctype html><meta charset="utf-8"><title>junco-policy</title>
+          <h1>junco-policy</h1>
+          <ul>
+            <li><a href="report/">Criterion benchmark report</a></li>
+            <li><a href="mlimit/">Memory-limit (mlimit) test matrix</a></li>
+          </ul>
+          HTML
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v5

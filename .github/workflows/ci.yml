@@ -50,6 +50,10 @@ jobs:
           cargo clippy --locked --no-deps -p junco-policy -p junco-core -p history-syntax -p history-store -p history-semantics -p history-analysis --all-targets -- -D warnings
           cargo clippy --locked --no-deps --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings
 
+      - name: Memory-limit test matrix
+        # Same features as the unit-test step so the two share one build of the workspace.
+        run: cargo test --locked --features test-util --test mlimit -- --test-threads=1
+
       - name: Unit tests
         run: cargo test --locked --workspace --features junco-policy/test-util
 

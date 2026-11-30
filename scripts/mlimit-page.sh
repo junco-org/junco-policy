@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+if (( $# != 1 )); then
+    echo 'usage: scripts/mlimit-page.sh OUTDIR' >&2
+    exit 2
+fi
+outdir=$1
+mkdir -p "$outdir"
+
+status=0
+cargo test --locked --release --test mlimit -- --test-threads=1 2>&1 | tee "$outdir/mlimit.log" || {
+    pipeline=("${PIPESTATUS[@]}")
+    (( pipeline[1] == 0 )) || exit "${pipeline[1]}"
+    status=${pipeline[0]}
+}
+
+python3 - "$outdir/mlimit.log" "$outdir/index.html" "${GITHUB_SHA:-$(git rev-parse HEAD)}" <<'PY'
+import os
+import re
+import sys
+from datetime import datetime, timezone
+from html import escape
+from pathlib import Path
+
+log, page, sha = sys.argv[1:]
+halves = {
+    "history": "History half (mlimit − mlimit/2, soft)",
+    "interner": "Graph half (mlimit/2): interned values",
+    "arena": "Graph half (mlimit/2): rule arenas",
+    "shared": "Graph half (mlimit/2): rules and values",
+}
+expectations = {"ok": "completes, no error", "err": "fails with the expected error, state unchanged"}
+rows = []
+for line in Path(log).read_text(encoding="utf-8").splitlines():
+    if not re.match(r"^test .* \.\.\. ", line):
+        continue
+    match = re.fullmatch(r"test (([a-z]+)_(ok|err)_([a-z0-9_]+)) \.\.\. (ok|FAILED|ignored)", line)
+    if not match or match[2] not in halves:
+        sys.exit(f"mlimit-page: test name outside the matrix: {line}")
+    name, half, expectation, behaviour, result = match.groups()
+    style = '' if result == 'ok' else ' style="color:#b00"'
+    rows.append(f"<tr><td>{halves[half]}</td><td>{expectations[expectation]}</td>"
+                f"<td>{behaviour.replace('_', ' ')}<br><code>{name}</code></td><td{style}>{result}</td></tr>")
+
+commit = f"<code>{escape(sha)}</code>"
+if repo := os.environ.get("GITHUB_REPOSITORY"):
+    commit = f'<a href="https://github.com/{escape(repo)}/commit/{escape(sha)}">{commit}</a>'
+stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+Path(page).write_text(f'''<!doctype html><html lang="en"><meta charset="utf-8">
+<title>junco-policy memory-limit test matrix</title>
+<style>table {{border-collapse: collapse}} th, td {{padding: .4em; border: 1px solid; text-align: left}}</style>
+<h1>Memory-limit (<code>mlimit</code>) test matrix</h1>
+<p>Commit {commit} · {stamp}. Source: tests/mlimit.rs; the same binary runs in CI.</p>
+<table>
+<tr><th>Budget half</th><th>Expectation</th><th>Behaviour (test)</th><th>Result</th></tr>
+{chr(10).join(rows)}
+</table>
+<p><a href="../">Site index</a> · <a href="mlimit.log">raw test log</a></p>
+</html>
+''', encoding="utf-8")
+PY
+exit "$status"
