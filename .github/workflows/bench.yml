@@ -37,8 +37,10 @@ jobs:
           cargo bench --locked --bench progress --features bench-cursor-cache
           cargo bench --locked --manifest-path fuzz/Cargo.toml --bench lock_policy --bench lock --bench other --bench refunds --bench binding_churn
 
-      - name: Memory-limit test matrix page
-        run: scripts/mlimit-page.sh "$CRITERION_HOME/mlimit"
+      - name: Limit test matrix pages
+        run: |
+          scripts/limit-page.sh mlimit "$CRITERION_HOME/mlimit"
+          scripts/limit-page.sh rlimit "$CRITERION_HOME/rlimit"
 
       - name: Write the site index
         run: |
@@ -48,6 +50,7 @@ jobs:
           <ul>
             <li><a href="report/">Criterion benchmark report</a></li>
             <li><a href="mlimit/">Memory-limit (mlimit) test matrix</a></li>
+            <li><a href="rlimit/">Resource-limit (rlimit) test matrix</a></li>
           </ul>
           HTML
 
