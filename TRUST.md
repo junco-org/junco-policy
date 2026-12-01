@@ -34,7 +34,7 @@ is not verified at all (see Unverified glue below).
 |---|---:|---:|---:|---:|---:|---:|
 | `assume_specification` | 0 | 0 | 0 | 0 | 19 | 19 |
 | `external_fn_specification` | 0 | 0 | 0 | 0 | 0 | 0 |
-| `external_body` | 0 | 14 | 45 | 0 | 3 | 62 |
+| `external_body` | 0 | 14 | 44 | 0 | 4 | 62 |
 | `external_type_specification` | 0 | 0 | 2 | 0 | 3 | 5 |
 | `external_trait_specification` | 0 | 0 | 0 | 1 | 1 | 2 |
 | `external` | 0 | 0 | 4 | 0 | 0 | 4 |
@@ -45,7 +45,7 @@ is not verified at all (see Unverified glue below).
 | `uninterp` | 0 | 9 | 21 | 0 | 3 | 33 |
 | `derived_eq_claim` | 3 | 0 | 1 | 1 | 10 | 15 |
 | `unannotated_pub_fn` | 0 | 17 | 3 | 1 | 0 | 21 |
-| **total** | **3** | **41** | **77** | **4** | **39** | **164** |
+| **total** | **3** | **41** | **76** | **4** | **40** | **164** |
 
 ## `crates/history-analysis`
 
@@ -99,20 +99,20 @@ is not verified at all (see Unverified glue below).
 - `crates/history-semantics/src/compiled_rule.rs:708`: `impl CompiledRule :: fn cursor_positions`
 - `crates/history-semantics/src/compiled_rule.rs:714`: `impl CompiledRule :: fn replace_graph_byte_pressure`
 - `crates/history-semantics/src/compiled_rule.rs:718`: `impl CompiledRule :: fn set_answer_checkpoint_failure`
-- `crates/history-semantics/src/progress.rs:2803`: `impl CompiledPair :: fn reset_work_events`
-- `crates/history-semantics/src/progress.rs:2807`: `impl CompiledPair :: fn work_events`
-- `crates/history-semantics/src/progress.rs:2811`: `impl CompiledPair :: fn set_answer_checkpoint_failure`
-- `crates/history-semantics/src/runtime.rs:958`: `impl RuleRuntime :: fn work_counters`
-- `crates/history-semantics/src/runtime.rs:962`: `impl RuleRuntime :: fn reset_work_events`
-- `crates/history-semantics/src/runtime.rs:966`: `impl RuleRuntime :: fn work_events`
-- `crates/history-semantics/src/runtime.rs:971`: `impl RuleRuntime :: fn cursor_positions`
-- `crates/history-semantics/src/runtime.rs:987`: `impl RuleRuntime :: fn replace_graph_byte_pressure`
-- `crates/history-semantics/src/runtime.rs:991`: `impl RuleRuntime :: fn set_answer_checkpoint_failure`
+- `crates/history-semantics/src/progress.rs:2824`: `impl CompiledPair :: fn reset_work_events`
+- `crates/history-semantics/src/progress.rs:2828`: `impl CompiledPair :: fn work_events`
+- `crates/history-semantics/src/progress.rs:2832`: `impl CompiledPair :: fn set_answer_checkpoint_failure`
+- `crates/history-semantics/src/runtime.rs:976`: `impl RuleRuntime :: fn work_counters`
+- `crates/history-semantics/src/runtime.rs:980`: `impl RuleRuntime :: fn reset_work_events`
+- `crates/history-semantics/src/runtime.rs:984`: `impl RuleRuntime :: fn work_events`
+- `crates/history-semantics/src/runtime.rs:989`: `impl RuleRuntime :: fn cursor_positions`
+- `crates/history-semantics/src/runtime.rs:1005`: `impl RuleRuntime :: fn replace_graph_byte_pressure`
+- `crates/history-semantics/src/runtime.rs:1009`: `impl RuleRuntime :: fn set_answer_checkpoint_failure`
 - `crates/history-semantics/src/validator.rs:348`: `impl ValidatorBuilder :: fn finish_without_cursor_cache`
 
 ## `crates/history-store`
 
-### `external_body` (45)
+### `external_body` (44)
 
 - `crates/history-store/src/cache.rs:71`: `impl GraphCaches :: fn successor_cache`
 - `crates/history-store/src/cache.rs:81`: `impl GraphCaches :: fn successor_get`
@@ -126,17 +126,16 @@ is not verified at all (see Unverified glue below).
 - `crates/history-store/src/limits.rs:20`: `impl ByteCount :: fn add`
 - `crates/history-store/src/limits.rs:27`: `impl ByteCount :: fn sub`
 - `crates/history-store/src/limits.rs:50`: `impl LimitState :: fn charge_graph`
-- `crates/history-store/src/limits.rs:96`: `impl Limits for Metered :: fn checkpoint`
-- `crates/history-store/src/limits.rs:114`: `impl Limits for Metered :: fn enforce_memory`
+- `crates/history-store/src/limits.rs:107`: `impl Limits for Metered :: fn enforce_memory`
 - `crates/history-store/src/record.rs:108`: `struct NativeStoreIds`
 - `crates/history-store/src/record.rs:114`: `impl NativeStoreIds :: fn new`
 - `crates/history-store/src/record.rs:121`: `impl NativeStoreIds :: fn with_state`
 - `crates/history-store/src/record.rs:270`: `struct NativeRegistry`
 - `crates/history-store/src/record.rs:274`: `impl NativeRegistry :: fn new`
 - `crates/history-store/src/record.rs:283`: `impl NativeRegistry :: fn with_state`
-- `crates/history-store/src/record.rs:329`: `fn share_store`
-- `crates/history-store/src/record.rs:339`: `fn borrow_store`
-- `crates/history-store/src/record.rs:347`: `fn process_store_ids_ref`
+- `crates/history-store/src/record.rs:331`: `fn share_store`
+- `crates/history-store/src/record.rs:341`: `fn borrow_store`
+- `crates/history-store/src/record.rs:349`: `fn process_store_ids_ref`
 - `crates/history-store/src/store.rs:635`: `struct NativeCoordinates`
 - `crates/history-store/src/store.rs:641`: `impl NativeCoordinates :: fn new`
 - `crates/history-store/src/store.rs:650`: `impl NativeCoordinates :: fn with_state`
@@ -170,20 +169,20 @@ is not verified at all (see Unverified glue below).
 - `crates/history-store/src/graph.rs:530`: `impl Drop for ArenaStorage`
 - `crates/history-store/src/graph.rs:1385`: `impl core::fmt::Debug for ArenaStorage`
 - `crates/history-store/src/history/retention.rs:151`: `impl Drop for History`
-- `crates/history-store/src/limits.rs:87`: `impl Drop for GraphReservation`
+- `crates/history-store/src/limits.rs:86`: `impl Drop for GraphReservation`
 
 ### `exec_allows_no_decreases_clause` (1)
 
-- `crates/history-store/src/history.rs:450`: `impl History :: fn from_iterator`
+- `crates/history-store/src/history.rs:449`: `impl History :: fn from_iterator`
 
 ### `uninterp` (21)
 
 - `crates/history-store/src/cache.rs:265`: `fn successor_cache_view` — **meaning**: the entries of the LRU successor cache; contracts allow eviction, never a fabricated entry
-- `crates/history-store/src/record.rs:695`: `fn store_ids_authority_id`
-- `crates/history-store/src/record.rs:696`: `fn process_store_ids` — **meaning**: the process-wide store-id allocator (static installation)
-- `crates/history-store/src/record.rs:700`: `fn store_ids_mutex_valid`
-- `crates/history-store/src/record.rs:818`: `fn snapshot_published` — **meaning**: persistent provenance of a codebook snapshot under the registry resource
-- `crates/history-store/src/record.rs:903`: `fn mutex_valid`
+- `crates/history-store/src/record.rs:697`: `fn store_ids_authority_id`
+- `crates/history-store/src/record.rs:698`: `fn process_store_ids` — **meaning**: the process-wide store-id allocator (static installation)
+- `crates/history-store/src/record.rs:702`: `fn store_ids_mutex_valid`
+- `crates/history-store/src/record.rs:820`: `fn snapshot_published` — **meaning**: persistent provenance of a codebook snapshot under the registry resource
+- `crates/history-store/src/record.rs:905`: `fn mutex_valid`
 - `crates/history-store/src/store.rs:827`: `fn record_id`
 - `crates/history-store/src/store.rs:828`: `fn lifecycle_id`
 - `crates/history-store/src/store.rs:889`: `fn native_domain_valid`
@@ -252,15 +251,16 @@ is not verified at all (see Unverified glue below).
 - `crates/junco-core/src/verify/history_assumptions.rs:203`: `Vec::<T, A>::into_boxed_slice`
 - `crates/junco-core/src/verify/history_assumptions.rs:208`: `core::mem::drop`
 
-### `external_body` (3)
+### `external_body` (4)
 
+- `crates/junco-core/src/limits.rs:152`: `fn resource_limit_exceeded`
 - `crates/junco-core/src/observation.rs:83`: `impl ObservationWorld :: fn try_reserve_vec`
 - `crates/junco-core/src/observation.rs:97`: `impl ObservationWorld :: fn try_reserve_vec_exact`
 - `crates/junco-core/src/observation.rs:111`: `impl ObservationWorld :: fn try_reserve_words`
 
 ### `external_type_specification` (3)
 
-- `crates/junco-core/src/limits.rs:96`: `struct ExLimitError(LimitError) (opaque)`
+- `crates/junco-core/src/limits.rs:97`: `struct ExLimitError(LimitError) (opaque)`
 - `crates/junco-core/src/observation.rs:59`: `struct ExSmallVec<A: smallvec::Array>(SmallVec<A>) (opaque)`
 - `crates/junco-core/src/observation.rs:64`: `struct ExCollectionAllocErr(smallvec::CollectionAllocErr) (opaque)`
 

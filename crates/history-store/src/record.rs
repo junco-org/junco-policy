@@ -300,12 +300,14 @@ impl NativeRegistry {
     }
 }
 
-/// Store-wide memory ceiling in bytes and per-operation work ceiling in checkpoints.
-/// `None` leaves that resource unlimited.
+/// Resource limits for this store. `None` leaves that resource unlimited.
 #[verifier::external_derive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StoreLimits {
+    /// Accounted memory in bytes, shared by graph allocations and retained history.
     pub mlimit: Option<usize>,
+    /// Regex constructors per rule, or concrete node visits per rule and history event.
+    /// Cached successors cost only the predicate visits needed to find them.
     pub rlimit: Option<u64>,
 }
 
@@ -433,7 +435,7 @@ impl Store {
 
     pub fn history_bytes(&self) -> usize { self.limits.history.get() }
 
-    pub fn limiter(&self) -> Metered { Metered { used: 0, state: Arc::clone(&self.limits) } }
+    pub fn limiter(&self) -> Metered { Metered { state: Arc::clone(&self.limits) } }
 
     pub closed spec fn capacity_spec(&self) -> nat { self.numeric_store.arity_spec() }
 

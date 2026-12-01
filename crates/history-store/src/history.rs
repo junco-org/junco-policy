@@ -280,7 +280,6 @@ impl History {
     {
         if self.store.id() != prepared.issuer { return Err(HistoryError::WrongHistoryOwner); }
         allocation(world.try_reserve_vec(&mut self.events, 1))?;
-        limits.checkpoint()?;
         proof {
             use_type_invariant(&prepared);
             lemma_correspondence_extends(self.events@, self.numeric.events@, history_snapshot(*self), prepared.transaction().after);
@@ -544,7 +543,6 @@ impl History {
             reveal(StoredHistory::spec_revision);
         }
         allocation(world.try_reserve_vec(&mut self.events, 1))?;
-        limits.checkpoint()?;
         #[cfg(verus_keep_ghost)]
         let (encoded, transaction) = self.store.encode_observed(
             &event,
@@ -657,7 +655,6 @@ impl History {
             history_wf(*self),
             decreases self.events@.len() - index))]
         while index < self.events.len() {
-            limits.checkpoint()?;
             events.push(self.events[index].clone());
             numeric_events.push(self.numeric.events[index]);
             index += 1;
@@ -1697,22 +1694,20 @@ mod record_tests {
         assert!(keys.iter().all(|key| *key > 0));
     }
 
+    const MEMORY_FAILURE: LimitError = LimitError::MemoryLimitExceeded { usage: 1, limit: 0 };
+
+    #[derive(Default)]
     struct FailLimits {
-        checkpoint: bool,
         memory_calls: usize,
         fail_memory_at: usize,
     }
 
     impl Limits for FailLimits {
         fn checkpoint(&mut self) -> Result<(), LimitError> {
-            if self.checkpoint {
-                Err(LimitError::TimeLimitExceeded {
-                    elapsed: Duration::from_secs(1),
-                    limit: Duration::ZERO,
-                })
-            } else {
-                Ok(())
-            }
+            Err(LimitError::TimeLimitExceeded {
+                elapsed: Duration::from_secs(1),
+                limit: Duration::ZERO,
+            })
         }
         fn publication_checkpoint(&mut self) -> Result<(), LimitError> {
             Ok(())
@@ -1720,7 +1715,7 @@ mod record_tests {
         fn enforce_memory(&mut self) -> Result<(), LimitError> {
             self.memory_calls = self.memory_calls.saturating_add(1);
             if self.memory_calls == self.fail_memory_at {
-                Err(LimitError::MemoryLimitExceeded { usage: 1, limit: 0 })
+                Err(MEMORY_FAILURE)
             } else {
                 Ok(())
             }
@@ -1749,23 +1744,24 @@ mod record_tests {
     }
 
     #[test]
-    fn append_checkpoint_and_memory_failures_preserve_both_sequences() {
+    fn append_memory_failures_preserve_both_sequences() {
         let mut history = History::from_events(store(), [read(1)]).unwrap();
         let numeric = history.numeric.events.clone();
-        for (checkpoint, fail_memory_at) in [(true, 0), (false, 1), (false, 2)] {
+        for fail_memory_at in [1, 2] {
             let mut limits = FailLimits {
-                checkpoint,
                 memory_calls: 0,
                 fail_memory_at,
             };
-            assert!(matches!(
+            assert_eq!(
                 history.push_with(read(2), &mut limits, &mut ObservationWorld),
-                Err(HistoryError::Limit(_))
-            ));
+                Err(HistoryError::Limit(MEMORY_FAILURE))
+            );
             assert_unchanged(&history, &[read(1)], &numeric, 0);
         }
-        history.push(read(2)).unwrap();
-        assert_eq!(history.len(), 2);
+        history
+            .push_with(read(2), &mut FailLimits::default(), &mut ObservationWorld)
+            .unwrap();
+        assert_eq!(history.as_slice(), [read(1), read(2)]);
     }
 
     #[test]
@@ -1780,18 +1776,57 @@ mod record_tests {
             ));
             assert_unchanged(&history, &[read(1), read(2)], &numeric, 0);
         }
-        for (checkpoint, fail_memory_at) in [(true, 0), (false, 1), (false, 2)] {
+        for fail_memory_at in [1, 2] {
             let mut limits = FailLimits {
-                checkpoint,
                 memory_calls: 0,
                 fail_memory_at,
             };
-            assert!(matches!(
+            assert_eq!(
                 history.try_clone_with(&mut limits, &mut ObservationWorld),
-                Err(HistoryError::Limit(_))
-            ));
+                Err(HistoryError::Limit(MEMORY_FAILURE))
+            );
             assert_unchanged(&history, &[read(1), read(2)], &numeric, 0);
         }
+        let clone = history
+            .try_clone_with(&mut FailLimits::default(), &mut ObservationWorld)
+            .unwrap();
+        assert_unchanged(&clone, &[read(1), read(2)], &numeric, 0);
+        assert_unchanged(&history, &[read(1), read(2)], &numeric, 0);
+    }
+
+    #[test]
+    fn history_mutations_need_no_node_budget() {
+        let store = Arc::new(
+            Store::with_limits(
+                3,
+                crate::StoreLimits {
+                    rlimit: Some(0),
+                    mlimit: None,
+                },
+            )
+            .unwrap(),
+        );
+        let mut raw: Vec<_> = (0..9).map(read).collect();
+        let mut original = History::from_events(store, raw.iter().cloned()).unwrap();
+        let mut numeric = original.numeric.events.clone();
+        let fork = original.try_clone().unwrap();
+        assert_unchanged(&original, &raw, &numeric, 0);
+        assert_unchanged(&fork, &raw, &numeric, 0);
+
+        let marker = original.checkpoint();
+        original.push(read(0)).unwrap();
+        raw.push(read(0));
+        numeric.push(numeric[0]);
+        assert_unchanged(&original, &raw, &numeric, 0);
+        assert_unchanged(&fork, &raw[..9], &numeric[..9], 0);
+
+        original.rollback(marker).unwrap();
+        assert_unchanged(&original, &raw[..9], &numeric[..9], 1);
+        assert_unchanged(&fork, &raw[..9], &numeric[..9], 0);
+
+        original.truncate(0).unwrap();
+        assert_unchanged(&original, &[], &[], 2);
+        assert_unchanged(&fork, &raw[..9], &numeric[..9], 0);
     }
 
     #[test]
@@ -1960,14 +1995,13 @@ mod record_tests {
                 .0
                 .unwrap();
             let mut limits = FailLimits {
-                checkpoint: false,
                 memory_calls: 0,
                 fail_memory_at: fail_at,
             };
-            assert!(matches!(
+            assert_eq!(
                 history.push_prepared(prepared, &mut limits, &mut ObservationWorld),
-                Err(HistoryError::Limit(_))
-            ));
+                Err(HistoryError::Limit(MEMORY_FAILURE))
+            );
             assert_unchanged(&history, &[], &[], 0);
         }
         let prepared = history
@@ -1981,7 +2015,7 @@ mod record_tests {
             .unwrap();
         let numeric = prepared.numeric();
         history
-            .push_prepared(prepared, &mut Unmetered, &mut ObservationWorld)
+            .push_prepared(prepared, &mut FailLimits::default(), &mut ObservationWorld)
             .unwrap();
         assert_unchanged(&history, &[candidate], &[numeric], 0);
     }

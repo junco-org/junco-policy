@@ -7,7 +7,7 @@ use core::fmt;
 use core::time::Duration;
 use vstd::prelude::{verus_spec, verus_verify};
 
-/// Errors reported when execution time or memory ceilings are enforced.
+/// Errors reported by resource budgets and host observations.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum LimitError {
     /// Reported when the execution timer observes elapsed time beyond the configured limit.
@@ -17,7 +17,8 @@ pub enum LimitError {
         /// Configured time limit.
         limit: Duration,
     },
-    /// An operation already consumed its configured number of checkpoints.
+    /// One rule exceeded its regex constructor budget or its node budget for a single event.
+    /// Store-backed limits report `used == limit`.
     ResourceLimitExceeded { used: u64, limit: u64 },
     /// Reported when the memory tracker estimates usage beyond the configured limit.
     MemoryLimitExceeded {

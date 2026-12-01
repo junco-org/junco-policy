@@ -1,4 +1,4 @@
-//! Per-call work meter and memory accounting shared by a store's owners.
+//! Regex node limits and memory accounting shared by a store's owners.
 use crate::graph::GRAPH_ARENA_BYTES;
 use crate::record::{Store, StoreLimits};
 use alloc::sync::Arc;
@@ -77,9 +77,8 @@ impl Store {
     }
 }
 
-/// One operation's work counter over shared store memory accounting.
+/// Store-backed limit configuration and shared memory accounting. Node budgets are local to the matcher and compiler.
 pub struct Metered {
-    pub(crate) used: u64,
     pub(crate) state: Arc<LimitState>,
 }
 }
@@ -93,22 +92,16 @@ impl Drop for GraphReservation {
 
 #[verus_verify]
 impl Limits for Metered {
-    #[verus_verify(external_body)]
+    fn rlimit(&self) -> Option<u64> {
+        self.state.config.rlimit
+    }
+
     fn checkpoint(&mut self) -> Result<(), LimitError> {
-        if let Some(limit) = self.state.config.rlimit {
-            if self.used >= limit {
-                return Err(LimitError::ResourceLimitExceeded {
-                    used: self.used,
-                    limit,
-                });
-            }
-            self.used += 1;
-        }
         Ok(())
     }
 
     fn publication_checkpoint(&mut self) -> Result<(), LimitError> {
-        self.checkpoint()
+        Ok(())
     }
 
     #[verus_verify(external_body)]

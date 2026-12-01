@@ -1,16 +1,18 @@
-//! Positive and negative cases for each phase metered by a store's per-call work limit.
+//! Store rlimit boundaries for constructing one rule and matching one rule against one event.
 
 #[path = "common/limit_scenario.rs"]
 mod scenario;
 
 use history_semantics::{PolicyDecision, TracePolicy, TraceRule, Validator};
 use history_store::{History, Store, StoreLimits};
-use history_syntax::Record;
-use junco_core::{
-    CompileError, HistoryError, Request,
-    limits::{LimitError, Limits},
+use history_syntax::{
+    AtomPattern, Comparison, Head, Pattern, Record, RegexExpr, Rule, RuleMode, TestExpr,
 };
-use junco_policy::{Action, LockPolicy};
+use junco_core::{CompileError, HistoryError, Request, limits::LimitError};
+use junco_policy::{
+    Action, LockPolicy,
+    fields::{ACTION, PRINCIPAL, RESOURCE},
+};
 use scenario::{prior_edit_rule, record};
 use std::sync::Arc;
 
@@ -49,46 +51,49 @@ fn reads(store: Arc<Store>, count: usize) -> History {
     history
 }
 
-#[test]
-fn meter_ok_eight_units_admit_eight_checkpoints() {
-    let s = store(8);
-    let mut meter = s.limiter();
-    for _ in 0..7 {
-        meter.checkpoint().unwrap();
-    }
-    meter.publication_checkpoint().unwrap();
-    assert_eq!(meter.checkpoint(), Err(exhausted(8)));
+fn read_rule(mode: RuleMode) -> Rule {
+    let read = TestExpr::and([
+        TestExpr::atom(
+            Comparison::Eq,
+            AtomPattern::new(PRINCIPAL, Pattern::constant(0)),
+        ),
+        TestExpr::atom(
+            Comparison::Eq,
+            AtomPattern::new(ACTION, Pattern::constant(Action::Read)),
+        ),
+        TestExpr::atom(
+            Comparison::Eq,
+            AtomPattern::new(RESOURCE, Pattern::constant(0)),
+        ),
+    ]);
+    Rule::new(
+        mode,
+        Head::new([(ACTION, Pattern::constant(Action::Release))]),
+        RegexExpr::test(read),
+    )
+}
 
-    let mut again = s.limiter();
-    for _ in 0..8 {
-        again.checkpoint().unwrap();
-    }
+fn read_trace_rule(mode: RuleMode, failure: &'static str) -> TraceRule {
+    TraceRule::new(read_rule(mode), move |_: &Record| {
+        (failure.into(), Vec::new())
+    })
+}
+
+fn check_grants(validator: &mut Validator, event: Record) -> bool {
+    validator.check(Request::new(event, ())).unwrap().is_grant()
 }
 
 #[test]
-fn meter_err_ninth_checkpoint_of_either_kind() {
-    let s = store(8);
-    let mut meter = s.limiter();
-    for _ in 0..8 {
-        meter.checkpoint().unwrap();
-    }
-    assert_eq!(meter.checkpoint(), Err(exhausted(8)));
-    assert_eq!(meter.publication_checkpoint(), Err(exhausted(8)));
-    assert_eq!(meter.checkpoint(), Err(exhausted(8)));
-    assert_eq!(s.limiter().checkpoint(), Ok(()));
-}
-
-#[test]
-fn compile_ok_rules_within_the_budget() {
-    let s = store(1_000_000);
+fn compile_ok_four_constructors_per_rule() {
+    let s = store(4);
     let release = record(0, Action::Release, 0);
     let mut builder = Validator::builder(s.clone());
     builder.add_rule(prior_edit_rule()).unwrap();
     let mut validator = builder.finish().unwrap();
     assert_eq!(validator.permits(&release), Ok(false));
 
-    let mut policy = TracePolicy::new(s.clone(), [trace_rule()]).unwrap();
-    let empty = History::new(s.clone()).unwrap();
+    let mut policy = TracePolicy::new(s.clone(), [trace_rule(), trace_rule()]).unwrap();
+    let empty = History::new(s).unwrap();
     assert_eq!(
         policy.decide(&empty, &release),
         Ok(PolicyDecision::Deny {
@@ -96,160 +101,133 @@ fn compile_ok_rules_within_the_budget() {
             allowed_fixes: Vec::new(),
         })
     );
-    LockPolicy::new(s).unwrap();
+    LockPolicy::new(store(1_000_000)).unwrap();
 }
 
 #[test]
-fn compile_err_rules_past_the_budget() {
-    let release = record(0, Action::Release, 0);
-    for limit in [1, 8] {
-        let s = store(limit);
-        let mut builder = Validator::builder(s.clone());
-        let error = || CompileError::Runtime(HistoryError::Limit(exhausted(limit)));
-        assert_eq!(builder.add_rule(prior_edit_rule()).err(), Some(error()));
-        assert_eq!(
-            TracePolicy::new(s.clone(), [trace_rule()]).err(),
-            Some(error())
-        );
-        assert_eq!(LockPolicy::new(s).err(), Some(error()));
-
-        let mut validator = builder.finish().unwrap();
-        assert!(
-            validator
-                .check(Request::new(release.clone(), ()))
-                .unwrap()
-                .is_grant()
-        );
-        assert_eq!(validator.history().len(), 1);
-    }
-}
-
-#[test]
-fn append_ok_each_push_and_bulk_operation_within_its_budget() {
-    let s = store(8);
-    let read = record(0, Action::Read, 0);
-    let mut history = reads(s.clone(), 8);
-    assert_eq!(history.try_clone().unwrap().len(), 8);
-    for _ in 0..56 {
-        history.push(read.clone()).unwrap();
-    }
-    assert_eq!(history.len(), 64);
+fn compile_err_four_constructors_exceed_three() {
+    let s = store(3);
+    let mut builder = Validator::builder(s.clone());
     assert_eq!(
-        History::from_events(s, std::iter::repeat_n(read, 8))
-            .unwrap()
-            .len(),
-        8
+        builder.add_rule(prior_edit_rule()).err(),
+        Some(CompileError::Runtime(limit(3)))
     );
-}
-
-#[test]
-fn append_err_bulk_operations_past_one_budget() {
-    let s = store(8);
-    let read = record(0, Action::Read, 0);
-    let mut history = reads(s.clone(), 9);
-    let bytes = s.history_bytes();
-    let revision = history.numeric().revision();
-    let marker = history.checkpoint();
-    assert_eq!(history.try_clone().err(), Some(limit(8)));
     assert_eq!(
-        History::from_events(s.clone(), std::iter::repeat_n(read.clone(), 9)).err(),
-        Some(limit(8))
+        TracePolicy::new(s, [trace_rule()]).err(),
+        Some(CompileError::Runtime(limit(3)))
     );
-    assert_eq!(history.len(), 9);
-    assert!(history.as_slice().iter().all(|e| e == &read));
-    assert_eq!(history.numeric().revision(), revision);
-    assert_eq!(history.checkpoint(), marker);
-    assert_eq!(s.history_bytes(), bytes);
 
-    history.push(read.clone()).unwrap();
-    assert_eq!(history.len(), 10);
-    assert_eq!(History::from_events(s, [read]).unwrap().len(), 1);
-}
-
-#[test]
-fn scan_ok_replay_within_the_budget() {
-    let read = record(0, Action::Read, 0);
+    let mut validator = builder.finish().unwrap();
     let release = record(0, Action::Release, 0);
-    for (count, budget) in [(64, 1_000), (4097, 1_000_000)] {
-        let s = store(budget);
-        let edit = record(0, Action::Edit, 0);
-        let mut builder = Validator::builder(s.clone());
-        builder.add_rule(prior_edit_rule()).unwrap();
-        let mut validator = builder.finish().unwrap();
-        for _ in 0..count {
-            assert!(
-                validator
-                    .check(Request::new(read.clone(), ()))
-                    .unwrap()
-                    .is_grant()
-            );
-        }
-        assert_eq!(validator.permits(&release), Ok(false));
-        assert!(
-            !validator
-                .check(Request::new(release.clone(), ()))
-                .unwrap()
-                .is_grant()
-        );
-        assert_eq!(validator.history().len(), count);
-        assert!(
-            validator
-                .check(Request::new(edit.clone(), ()))
-                .unwrap()
-                .is_grant()
-        );
-        assert_eq!(validator.permits(&release), Ok(true));
-
-        let mut policy = TracePolicy::new(s.clone(), [trace_rule()]).unwrap();
-        let mut history = reads(s, count);
-        assert_eq!(
-            policy.decide(&history, &release),
-            Ok(PolicyDecision::Deny {
-                failed_precondition: "needs a prior edit".into(),
-                allowed_fixes: Vec::new(),
-            })
-        );
-        history.push(edit).unwrap();
-        assert_eq!(policy.decide(&history, &release), Ok(PolicyDecision::Grant));
-    }
+    assert!(check_grants(&mut validator, release.clone()));
+    assert_eq!(validator.history(), &[release]);
 }
 
 #[test]
-fn scan_err_replay_past_the_budget() {
-    const SMALL: u64 = 4096;
-    let s = store(SMALL);
+fn compile_err_zero_rejects_a_leaf() {
+    let leaf = || {
+        Rule::new(
+            RuleMode::Forbid,
+            Head::new([(ACTION, Pattern::constant(Action::Release))]),
+            RegexExpr::epsilon(),
+        )
+    };
+    let zero = store(0);
+    let mut builder = Validator::builder(zero.clone());
+    assert_eq!(
+        builder.add_rule(leaf()).err(),
+        Some(CompileError::Runtime(limit(0)))
+    );
+    assert_eq!(
+        LockPolicy::new(zero).err(),
+        Some(CompileError::Runtime(limit(0)))
+    );
+    Validator::builder(store(1)).add_rule(leaf()).unwrap();
+
+    let mut validator = builder.finish().unwrap();
+    let release = record(0, Action::Release, 0);
+    assert!(check_grants(&mut validator, release.clone()));
+    assert_eq!(validator.history(), &[release]);
+}
+
+#[test]
+fn match_ok_long_replay_resets_for_each_event() {
+    const READS: usize = 4_097;
+    let s = store(64);
     let read = record(0, Action::Read, 0);
+    let edit = record(0, Action::Edit, 0);
     let release = record(0, Action::Release, 0);
     let mut builder = Validator::builder(s.clone());
     builder.add_rule(prior_edit_rule()).unwrap();
     let mut validator = builder.finish().unwrap();
-    // Reads miss the rule head. The first release must replay every read to rule out an edit.
-    for _ in 0..=SMALL {
-        assert!(
-            validator
-                .check(Request::new(read.clone(), ()))
-                .unwrap()
-                .is_grant()
-        );
+    for _ in 0..READS {
+        assert!(check_grants(&mut validator, read.clone()));
     }
-    let marker = validator.checkpoint();
-    assert_eq!(validator.permits(&release), Err(limit(SMALL)));
-    assert_eq!(
-        validator.check(Request::new(release.clone(), ())).err(),
-        Some(limit(SMALL))
-    );
-    assert_eq!(validator.history().len(), 4097);
-    assert_eq!(validator.checkpoint(), marker);
-    assert!(
-        validator
-            .check(Request::new(read.clone(), ()))
-            .unwrap()
-            .is_grant()
-    );
-    assert_eq!(validator.history().len(), 4098);
+    assert_eq!(validator.permits(&release), Ok(false));
+    assert!(!check_grants(&mut validator, release.clone()));
+    assert_eq!(validator.history().len(), READS);
+    assert!(check_grants(&mut validator, edit.clone()));
+    assert!(check_grants(&mut validator, release.clone()));
 
     let mut policy = TracePolicy::new(s.clone(), [trace_rule()]).unwrap();
-    let history = reads(s, 4097);
-    assert_eq!(policy.decide(&history, &release), Err(limit(SMALL)));
+    let mut history = reads(s, READS);
+    assert_eq!(
+        policy.decide(&history, &release),
+        Ok(PolicyDecision::Deny {
+            failed_precondition: "needs a prior edit".into(),
+            allowed_fixes: Vec::new(),
+        })
+    );
+    history.push(edit).unwrap();
+    assert_eq!(policy.decide(&history, &release), Ok(PolicyDecision::Grant));
+}
+
+#[test]
+fn match_ok_cached_successors_only_pay_for_predicates() {
+    let s = store(3);
+    let mut policy = TracePolicy::new(
+        s.clone(),
+        [
+            read_trace_rule(RuleMode::Require, "needs a read"),
+            read_trace_rule(RuleMode::Forbid, "forbids a read"),
+        ],
+    )
+    .unwrap();
+    let history = reads(s, 1);
+    let release = record(0, Action::Release, 0);
+    assert_eq!(
+        policy.decide(&history, &release),
+        Ok(PolicyDecision::Deny {
+            failed_precondition: "forbids a read".into(),
+            allowed_fixes: Vec::new(),
+        })
+    );
+}
+
+#[test]
+fn match_err_cache_key_exceeds_one_event_budget() {
+    let s = store(2);
+    let read = record(0, Action::Read, 0);
+    let release = record(0, Action::Release, 0);
+    let mut builder = Validator::builder(s.clone());
+    builder.add_rule(read_rule(RuleMode::Require)).unwrap();
+    let mut validator = builder.finish().unwrap();
+    assert!(check_grants(&mut validator, read.clone()));
+
+    let marker = validator.checkpoint();
+    assert_eq!(validator.permits(&release), Err(limit(2)));
+    assert_eq!(
+        validator.check(Request::new(release.clone(), ())).err(),
+        Some(limit(2))
+    );
+    assert_eq!(validator.checkpoint(), marker);
+    assert_eq!(validator.history(), std::slice::from_ref(&read));
+
+    let require = read_trace_rule(RuleMode::Require, "needs a read");
+    let mut policy = TracePolicy::new(s.clone(), [require]).unwrap();
+    let history = reads(s, 1);
+    assert_eq!(policy.decide(&history, &release), Err(limit(2)));
     assert_eq!(policy.decide(&history, &read), Ok(PolicyDecision::Grant));
+    assert!(check_grants(&mut validator, read));
+    assert_eq!(validator.history().len(), 2);
 }

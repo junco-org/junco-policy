@@ -45,14 +45,12 @@ matrices = {
     "rlimit": (
         "Resource-limit (<code>rlimit</code>) test matrix", "Budget phase",
         {
-            "meter": "Metered alone: work and publication checkpoints share one budget",
-            "compile": "Compilation: ValidatorBuilder::add_rule, TracePolicy::new, LockPolicy::new",
-            "append": "Appends: History::push (fresh budget), try_clone and from_events (one shared budget)",
-            "scan": "Scans: Validator::check / permits and TracePolicy::decide replaying the history",
+            "compile": "Compilation: one unit per regex constructor, per rule",
+            "match": "Matching: one unit per node visited for one rule and one event; cached transitions add no units",
         },
         {
             "ok": "completes, no error",
-            "err": "fails with ResourceLimitExceeded { used: limit, limit }, state unchanged, the next call gets a fresh budget",
+            "err": "fails with ResourceLimitExceeded { used: limit, limit } without installing the rule or committing the event",
         },
     ),
 }

@@ -115,9 +115,12 @@ up to eight coordinates inline; a slot containing zero denotes an absent field.
 `Store::with_limits(n, StoreLimits { rlimit, mlimit })` fixes the limits for that
 store. `Store::new(n)` leaves both unset.
 
-- `rlimit: Option<u64>` counts work and publication checkpoints, not elapsed time.
-  Each public operation starts fresh. A bulk constructor shares one budget across
-  its input; compilation itself consumes work. Exhaustion returns `ResourceLimitExceeded`.
+- `rlimit: Option<u64>` counts regex constructors per rule during compilation. A `Test`
+  counts once, regardless of its predicate. During matching, each rule gets a fresh
+  budget per history event: guard and cache-key predicates cost one unit per visit,
+  as do transition and condition nodes evaluated on a cache miss. Looking up a cached
+  result adds no units. Appending, cloning, rolling back, and publishing a cursor spend
+  none. Exhaustion returns `ResourceLimitExceeded { used: limit, limit }`.
 - `mlimit: Option<usize>` splits accounted bytes between the graph (`mlimit / 2`)
   and committed history (the remainder). This is not a process RSS limit.
   Each compiled rule reserves 614,400 graph bytes, including a replacement while
