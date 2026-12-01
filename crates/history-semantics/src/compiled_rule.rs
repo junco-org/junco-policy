@@ -1,6 +1,6 @@
 //! Store-bound owned DSL compilation and retained numeric decisions.
 
-use crate::runtime::RuleRuntime;
+use crate::runtime::{MatchBudget, RuleRuntime, match_rlimit};
 use alloc::sync::Arc;
 use history_store::history::History;
 #[cfg(verus_keep_ghost)]
@@ -9,7 +9,7 @@ use history_store::record::Store;
 use history_store::record::verify::{Snapshot, Transaction};
 use history_store::store::Event as NumericEvent;
 use history_syntax::Record;
-use history_syntax::syntax::{Rule, RuleMode};
+use history_syntax::syntax::{RegexExpr, Rule, RuleMode};
 use junco_core::errors::{CompileError, HistoryError};
 use junco_core::flat::FlatPair;
 use junco_core::limits::Limits;
@@ -32,6 +32,15 @@ use junco_core::verify::{
 };
 #[cfg(verus_keep_ghost)]
 use verify::*;
+
+/// Report the warning on stderr when available; no matching decision depends on it.
+#[verus_verify(external_body)]
+fn warn_match_cost(tail: &RegexExpr) {
+    #[cfg(feature = "std")]
+    std::eprintln!("warning: Given rlimit is less than the potential cost of checking regex {tail:?}, this could fail at runtime");
+    #[cfg(not(feature = "std"))]
+    let _ = tail;
+}
 
 #[cfg(verus_keep_ghost)]
 pub mod verify {
@@ -478,12 +487,24 @@ impl CompiledRule {
         proof_decl! { let ghost source = rule; }
         let owner = history_store::record::borrow_store(&store);
         let (lowered, tx) = owner.lower_observed(&rule, limits, world, prior, prior);
-        rule.dispose();
         let (mode, template) = match lowered {
             Ok(pair) => pair,
-            Err(e) => return (Err(e), tx),
+            Err(e) => {
+                rule.dispose();
+                return (Err(e), tx);
+            }
         };
-        let runtime = match RuleRuntime::new_for_rule(owner, &template, precompile, limits, world) {
+        let match_limit = match limits.rlimit() {
+            Some(limit) => match_rlimit(crate::compile::match_cost(&template), Some(limit)),
+            None => None,
+        };
+        if match_limit.is_some() {
+            warn_match_cost(&rule.tail);
+        }
+        rule.dispose();
+        let runtime = match RuleRuntime::new_for_rule(
+            owner, &template, precompile, MatchBudget::Fixed(match_limit), limits, world,
+        ) {
             Ok(runtime) => runtime,
             Err(e) => return (Err(CompileError::Runtime(e)), tx),
         };
@@ -625,6 +646,7 @@ impl CompiledRule {
                     &self.store,
                     &self.template,
                     cfg!(feature = "cache"),
+                    self.runtime.match_budget,
                     limits,
                     world,
                 )?;
@@ -726,8 +748,17 @@ mod tests {
 
     use super::*;
     use history_syntax::Value;
-    use history_syntax::syntax::{AtomPattern, Comparison, Head, Pattern, RegexExpr, TestExpr};
+    use history_syntax::syntax::{AtomPattern, Comparison, Head, Pattern, TestExpr};
     use junco_core::limits::{LimitError, Unmetered};
+
+    #[test]
+    fn match_meter_is_needed_only_below_the_cost() {
+        assert_eq!(match_rlimit(6, None), None);
+        assert_eq!(match_rlimit(6, Some(7)), None);
+        assert_eq!(match_rlimit(6, Some(6)), None);
+        assert_eq!(match_rlimit(6, Some(5)), Some(5));
+        assert_eq!(match_rlimit(0, Some(0)), None);
+    }
 
     fn probe(actor: i64, action: i64, resource: i64) -> Record {
         Record::new([

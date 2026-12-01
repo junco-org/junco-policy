@@ -306,7 +306,7 @@ impl NativeRegistry {
 pub struct StoreLimits {
     /// Accounted memory in bytes, shared by graph allocations and retained history.
     pub mlimit: Option<usize>,
-    /// Regex constructors per rule, or concrete node visits per rule and history event.
+    /// Per-rule compilation credits, or atomic test evaluations per rule and history event.
     /// Cached successors cost only the predicate visits needed to find them.
     pub rlimit: Option<u64>,
 }

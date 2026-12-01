@@ -18,7 +18,7 @@ use junco_core::flat::{FlatHead, FlatPair, FlatRegex, FlatTerm, FlatTest};
 #[cfg(verus_keep_ghost)]
 use junco_core::kernel::verify as model;
 use junco_core::kernel::*;
-use junco_core::limits::{Limits, NodeBudget};
+use junco_core::limits::{LimitError, Limits, NodeBudget};
 use junco_core::observation::ObservationWorld;
 #[cfg(verus_keep_ghost)]
 use junco_core::spec::semantics::resource_error;
@@ -126,6 +126,23 @@ impl RuleRuntime {
             FlatHead::Bind => None,
         }
     }
+}
+
+/// Fresh per-rule credits; host checkpoints and memory accounting still apply.
+#[verus_verify]
+struct ConstructionMeter<'a, L: Limits> {
+    host: &'a mut L,
+    credits: NodeBudget,
+}
+
+#[verus_verify]
+impl<L: Limits> Limits for ConstructionMeter<'_, L> {
+    fn rlimit(&self) -> Option<u64> { self.host.rlimit() }
+    fn checkpoint(&mut self) -> Result<(), LimitError> { self.host.checkpoint() }
+    fn publication_checkpoint(&mut self) -> Result<(), LimitError> { self.host.publication_checkpoint() }
+    fn enforce_memory(&mut self) -> Result<(), LimitError> { self.host.enforce_memory() }
+    fn charge(&mut self, bytes: usize) -> Result<(), LimitError> { self.host.charge(bytes) }
+    fn spend_constructor(&mut self) -> Result<(), LimitError> { self.credits.spend(1) }
 }
 
 #[verus_verify]
@@ -259,9 +276,11 @@ impl CompiledPair {
         allocation(world.try_reserve_vec_exact(&mut tests, template.tests.len()))?;
         allocation(world.try_reserve_vec_exact(&mut regexes, template.regexes.len()))?;
         {
+            let credits = NodeBudget::new(limits.rlimit());
+            let mut meter = ConstructionMeter { host: limits, credits };
             let mut kernel = RuntimeKernel {
                 store: &mut store,
-                limits,
+                limits: &mut meter,
                 world,
             };
             proof_decl! { let ghost restoration = kernel.restoration(); }
@@ -615,13 +634,15 @@ impl CompiledPair {
     )]
     #[verus_verify]
     #[verus_spec(result => ensures
+        final(nodes).limit() == old(nodes).limit(),
+        final(nodes).used() <= old(nodes).used() + 1,
         result != Err(HistoryError::WrongHistoryOwner),
         language::no_invariant_failure(result),
         !(result matches Err(HistoryError::InvalidPolicy { .. })),
         result matches Err(error) ==> resource_error(error),
         result matches Ok(answer) ==> answer == model::primitive_holds(bindings@, primitive@, event@))]
 
-    pub(crate) fn classify<L: Limits>(
+    pub(crate) fn classify<const METER: bool, L: Limits>(
         primitive: Primitive,
         event: &NumericEvent,
         bindings: &Bindings,
@@ -629,7 +650,9 @@ impl CompiledPair {
         nodes: &mut NodeBudget,
     ) -> KernelResult<bool> {
         limits.checkpoint().map_err(HistoryError::from)?;
-        nodes.spend(1)?;
+        if METER {
+            nodes.spend(1)?;
+        }
         let Primitive::Eq { field, term } = primitive;
         let index = field.index();
         if index >= event.arity() {
@@ -650,6 +673,28 @@ impl CompiledPair {
         };
         Ok(left == right)
     }
+}
+
+/// Maximum atomic inspections charged by one event, saturating at `u64::MAX`.
+#[verus_verify]
+#[verus_spec(cost => ensures cost as nat == verify::spec_match_cost(*template)
+    || (cost == u64::MAX && verify::spec_match_cost(*template) > u64::MAX))]
+pub(crate) fn match_cost(template: &FlatPair<u64>) -> u64 {
+    let mut cost = 0u64;
+    let mut index = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant index <= template.tests@.len(),
+            cost as nat == 2 * verify::atom_tests(*template, index as nat)
+                || (cost == u64::MAX && 2 * verify::atom_tests(*template, index as nat) > u64::MAX),
+        decreases template.tests@.len() - index,
+    ))]
+    while index < template.tests.len() {
+        if let Some(FlatTest::Atom { .. }) = template.tests.get(index) {
+            cost = if cost > u64::MAX - 2 { u64::MAX } else { cost + 2 };
+        }
+        index += 1;
+    }
+    cost
 }
 
 #[cfg(verus_keep_ghost)]
@@ -707,6 +752,30 @@ pub mod verify {
 
     pub open spec fn source_primitives(template: FlatPair<u64>) -> Set<model::Primitive> {
         source_primitive_prefix(template, template.tests@.len())
+    }
+
+    /// Atomic test entries in the first `n` slots, including duplicates.
+    pub open spec fn atom_tests(template: FlatPair<u64>, n: nat) -> nat
+        decreases n,
+    {
+        if 0 < n <= template.tests@.len() {
+            atom_tests(template, (n - 1) as nat) + if template.tests@[n - 1] is Atom { 1nat } else { 0nat }
+        } else { 0 }
+    }
+
+    /// The guard and the successor key each inspect an atomic test at most once.
+    pub open spec fn spec_match_cost(template: FlatPair<u64>) -> nat {
+        2 * atom_tests(template, template.tests@.len())
+    }
+
+    pub proof fn lemma_source_primitives_len(template: FlatPair<u64>, n: nat)
+        ensures source_primitive_prefix(template, n).len() <= atom_tests(template, n),
+        decreases n,
+    {
+        reveal(source_primitive_prefix);
+        if 0 < n <= template.tests@.len() {
+            lemma_source_primitives_len(template, (n - 1) as nat);
+        }
     }
 
     pub open spec fn source_codes(template: FlatPair<u64>, field: Component) -> Set<nat> {
@@ -1401,6 +1470,15 @@ mod tests {
     }
 
     #[test]
+    fn match_cost_counts_two_credits_per_atomic_test() {
+        let mut source = template(vec![]);
+        assert_eq!(match_cost(&source), 0);
+        let atom = FlatTest::Atom { field: Component(0), term: FlatTerm::Absent, positive: true };
+        source.tests = vec![atom.clone(), atom, FlatTest::Bool(true), FlatTest::And(vec![0, 1])];
+        assert_eq!(match_cost(&source), 4);
+    }
+
+    #[test]
     fn head_binding_checks_every_coordinate_and_exact_arity() {
         for arity in 1..=MAX_ARITY {
             let request = event(arity, 17);
@@ -1445,7 +1523,7 @@ mod tests {
                     Term::Variable(field),
                 ] {
                     assert_eq!(
-                        CompiledPair::classify(
+                        CompiledPair::classify::<false, _>(
                             Primitive::Eq { field, term },
                             &request,
                             &bindings,
@@ -1456,7 +1534,7 @@ mod tests {
                     );
                 }
                 assert_eq!(
-                    CompiledPair::classify(
+                    CompiledPair::classify::<false, _>(
                         Primitive::Eq {
                             field,
                             term: Term::Constant(0)
@@ -1469,7 +1547,7 @@ mod tests {
                     Ok(false)
                 );
                 assert_eq!(
-                    CompiledPair::classify(
+                    CompiledPair::classify::<false, _>(
                         Primitive::Eq {
                             field,
                             term: Term::Variable(field)
@@ -1498,7 +1576,7 @@ mod tests {
                     },
                 ] {
                     assert_eq!(
-                        CompiledPair::classify(
+                        CompiledPair::classify::<false, _>(
                             primitive,
                             &request,
                             &bindings,
@@ -1541,10 +1619,11 @@ mod tests {
                     )
                     .unwrap();
                     let residual = pair
-                        .fold(
+                        .fold::<false, _>(
                             pair.root,
                             &[request],
                             &bindings,
+                            None,
                             &mut Unmetered,
                             &mut ObservationWorld,
                         )

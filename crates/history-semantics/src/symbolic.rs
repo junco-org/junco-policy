@@ -28,7 +28,6 @@ use junco_core::errors::HistoryError;
 #[cfg(verus_keep_ghost)]
 use junco_core::kernel::verify as model;
 use junco_core::kernel::*;
-use junco_core::limits::NodeBudget;
 #[cfg(verus_keep_ghost)]
 use junco_core::observation::SmallVecSpecFns;
 #[cfg(verus_keep_ghost)]
@@ -1371,7 +1370,6 @@ pub(crate) trait TestEvaluate: Sized {
         words: &[u64],
         tasks: &mut WorkVec<(TestId, bool)>,
         values: &mut WorkVec<bool>,
-        nodes: &mut NodeBudget,
     ) -> (result: KernelResult<()>)
         requires model::graph_wf(old(store).graph()), this@ < old(store).graph().tests.len(),
             model::atom_ids_wf(old(store).graph(), atoms@), test_tasks_wf(old(store).graph(), old(tasks).view()),
@@ -1408,7 +1406,6 @@ pub(crate) trait TestEvaluate: Sized {
         store: &mut G,
         atoms: &AtomSet,
         words: &[u64],
-        nodes: &mut NodeBudget,
     ) -> (result: KernelResult<bool>)
         requires model::graph_wf(old(store).graph()), this@ < old(store).graph().tests.len(),
             model::atom_ids_wf(old(store).graph(), atoms@),
@@ -1442,12 +1439,8 @@ impl TestEvaluate for TestId {
         words: &[u64],
         tasks: &mut WorkVec<(TestId, bool)>,
         values: &mut WorkVec<bool>,
-        nodes: &mut NodeBudget,
     ) -> KernelResult<()> {
         store.checkpoint()?;
-        if !finish {
-            nodes.spend(1)?;
-        }
         match this.head(store)? {
             TestHead::True => values.push(true),
             TestHead::False => values.push(false),
@@ -1494,7 +1487,6 @@ impl TestEvaluate for TestId {
         store: &mut G,
         atoms: &AtomSet,
         words: &[u64],
-        nodes: &mut NodeBudget,
     ) -> KernelResult<bool> {
         let mut tasks = WorkVec::new();
         let mut values = WorkVec::new();
@@ -1548,7 +1540,6 @@ impl TestEvaluate for TestId {
                         words,
                         &mut tasks,
                         &mut values,
-                        nodes,
                     )
                 }
                 None => Err(HistoryError::symbolic_invariant()),
@@ -1940,7 +1931,6 @@ pub(crate) trait TransitionInterpret: Sized {
         words: &[u64],
         tasks: &mut WorkVec<(TransitionId, bool)>,
         values: &mut WorkVec<RegexId>,
-        nodes: &mut NodeBudget,
     ) -> (result: KernelResult<()>)
         requires model::graph_wf(old(store).graph()), old(store).valid_store(), this@ < old(store).graph().transitions.len(),
             model::atom_ids_wf(old(store).graph(), atoms@), interp_tasks_wf(old(store).graph(), old(tasks).view()),
@@ -1977,7 +1967,6 @@ pub(crate) trait TransitionInterpret: Sized {
         store: &mut G,
         atoms: &AtomSet,
         truth_words: &[u64],
-        nodes: &mut NodeBudget,
     ) -> (result: KernelResult<RegexId>)
         requires model::graph_wf(old(store).graph()), old(store).valid_store(), this@ < old(store).graph().transitions.len(),
             model::atom_ids_wf(old(store).graph(), atoms@),
@@ -2015,7 +2004,6 @@ impl TransitionInterpret for TransitionId {
         words: &[u64],
         tasks: &mut WorkVec<(TransitionId, bool)>,
         values: &mut WorkVec<RegexId>,
-        nodes: &mut NodeBudget,
     ) -> KernelResult<()> {
         hide(interp_stack_result); hide(interp_tasks_covered);
         hide(interp_run);
@@ -2032,9 +2020,6 @@ impl TransitionInterpret for TransitionId {
             if reach::atoms_wf(store.graph(), this@, atoms@) { transition_coverage_children(store.graph(), this, atoms@); }
         }
         store.checkpoint()?;
-        if !finish {
-            nodes.spend(1)?;
-        }
         match this.head(store)? {
             TransitionHead::Const(r) => {
                 values.push(r);
@@ -2061,7 +2046,7 @@ impl TransitionInterpret for TransitionId {
                         assert(test_atoms_covered(before, test@, atoms@));
                     }
                 }
-                let chosen = if TestId::evaluate(test, store, atoms, words, nodes)? {
+                let chosen = if TestId::evaluate(test, store, atoms, words)? {
                     a
                 } else {
                     b
@@ -2173,7 +2158,6 @@ impl TransitionInterpret for TransitionId {
         store: &mut G,
         atoms: &AtomSet,
         truth_words: &[u64],
-        nodes: &mut NodeBudget,
     ) -> KernelResult<RegexId> {
         proof_decl! { let ghost entry = store.graph(); }
         AtomSet::validate_assignment(atoms, truth_words)?;
@@ -2239,7 +2223,6 @@ impl TransitionInterpret for TransitionId {
                         truth_words,
                         &mut tasks,
                         &mut values,
-                        nodes,
                     )
                 }
                 None => Err(HistoryError::symbolic_invariant()),

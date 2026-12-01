@@ -124,6 +124,16 @@ fn compile_err_four_constructors_exceed_three() {
 }
 
 #[test]
+fn compile_err_smart_constructors_exceed_one() {
+    // Flatten and lower see one regex; graph construction calls connective and from_test.
+    assert_eq!(
+        Validator::builder(store(1)).add_rule(read_rule(RuleMode::Require)).err(),
+        Some(CompileError::Runtime(limit(1)))
+    );
+    Validator::builder(store(2)).add_rule(read_rule(RuleMode::Require)).unwrap();
+}
+
+#[test]
 fn compile_err_zero_rejects_a_leaf() {
     let leaf = || {
         Rule::new(
@@ -180,6 +190,20 @@ fn match_ok_long_replay_resets_for_each_event() {
     );
     history.push(edit).unwrap();
     assert_eq!(policy.decide(&history, &release), Ok(PolicyDecision::Grant));
+}
+
+#[test]
+fn match_ok_limit_at_match_cost_never_exhausts() {
+    // Three atomic tests give a static cost of six credits.
+    let read = record(0, Action::Read, 0);
+    let release = record(0, Action::Release, 0);
+    let mut builder = Validator::builder(store(6));
+    builder.add_rule(read_rule(RuleMode::Require)).unwrap();
+    let mut validator = builder.finish().unwrap();
+    assert!(check_grants(&mut validator, read.clone()));
+    assert_eq!(validator.permits(&release), Ok(true));
+    assert!(check_grants(&mut validator, read));
+    assert_eq!(validator.permits(&release), Ok(false));
 }
 
 #[test]

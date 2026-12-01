@@ -73,6 +73,8 @@ pub mod verify {
             && runtime.store == store
             && runtime.cursors@ == Seq::<HistoryCursor>::empty()
             && runtime.snapshots@ == HistorySnapshots::empty()
+            && progress::root_nf(runtime.pair)
+            && progress::event_cost(runtime.pair) <= crate::compile::verify::spec_match_cost(template)
             && crate::compile::verify::regex_correct(
                 runtime.pair.store.graph(), template, template.root as nat, runtime.pair.root))
     }
@@ -117,6 +119,7 @@ pub mod verify {
         requires progress::pair_wf(pair), target <= events.len(),
         ensures progress::residual_after_suffix(pair, events, bindings, target, 0, pair.root),
     {
+        progress::lemma_root_bounded(pair);
         assert(events.subrange(target as int, target as int) =~= Seq::<language::EventView>::empty());
         assert forall|w: Seq<language::EventView>| model::regex_lang(pair.store.graph(), bindings, pair.root@, w)
             == model::regex_lang(pair.store.graph(), bindings, pair.root@, w + Seq::empty()) by {
@@ -499,10 +502,28 @@ pub mod verify {
 }
 }
 
+/// Store limits are fixed; the public numeric cursor accepts a limiter per batch.
+#[verus_verify]
+#[derive(Clone, Copy)]
+pub(crate) enum MatchBudget {
+    Fixed(Option<u64>),
+    PerCall { cost: u64 },
+}
+
+#[verus_verify]
+#[verus_spec(result => ensures result == if rlimit matches Some(limit) && limit < cost { rlimit } else { None })]
+pub(crate) fn match_rlimit(cost: u64, rlimit: Option<u64>) -> Option<u64> {
+    match rlimit {
+        Some(limit) if limit < cost => Some(limit),
+        _ => None,
+    }
+}
+
 #[verus_verify]
 pub struct RuleRuntime {
     pub(crate) pair: crate::progress::CompiledPair,
     pub(crate) cursors: CursorCache,
+    pub(crate) match_budget: MatchBudget,
     #[cfg(feature = "bench-cursor-cache")]
     pub(crate) skip_cursor_cache: bool,
     pub(crate) store: Arc<HistoryStore>,
@@ -554,11 +575,12 @@ impl RuleRuntime {
         owner: &Store,
         template: &FlatPair<u64>,
         precompile: bool,
+        match_budget: MatchBudget,
         limits: &mut L,
         world: &mut ObservationWorld,
     ) -> Result<Self, HistoryError> {
         let reservation = owner.reserve_graph_arena()?;
-        let mut runtime = Self::build(owner.numeric_store(), template, precompile, limits, world)?;
+        let mut runtime = Self::build(owner.numeric_store(), template, precompile, match_budget, limits, world)?;
         runtime._graph_reservation = Some(reservation);
         Ok(runtime)
     }
@@ -578,7 +600,8 @@ impl RuleRuntime {
     ) -> Result<Self, HistoryError> {
         proof! { reveal(constructor_result); }
         NodeBudget::new(limits.rlimit()).spend(template.regexes.len() as u64)?;
-        Self::build(store, template, precompile, limits, world)
+        let budget = MatchBudget::PerCall { cost: crate::compile::match_cost(template) };
+        Self::build(store, template, precompile, budget, limits, world)
     }
 
     #[verus_spec(result => ensures constructor_result(result, *store, *template),
@@ -590,6 +613,7 @@ impl RuleRuntime {
         store: &Arc<HistoryStore>,
         template: &FlatPair<u64>,
         precompile: bool,
+        match_budget: MatchBudget,
         limits: &mut L,
         world: &mut ObservationWorld,
     ) -> Result<Self, HistoryError> {
@@ -624,11 +648,16 @@ impl RuleRuntime {
         }
         #[cfg(not(feature = "cache"))]
         let _ = precompile;
+        proof! {
+            crate::compile::verify::lemma_source_primitives_len(*template, template.tests@.len());
+            vstd::set_lib::lemma_len_subset(progress::root_primitives(pair), crate::compile::verify::source_primitives(*template));
+        }
         let cursors = CursorCache::new(limits, world)?;
         // The expression macro also supplies the ghost field during Verus's erased Rust check.
         let runtime = Self {
             pair,
             cursors,
+            match_budget,
             #[cfg(feature = "bench-cursor-cache")]
             skip_cursor_cache: false,
             store: Arc::clone(store),
@@ -897,16 +926,20 @@ impl RuleRuntime {
                 }
             }
         }
-        let result = staged.advance(
-            &mut self.pair,
-            stored.as_slice(),
-            bindings,
-            target_len,
-            batch_size,
-            prior,
-            limits,
-            world,
-        );
+        let rlimit = match self.match_budget {
+            MatchBudget::Fixed(limit) => limit,
+            MatchBudget::PerCall { cost } => match_rlimit(cost, limits.rlimit()),
+        };
+        let events = stored.as_slice();
+        let result = if rlimit.is_some() {
+            staged.advance::<true, L>(
+                &mut self.pair, events, bindings, target_len, batch_size, prior, rlimit, limits, world,
+            )
+        } else {
+            staged.advance::<false, L>(
+                &mut self.pair, events, bindings, target_len, batch_size, prior, None, limits, world,
+            )
+        };
         proof! {
             lemma_cursor_cache_frame(entry, self.pair, entry_cursors, self.snapshots@);
             if result is Err {
@@ -1080,7 +1113,7 @@ impl BatchCursor {
                 (*old(pair)).store.graph(), bindings@,
                 old(pair).root@, history_store::store::verify::events_view(events@).take(target_len as int)),
     )]
-    pub(crate) fn advance<L: Limits>(
+    pub(crate) fn advance<const METER: bool, L: Limits>(
         &mut self,
         pair: &mut CompiledPair,
         events: &[Event],
@@ -1088,6 +1121,7 @@ impl BatchCursor {
         target_len: usize,
         batch_size: usize,
         prior: Option<(usize, RegexId)>,
+        rlimit: Option<u64>,
         limits: &mut L,
         world: &mut ObservationWorld,
     ) -> KernelResult<Option<bool>> {
@@ -1114,7 +1148,7 @@ impl BatchCursor {
         proof! {
             assert(history_store::store::verify::events_view(recent@) =~= history.subrange(split as int, hi as int));
         }
-        let middle = pair.fold(self.residual, recent, bindings, limits, world)?;
+        let middle = pair.fold::<METER, L>(self.residual, recent, bindings, rlimit, limits, world)?;
         let residual = if let Some((p, cached)) = prior {
             proof_decl! { let ghost after_recent = *pair; }
             let out = if middle == pair.root {
@@ -1129,7 +1163,7 @@ impl BatchCursor {
                 proof! {
                     assert(history_store::store::verify::events_view(older@) =~= history.subrange(0, p as int));
                 }
-                pair.fold(middle, older, bindings, limits, world)?
+                pair.fold::<METER, L>(middle, older, bindings, rlimit, limits, world)?
             };
             proof! {
                 if middle != after_recent.root {
@@ -1165,6 +1199,7 @@ impl BatchCursor {
         };
         limits.publication_checkpoint()?;
         proof! {
+            assert(crate::progress::verify::bounded(*pair, residual));
             model::lemma_graph_wf_elim(entry.store.graph());
             model::lemma_lift_regex_stable(entry.store.graph(), (*pair).store.graph(), entry.root@);
             history_algebra::lemma_batch_extends_pinned_suffix(
@@ -1230,24 +1265,24 @@ mod tests {
         store.event(&[principal, action, resource]).unwrap()
     }
 
+    struct Cap(u64);
+    impl Limits for Cap {
+        fn rlimit(&self) -> Option<u64> {
+            Some(self.0)
+        }
+        fn checkpoint(&mut self) -> Result<(), LimitError> {
+            Ok(())
+        }
+        fn publication_checkpoint(&mut self) -> Result<(), LimitError> {
+            Ok(())
+        }
+        fn enforce_memory(&mut self) -> Result<(), LimitError> {
+            Ok(())
+        }
+    }
+
     #[test]
     fn raw_template_charges_stored_constructors_not_repeated_edges() {
-        struct Cap(u64);
-        impl Limits for Cap {
-            fn rlimit(&self) -> Option<u64> {
-                Some(self.0)
-            }
-            fn checkpoint(&mut self) -> Result<(), LimitError> {
-                Ok(())
-            }
-            fn publication_checkpoint(&mut self) -> Result<(), LimitError> {
-                Ok(())
-            }
-            fn enforce_memory(&mut self) -> Result<(), LimitError> {
-                Ok(())
-            }
-        }
-
         let store = HistoryStore::new(3);
         let template = FlatPair {
             head: vec![FlatHead::Any; 3],
@@ -1325,12 +1360,13 @@ mod tests {
         let mut cursor = empty.root_cursor();
         let before = cursor;
         let error = cursor
-            .advance(
+            .advance::<false, _>(
                 &mut empty.pair,
                 &[],
                 &Bindings::new(&[0; 3]),
                 1,
                 3,
+                None,
                 None,
                 &mut Unmetered,
                 &mut ObservationWorld,
@@ -1634,6 +1670,13 @@ mod tests {
         let record = store.history_record(&history).unwrap();
         let stored = record.read();
         let mut cursor = runtime.root_cursor();
+        // The numeric API must honor a lower evaluation limit than the construction limit.
+        assert_eq!(
+            runtime.advance_cursor(&mut cursor, &Bindings::new(&[0; 3]), &stored, 2, 1,
+                &mut Cap(0), &mut ObservationWorld),
+            Err(HistoryError::Limit(LimitError::ResourceLimitExceeded { used: 0, limit: 0 }))
+        );
+        assert_eq!(cursor.consumed(), 0);
         assert_eq!(batch(&mut runtime, &mut cursor, &stored, 2, 1), None);
         assert_eq!(cursor.consumed(), 1);
         let mut resumed = runtime.resume_cursor(&Bindings::new(&[0; 3]), &stored, 2);

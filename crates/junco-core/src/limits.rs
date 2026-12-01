@@ -5,6 +5,8 @@
 
 use core::fmt;
 use core::time::Duration;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
 use vstd::prelude::{verus_spec, verus_verify};
 
 /// Errors reported by resource budgets and host observations.
@@ -121,28 +123,47 @@ pub trait Limits {
     fn charge(&mut self, _bytes: usize) -> Result<(), LimitError> {
         Ok(())
     }
+    /// One credit per normalizing smart-constructor call during rule construction.
+    fn spend_constructor(&mut self) -> Result<(), LimitError> {
+        Ok(())
+    }
 }
 
 /// Stack-local budget for one regex construction or concrete event evaluation.
 #[verus_verify]
 pub struct NodeBudget {
     limit: Option<u64>,
-    remaining: u64,
+    used: u64,
 }
 
 #[verus_verify]
 impl NodeBudget {
-    pub fn new(limit: Option<u64>) -> Self {
-        Self { limit, remaining: limit.unwrap_or(0) }
+    #[cfg(verus_keep_ghost)]
+    vstd::prelude::verus! {
+        /// Credits charged so far, saturating at `u64::MAX`.
+        pub closed spec fn used(&self) -> u64 { self.used }
+        pub closed spec fn limit(&self) -> Option<u64> { self.limit }
+        pub open spec fn within(&self) -> bool {
+            self.limit() matches Some(limit) ==> self.used() <= limit
+        }
     }
 
+    #[verus_spec(budget => ensures budget.used() == 0, budget.limit() == limit)]
+    pub fn new(limit: Option<u64>) -> Self {
+        Self { limit, used: 0 }
+    }
+
+    #[verus_spec(result => ensures
+        final(self).limit() == old(self).limit(),
+        final(self).used() == if old(self).used() + units > u64::MAX { u64::MAX }
+            else { (old(self).used() + units) as u64 },
+        result is Ok <==> final(self).within())]
     pub fn spend(&mut self, units: u64) -> Result<(), LimitError> {
+        self.used = if units > u64::MAX - self.used { u64::MAX } else { self.used + units };
         if let Some(limit) = self.limit {
-            if units > self.remaining {
-                self.remaining = 0;
+            if self.used > limit {
                 return Err(resource_limit_exceeded(limit));
             }
-            self.remaining -= units;
         }
         Ok(())
     }

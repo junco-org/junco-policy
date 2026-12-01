@@ -7,7 +7,6 @@ use crate::symbolic::{RegexDerivative, TransitionInterpret};
 use alloc::vec::Vec;
 use history_store::graph::{CanonicalStore, RuntimeKernel};
 use junco_core::kernel::*;
-use junco_core::limits::{LimitError, NodeBudget};
 use junco_core::observation::ObservationWorld;
 
 #[test]
@@ -92,31 +91,11 @@ fn interned_nodes_keep_ids_bytes_and_derivative_semantics() -> KernelResult<()> 
         transition
     );
     let atoms = CompiledPair::collect_atoms(&mut kernel, transition)?;
-    let accepted = TransitionId::interpret(
-        transition,
-        &mut kernel,
-        &atoms,
-        &[1],
-        &mut NodeBudget::new(None),
-    )?;
+    let accepted = TransitionId::interpret(transition, &mut kernel, &atoms, &[1])?;
     assert!(RegexId::nullable(accepted, &kernel)?);
 
     let compound = kernel.intern_transition(branch(and))?;
-    let mut interpret = |limit| {
-        TransitionId::interpret(
-            compound,
-            &mut kernel,
-            &atoms,
-            &[1],
-            &mut NodeBudget::new(Some(limit)),
-        )
-    };
-    // Visit If, And, atom, true, and the selected Const; combining the And is free.
-    assert_eq!(
-        interpret(4),
-        Err(LimitError::ResourceLimitExceeded { used: 4, limit: 4 }.into())
-    );
-    assert_eq!(interpret(5)?, constants.epsilon);
+    assert_eq!(TransitionId::interpret(compound, &mut kernel, &atoms, &[1])?, constants.epsilon);
     Ok(())
 }
 
@@ -151,7 +130,7 @@ fn right_derivatives_preserve_chronological_concatenation() -> KernelResult<()> 
         } else {
             core::slice::from_ref(&word)
         };
-        TransitionId::interpret(transition, store, &atoms, words, &mut NodeBudget::new(None))
+        TransitionId::interpret(transition, store, &atoms, words)
     }
 
     fn accepts_steps(
@@ -201,7 +180,7 @@ fn right_derivatives_preserve_chronological_concatenation() -> KernelResult<()> 
     })?;
     let outer = TransitionId::prepend(inner, store, &[ra])?;
     let atoms = CompiledPair::collect_atoms(store, outer)?;
-    let nested = TransitionId::interpret(outer, store, &atoms, &[], &mut NodeBudget::new(None))?;
+    let nested = TransitionId::interpret(outer, store, &atoms, &[])?;
     assert!(accepts_steps(store, cache, nested, &[b, a])?);
     assert!(!accepts_steps(store, cache, nested, &[a, b])?);
     Ok(())

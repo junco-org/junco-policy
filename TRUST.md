@@ -34,7 +34,7 @@ is not verified at all (see Unverified glue below).
 |---|---:|---:|---:|---:|---:|---:|
 | `assume_specification` | 0 | 0 | 0 | 0 | 19 | 19 |
 | `external_fn_specification` | 0 | 0 | 0 | 0 | 0 | 0 |
-| `external_body` | 0 | 14 | 44 | 0 | 4 | 62 |
+| `external_body` | 0 | 15 | 44 | 0 | 4 | 63 |
 | `external_type_specification` | 0 | 0 | 2 | 0 | 3 | 5 |
 | `external_trait_specification` | 0 | 0 | 0 | 1 | 1 | 2 |
 | `external` | 0 | 0 | 4 | 0 | 0 | 4 |
@@ -45,7 +45,7 @@ is not verified at all (see Unverified glue below).
 | `uninterp` | 0 | 9 | 21 | 0 | 3 | 33 |
 | `derived_eq_claim` | 3 | 0 | 1 | 1 | 10 | 15 |
 | `unannotated_pub_fn` | 0 | 17 | 3 | 1 | 0 | 21 |
-| **total** | **3** | **41** | **76** | **4** | **40** | **164** |
+| **total** | **3** | **42** | **76** | **4** | **40** | **165** |
 
 ## `crates/history-analysis`
 
@@ -57,9 +57,10 @@ is not verified at all (see Unverified glue below).
 
 ## `crates/history-semantics`
 
-### `external_body` (14)
+### `external_body` (15)
 
-- `crates/history-semantics/src/compiled_rule.rs:421`: `impl CompiledRule :: fn same_owner`
+- `crates/history-semantics/src/compiled_rule.rs:37`: `fn warn_match_cost`
+- `crates/history-semantics/src/compiled_rule.rs:430`: `impl CompiledRule :: fn same_owner`
 - `crates/history-semantics/src/policy/evaluate.rs:74`: `fn render_denial`
 - `crates/history-semantics/src/policy/evaluate.rs:169`: `fn unpack_policy_rule`
 - `crates/history-semantics/src/policy/rule.rs:23`: `struct PolicyRule<C>`
@@ -92,22 +93,22 @@ is not verified at all (see Unverified glue below).
 
 ### `unannotated_pub_fn` (17)
 
-- `crates/history-semantics/src/compiled_rule.rs:683`: `impl CompiledRule :: fn new_lazy`
-- `crates/history-semantics/src/compiled_rule.rs:696`: `impl CompiledRule :: fn work_counters`
-- `crates/history-semantics/src/compiled_rule.rs:700`: `impl CompiledRule :: fn work_events`
-- `crates/history-semantics/src/compiled_rule.rs:704`: `impl CompiledRule :: fn reset_work_events`
-- `crates/history-semantics/src/compiled_rule.rs:708`: `impl CompiledRule :: fn cursor_positions`
-- `crates/history-semantics/src/compiled_rule.rs:714`: `impl CompiledRule :: fn replace_graph_byte_pressure`
-- `crates/history-semantics/src/compiled_rule.rs:718`: `impl CompiledRule :: fn set_answer_checkpoint_failure`
-- `crates/history-semantics/src/progress.rs:2824`: `impl CompiledPair :: fn reset_work_events`
-- `crates/history-semantics/src/progress.rs:2828`: `impl CompiledPair :: fn work_events`
-- `crates/history-semantics/src/progress.rs:2832`: `impl CompiledPair :: fn set_answer_checkpoint_failure`
-- `crates/history-semantics/src/runtime.rs:976`: `impl RuleRuntime :: fn work_counters`
-- `crates/history-semantics/src/runtime.rs:980`: `impl RuleRuntime :: fn reset_work_events`
-- `crates/history-semantics/src/runtime.rs:984`: `impl RuleRuntime :: fn work_events`
-- `crates/history-semantics/src/runtime.rs:989`: `impl RuleRuntime :: fn cursor_positions`
-- `crates/history-semantics/src/runtime.rs:1005`: `impl RuleRuntime :: fn replace_graph_byte_pressure`
-- `crates/history-semantics/src/runtime.rs:1009`: `impl RuleRuntime :: fn set_answer_checkpoint_failure`
+- `crates/history-semantics/src/compiled_rule.rs:705`: `impl CompiledRule :: fn new_lazy`
+- `crates/history-semantics/src/compiled_rule.rs:718`: `impl CompiledRule :: fn work_counters`
+- `crates/history-semantics/src/compiled_rule.rs:722`: `impl CompiledRule :: fn work_events`
+- `crates/history-semantics/src/compiled_rule.rs:726`: `impl CompiledRule :: fn reset_work_events`
+- `crates/history-semantics/src/compiled_rule.rs:730`: `impl CompiledRule :: fn cursor_positions`
+- `crates/history-semantics/src/compiled_rule.rs:736`: `impl CompiledRule :: fn replace_graph_byte_pressure`
+- `crates/history-semantics/src/compiled_rule.rs:740`: `impl CompiledRule :: fn set_answer_checkpoint_failure`
+- `crates/history-semantics/src/progress.rs:3014`: `impl CompiledPair :: fn reset_work_events`
+- `crates/history-semantics/src/progress.rs:3018`: `impl CompiledPair :: fn work_events`
+- `crates/history-semantics/src/progress.rs:3022`: `impl CompiledPair :: fn set_answer_checkpoint_failure`
+- `crates/history-semantics/src/runtime.rs:1009`: `impl RuleRuntime :: fn work_counters`
+- `crates/history-semantics/src/runtime.rs:1013`: `impl RuleRuntime :: fn reset_work_events`
+- `crates/history-semantics/src/runtime.rs:1017`: `impl RuleRuntime :: fn work_events`
+- `crates/history-semantics/src/runtime.rs:1022`: `impl RuleRuntime :: fn cursor_positions`
+- `crates/history-semantics/src/runtime.rs:1038`: `impl RuleRuntime :: fn replace_graph_byte_pressure`
+- `crates/history-semantics/src/runtime.rs:1042`: `impl RuleRuntime :: fn set_answer_checkpoint_failure`
 - `crates/history-semantics/src/validator.rs:348`: `impl ValidatorBuilder :: fn finish_without_cursor_cache`
 
 ## `crates/history-store`
@@ -167,7 +168,7 @@ is not verified at all (see Unverified glue below).
 ### `external` (4)
 
 - `crates/history-store/src/graph.rs:530`: `impl Drop for ArenaStorage`
-- `crates/history-store/src/graph.rs:1385`: `impl core::fmt::Debug for ArenaStorage`
+- `crates/history-store/src/graph.rs:1386`: `impl core::fmt::Debug for ArenaStorage`
 - `crates/history-store/src/history/retention.rs:151`: `impl Drop for History`
 - `crates/history-store/src/limits.rs:86`: `impl Drop for GraphReservation`
 
@@ -205,9 +206,9 @@ is not verified at all (see Unverified glue below).
 
 ### `unannotated_pub_fn` (3)
 
-- `crates/history-store/src/graph.rs:1808`: `impl CanonicalStore :: fn replace_graph_byte_pressure`
-- `crates/history-store/src/graph.rs:1812`: `impl CanonicalStore :: fn charged_bytes`
-- `crates/history-store/src/graph.rs:1819`: `impl CanonicalStore :: fn table_counts`
+- `crates/history-store/src/graph.rs:1809`: `impl CanonicalStore :: fn replace_graph_byte_pressure`
+- `crates/history-store/src/graph.rs:1813`: `impl CanonicalStore :: fn charged_bytes`
+- `crates/history-store/src/graph.rs:1820`: `impl CanonicalStore :: fn table_counts`
 
 ## `crates/history-syntax`
 
@@ -253,14 +254,14 @@ is not verified at all (see Unverified glue below).
 
 ### `external_body` (4)
 
-- `crates/junco-core/src/limits.rs:152`: `fn resource_limit_exceeded`
+- `crates/junco-core/src/limits.rs:173`: `fn resource_limit_exceeded`
 - `crates/junco-core/src/observation.rs:83`: `impl ObservationWorld :: fn try_reserve_vec`
 - `crates/junco-core/src/observation.rs:97`: `impl ObservationWorld :: fn try_reserve_vec_exact`
 - `crates/junco-core/src/observation.rs:111`: `impl ObservationWorld :: fn try_reserve_words`
 
 ### `external_type_specification` (3)
 
-- `crates/junco-core/src/limits.rs:97`: `struct ExLimitError(LimitError) (opaque)`
+- `crates/junco-core/src/limits.rs:99`: `struct ExLimitError(LimitError) (opaque)`
 - `crates/junco-core/src/observation.rs:59`: `struct ExSmallVec<A: smallvec::Array>(SmallVec<A>) (opaque)`
 - `crates/junco-core/src/observation.rs:64`: `struct ExCollectionAllocErr(smallvec::CollectionAllocErr) (opaque)`
 
@@ -276,16 +277,16 @@ is not verified at all (see Unverified glue below).
 
 ### `derived_eq_claim` (10)
 
-- `crates/junco-core/src/kernel.rs:1033`: `impl PartialEqSpecImpl for $id`
-- `crates/junco-core/src/kernel.rs:1041`: `impl OrdSpecImpl for $id`
-- `crates/junco-core/src/kernel.rs:1049`: `impl PartialOrdSpecImpl for $id`
-- `crates/junco-core/src/kernel.rs:1137`: `impl PartialEqSpecImpl for super::Term`
-- `crates/junco-core/src/kernel.rs:1141`: `impl PartialEqSpecImpl for super::Primitive`
-- `crates/junco-core/src/kernel.rs:1145`: `impl PartialEqSpecImpl for TestView<'_>`
-- `crates/junco-core/src/kernel.rs:1149`: `impl PartialEqSpecImpl for RegexKindView<'_>`
-- `crates/junco-core/src/kernel.rs:1153`: `impl PartialEqSpecImpl for RegexView<'_>`
-- `crates/junco-core/src/kernel.rs:1157`: `impl PartialEqSpecImpl for TransitionView<'_>`
-- `crates/junco-core/src/kernel.rs:1184`: `impl PartialEqSpecImpl for Bindings`
+- `crates/junco-core/src/kernel.rs:1046`: `impl PartialEqSpecImpl for $id`
+- `crates/junco-core/src/kernel.rs:1054`: `impl OrdSpecImpl for $id`
+- `crates/junco-core/src/kernel.rs:1062`: `impl PartialOrdSpecImpl for $id`
+- `crates/junco-core/src/kernel.rs:1150`: `impl PartialEqSpecImpl for super::Term`
+- `crates/junco-core/src/kernel.rs:1154`: `impl PartialEqSpecImpl for super::Primitive`
+- `crates/junco-core/src/kernel.rs:1158`: `impl PartialEqSpecImpl for TestView<'_>`
+- `crates/junco-core/src/kernel.rs:1162`: `impl PartialEqSpecImpl for RegexKindView<'_>`
+- `crates/junco-core/src/kernel.rs:1166`: `impl PartialEqSpecImpl for RegexView<'_>`
+- `crates/junco-core/src/kernel.rs:1170`: `impl PartialEqSpecImpl for TransitionView<'_>`
+- `crates/junco-core/src/kernel.rs:1197`: `impl PartialEqSpecImpl for Bindings`
 
 ## Helper crates (pinned git dependencies of `history-store`)
 
