@@ -185,12 +185,12 @@ count the client theorems only):
 |---|---|
 | `-p history-syntax --no-default-features` | 80, 0 |
 | `-p history-syntax --features serde,std` | 80, 0 |
-| `-p junco-core --no-default-features` | 245, 0 |
-| `-p junco-core --features runtime,std,serde` | 335, 0 |
-| `-p history-store --no-default-features --features runtime` | 312, 0 |
-| `-p history-store --features runtime,std` | 312, 0 |
-| `-p history-semantics --no-default-features --features runtime` | 1616, 0 |
-| `-p history-semantics --features runtime,std,cache` | 1621, 0 |
+| `-p junco-core --no-default-features` | 250, 0 |
+| `-p junco-core --features runtime,std,serde` | 340, 0 |
+| `-p history-store --no-default-features --features runtime` | 342, 0 |
+| `-p history-store --features runtime,std` | 342, 0 |
+| `-p history-semantics --no-default-features --features runtime` | 1618, 0 |
+| `-p history-semantics --features runtime,std,cache` | 1623, 0 |
 | `-p history-semantics --features runtime,std,cache --test public_specs` | 19, 0 |
 | `-p history-semantics --features runtime,std,cache --test reviewer` | 9, 0 |
 | `-p history-analysis --no-default-features --features runtime` | 601, 0 |
