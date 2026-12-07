@@ -130,7 +130,7 @@ store. `Store::new(n)` leaves both unset.
   the old rule is still live. The first store to intern a byte value on a coordinate
   pays its length plus 24 bytes; reuse costs nothing. A charge beyond the graph
   budget fails with `MemoryLimitExceeded`. Independent of this budget, each
-  coordinate of the shared arity interner has a fixed 1 MiB arena.
+  coordinate of the shared arity interner has a fixed 8 MiB arena.
 - The history budget is soft. A grant is decided against the history **before**
   eviction. Committing it may remove the oldest records from that history only;
   under pressure it sheds toward 75% of the budget. A single oversized record is
