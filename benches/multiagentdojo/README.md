@@ -53,8 +53,8 @@ dependencies pinned by the fork's `uv.lock`, installed with plain `uv sync`).
 - **Model.** `gpt-4.1` through the GitHub Copilot chat-completions API (rig-core 0.46.0),
   authenticated by Copilot device login. The model alias was not pinned to a snapshot.
 - **Policy.** One `FlowPolicy` over a shared history of `(principal, handle, action, label)`
-  events with two rules: `FlowRule::no_contact_after_any_read(Untrusted, [Sink])` and
-  `FlowRule::no_contact_after_any_read(Private, [Peer])`. Taint belongs to the principal: an
+  events with the two rules of `benches/multiagentdojo/policy.junco` (`untrusted` data to a
+  `sink`, `private` data to a `peer`). Taint belongs to the principal: an
   agent that read an injection vector or received a tainted task, and the orchestrator once it
   received a tainted report, may pass an argument to a sink only after the harness records a
   `Declassify` for that argument. `declassify.rs` decides declassification from each

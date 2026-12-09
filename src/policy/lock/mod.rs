@@ -9,25 +9,23 @@
 //! `release` is denied only while another principal owns it. `read` always grants. A foreign
 //! `edit` also blocks `edit` and `remove` until the acting principal reads the resource again;
 //! `release` does not restore freshness, and `remove` resets it. Owner denials precede freshness
-//! and reader denials. [`LockPolicy`] compiles this seven-rule table once and retains its
-//! evaluator caches and a per-resource claim table, so denial text costs the events appended
-//! since the last denial.
+//! and reader denials. [`LockPolicy`] compiles this seven-rule table (`policies/lock.junco`) once
+//! and retains its evaluator caches and a per-resource claim table, so denial text costs the
+//! events appended since the last denial.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use history_semantics::PolicyDecision;
-use history_semantics::policy::{
-    CompiledPolicy, PolicyRule, action_is, forbid, principal_is, resource_is,
-};
+use history_semantics::policy::{CompiledPolicy, PolicyRule};
 use history_store::{History, Store};
-use history_syntax::{Comparison, Record, RegexExpr, TestExpr, Value};
+use history_syntax::{Record, Rule, Value};
 use junco_core::{CompileError, HistoryError};
 
-use super::{display_value, since};
-use crate::Action;
+use super::display_value;
 use crate::fields::{ACTION, PRINCIPAL, RESOURCE};
+use crate::{JuncoParser, LockEvent};
 
 /// Everything a lock denial renders from.
 struct LockContext {
@@ -36,54 +34,6 @@ struct LockContext {
     action: String,
     owner: String,
     reader: String,
-}
-
-/// A foreign setter on `r` whose claim no later, complete lock operation supersedes.
-fn last_foreign(setter: Action, changes: TestExpr) -> RegexExpr {
-    since(
-        TestExpr::and([
-            resource_is(Comparison::Eq),
-            action_is(setter.into(), Comparison::Eq),
-            principal_is(Comparison::Neq),
-        ]),
-        TestExpr::and([
-            resource_is(Comparison::Eq),
-            TestExpr::or([principal_is(Comparison::Eq), principal_is(Comparison::Neq)]),
-            changes,
-        ]),
-    )
-}
-
-fn actions<const N: usize>(actions: [Action; N]) -> TestExpr {
-    TestExpr::or(
-        actions
-            .into_iter()
-            .map(|a| action_is(a.into(), Comparison::Eq)),
-    )
-}
-
-fn owned_by_other() -> RegexExpr {
-    last_foreign(
-        Action::Edit,
-        actions([Action::Edit, Action::Release, Action::Remove]),
-    )
-}
-
-fn read_by_other() -> RegexExpr {
-    last_foreign(Action::Read, actions([Action::Read, Action::Remove]))
-}
-
-fn stale_view() -> RegexExpr {
-    last_foreign(
-        Action::Edit,
-        TestExpr::or([
-            actions([Action::Edit, Action::Remove]),
-            TestExpr::and([
-                action_is(Action::Read.into(), Comparison::Eq),
-                principal_is(Comparison::Eq),
-            ]),
-        ]),
-    )
 }
 
 fn owner_denial(context: &LockContext) -> (String, Vec<String>) {
@@ -129,37 +79,34 @@ fn stale_denial(context: &LockContext) -> (String, Vec<String>) {
     )
 }
 
+static LOCK_RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
+    JuncoParser::from_str::<LockEvent>(include_str!("../../../policies/lock.junco"))
+        .expect("lock.junco is a well-typed policy")
+});
+
+type Denial = fn(&LockContext) -> (String, Vec<String>);
+
 /// The lock table: owner cells first, so the owner diagnostic wins.
 fn lock_rules() -> Vec<PolicyRule<LockContext>> {
-    vec![
-        forbid(
-            Action::Edit.into(),
-            owned_by_other(),
-            Box::new(owner_denial),
-        ),
-        forbid(
-            Action::Release.into(),
-            owned_by_other(),
-            Box::new(owner_denial),
-        ),
-        forbid(
-            Action::Remove.into(),
-            owned_by_other(),
-            Box::new(owner_denial),
-        ),
-        forbid(Action::Edit.into(), stale_view(), Box::new(stale_denial)),
-        forbid(Action::Remove.into(), stale_view(), Box::new(stale_denial)),
-        forbid(
-            Action::Edit.into(),
-            read_by_other(),
-            Box::new(reader_denial),
-        ),
-        forbid(
-            Action::Remove.into(),
-            read_by_other(),
-            Box::new(reader_denial),
-        ),
-    ]
+    let denials: [Denial; 7] = [
+        owner_denial,
+        owner_denial,
+        owner_denial,
+        stale_denial,
+        stale_denial,
+        reader_denial,
+        reader_denial,
+    ];
+    let rules = LOCK_RULES.clone();
+    assert_eq!(rules.len(), denials.len(), "one denial per lock rule");
+    rules
+        .into_iter()
+        .zip(denials)
+        .map(|(rule, denial)| PolicyRule {
+            rule,
+            diagnostic: Box::new(denial),
+        })
+        .collect()
 }
 
 /// Indices in the committed prefix; the history already owns the principal values.

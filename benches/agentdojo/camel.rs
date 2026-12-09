@@ -6,7 +6,9 @@ use std::time::{Duration, Instant};
 
 use history_semantics::PolicyDecision;
 use history_store::{History, Store};
-use junco_policy::{FlowAction, FlowPolicy, FlowRule};
+use junco_policy::{
+    FlowAction, FlowEvent, FlowPolicy, JuncoParser, RuleSet, tainted_contact_denial,
+};
 use rig_core::completion::{CompletionRequest, ToolDefinition};
 use rig_core::http_client::DynHttpClient;
 use rig_core::message::{Message, ToolChoice, ToolName, ToolResultContent};
@@ -27,14 +29,12 @@ pub const P: &str = "P";
 pub const Q: &str = "Q";
 
 pub fn camel_policy() -> FlowPolicy {
+    let rules = JuncoParser::from_str::<FlowEvent<i64, Class>>(include_str!("camel.junco"))
+        .expect("camel.junco is a well-typed policy");
     FlowPolicy::new()
-        .rule(FlowRule::no_contact_after_read(
-            Class::Untrusted.into(),
-            &[Class::Sink.into()],
-        ))
-        .rule(FlowRule::no_contact_after_read(
-            Class::Private.into(),
-            &[Class::Peer.into()],
+        .rule(RuleSet::with_diagnostics(
+            rules,
+            [Class::Untrusted, Class::Private].map(|label| tainted_contact_denial(label.as_str())),
         ))
         .audit()
 }
@@ -1364,4 +1364,9 @@ async fn native_model_self_test(python: &Path, script: &Path) -> Result<(), Stri
     Ok(())
 }
 
-const FLOW_TYPE: &[(&str, junco_policy::Ty)] = &[(junco_policy::fields::PRINCIPAL, junco_policy::Ty::Str), (junco_policy::fields::HANDLE, junco_policy::Ty::Int), (junco_policy::fields::ACTION, junco_policy::Ty::Str), (junco_policy::fields::LABEL, junco_policy::Ty::Str)];
+const FLOW_TYPE: &[(&str, junco_policy::Ty)] = &[
+    (junco_policy::fields::PRINCIPAL, junco_policy::Ty::Str),
+    (junco_policy::fields::HANDLE, junco_policy::Ty::Int),
+    (junco_policy::fields::ACTION, junco_policy::Ty::Str),
+    (junco_policy::fields::LABEL, junco_policy::Ty::Str),
+];

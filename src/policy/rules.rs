@@ -5,7 +5,7 @@ use std::fmt::{self, Display};
 
 use history_semantics::{PolicyDecision, TracePolicy, TraceRule};
 use history_store::History;
-use history_syntax::{Head, MAX_ARITY, Pattern, Record};
+use history_syntax::{Head, MAX_ARITY, Pattern, Record, Rule, RuleMode};
 use junco_core::HistoryError;
 
 /// One refused event, with the violated rule's explanation.
@@ -39,6 +39,45 @@ impl RuleSet {
     /// Collects a constructor's ordered trace rules.
     pub const fn new(rules: Vec<TraceRule>) -> Self {
         Self { rules }
+    }
+
+    /// Pairs `rules` with `diagnostics` in order.
+    ///
+    /// # Panics
+    /// Panics if the counts differ.
+    pub fn with_diagnostics<D>(rules: Vec<Rule>, diagnostics: impl IntoIterator<Item = D>) -> Self
+    where
+        D: Fn(&Record) -> (String, Vec<String>) + Send + Sync + 'static,
+    {
+        let diagnostics: Vec<D> = diagnostics.into_iter().collect();
+        assert_eq!(rules.len(), diagnostics.len(), "one diagnostic per rule");
+        Self::new(
+            rules
+                .into_iter()
+                .zip(diagnostics)
+                .map(|(rule, diagnostic)| TraceRule::new(rule, diagnostic))
+                .collect(),
+        )
+    }
+}
+
+/// Each rule gets the generic diagnostic `"{event} violates a forbid rule"` (or `require`).
+impl From<Vec<Rule>> for RuleSet {
+    fn from(rules: Vec<Rule>) -> Self {
+        Self::new(
+            rules
+                .into_iter()
+                .map(|rule| {
+                    let mode = match rule.mode {
+                        RuleMode::Forbid => "forbid",
+                        RuleMode::Require => "require",
+                    };
+                    TraceRule::new(rule, move |event| {
+                        (format!("{event} violates a {mode} rule"), Vec::new())
+                    })
+                })
+                .collect(),
+        )
     }
 }
 

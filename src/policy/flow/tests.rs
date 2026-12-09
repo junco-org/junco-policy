@@ -1,10 +1,12 @@
 use std::{slice::from_ref, sync::Arc};
 
 use history_store::{History, Store};
-use history_syntax::{Record, RegexExpr, Ty};
+use history_syntax::Ty;
 use junco_core::HistoryError;
 
 use super::*;
+use crate::fields::ACTION;
+use crate::{JuncoParser, RuleSet};
 
 fn event(principal: &str, handle: &str, action: FlowAction, label: &str) -> Record {
     Record::new([
@@ -17,8 +19,13 @@ fn event(principal: &str, handle: &str, action: FlowAction, label: &str) -> Reco
 
 fn store(handle: Ty) -> Arc<Store> {
     Arc::new(
-        Store::new(&[(PRINCIPAL, Ty::Str), (HANDLE, handle), (ACTION, Ty::Str), (LABEL, Ty::Str)])
-            .unwrap(),
+        Store::new(&[
+            (PRINCIPAL, Ty::Str),
+            (HANDLE, handle),
+            (ACTION, Ty::Str),
+            (LABEL, Ty::Str),
+        ])
+        .unwrap(),
     )
 }
 
@@ -26,18 +33,19 @@ fn history(events: &[Record]) -> History {
     History::from_events(store(Ty::Str), events.iter().cloned()).unwrap()
 }
 
+/// Every rule of `source` denies a contact tainted by `untrusted` data.
+fn flow(source: &str) -> FlowPolicy {
+    let rules = JuncoParser::from_str::<FlowEvent>(source).unwrap();
+    let denials = vec![tainted_contact_denial("untrusted"); rules.len()];
+    FlowPolicy::new().rule(RuleSet::with_diagnostics(rules, denials))
+}
+
 fn policy() -> FlowPolicy {
-    FlowPolicy::new().rule(FlowRule::no_contact_after_read(
-        "untrusted".into(),
-        &["sink".into()],
-    ))
+    flow(include_str!("../../../policies/flow.junco"))
 }
 
 fn policy_any() -> FlowPolicy {
-    FlowPolicy::new().rule(FlowRule::no_contact_after_any_read(
-        "untrusted".into(),
-        &["sink".into()],
-    ))
+    flow(include_str!("../../../policies/flow_any.junco"))
 }
 
 fn paper_history() -> History {
@@ -152,9 +160,9 @@ fn receiving_tainted_data_again_restores_taint_for_each_sink() {
         event("B", "$2", FlowAction::Declassify, "untrusted"),
         event("B", "$2", FlowAction::Receive, "untrusted"),
     ]);
-    let policy = FlowPolicy::new().rule(FlowRule::no_contact_after_read(
-        "untrusted".into(),
-        &["sink".into(), "peer".into()],
+    let policy = flow(&format!(
+        "{}forbid (p, v, contact, \"peer\") => tainted\n",
+        include_str!("../../../policies/flow.junco")
     ));
     for sink in ["sink", "peer"] {
         let candidate = event("B", "$2", FlowAction::Contact, sink);
@@ -170,18 +178,11 @@ fn receiving_tainted_data_again_restores_taint_for_each_sink() {
 
 #[test]
 fn trace_rules_keep_the_callers_custom_diagnostic() {
-    let rule = RuleSet::new(vec![TraceRule::new(
-        Rule::new(
-            RuleMode::Forbid,
-            Head::new([
-                (PRINCIPAL, Pattern::variable("p")),
-                (HANDLE, Pattern::variable("v")),
-                (ACTION, Pattern::constant(FlowAction::Contact)),
-                (LABEL, Pattern::constant("sink")),
-            ]),
-            RegexExpr::all(),
-        ),
-        |event: &Record| {
+    let rules =
+        JuncoParser::from_str::<FlowEvent>("forbid (_p, _v, contact, \"sink\") => any").unwrap();
+    let rule = RuleSet::with_diagnostics(
+        rules,
+        [|event: &Record| {
             (
                 format!(
                     "{} cannot contact this sink",
@@ -189,8 +190,8 @@ fn trace_rules_keep_the_callers_custom_diagnostic() {
                 ),
                 vec![],
             )
-        },
-    )]);
+        }],
+    );
     let policy = FlowPolicy::new().rule(rule);
     let history = history(&[]);
     let candidate = event("B", "$2", FlowAction::Contact, "sink");
@@ -207,16 +208,19 @@ fn trace_rules_keep_the_callers_custom_diagnostic() {
 fn custom_flow_rules_report_the_violated_mode_and_candidate() {
     let history = History::new(Arc::new(Store::new(&[(ACTION, Ty::Str)]).unwrap())).unwrap();
     let candidate = Record::new([(ACTION, FlowAction::Contact.into())]);
-    for (mode, tail) in [
-        (RuleMode::Forbid, RegexExpr::all()),
-        (RuleMode::Require, RegexExpr::empty()),
+    #[derive(Junco)]
+    struct Contact {
+        action: FlowAction,
+    }
+    for (source, mode) in [
+        ("forbid (contact) => any", "forbid"),
+        ("require (contact) => none", "require"),
     ] {
-        let head = Head::new([(ACTION, Pattern::constant(FlowAction::Contact))]);
-        let policy = FlowPolicy::new().rule(FlowRule::custom(Rule::new(mode, head, tail)));
+        let policy = FlowPolicy::new().rule(JuncoParser::from_str::<Contact>(source).unwrap());
         let denial = policy.decide(&history, &candidate).unwrap();
         assert_eq!(
             denial.failed_precondition,
-            format!("{candidate} violates a custom {mode:?} rule")
+            format!("{candidate} violates a {mode} rule")
         );
         assert!(denial.allowed_fixes.is_empty());
     }
@@ -262,18 +266,17 @@ fn sparse_records_are_rejected() {
             (LABEL, label.into()),
         ])
     };
-    let mut history = History::from_events(
-        store(Ty::Int),
-        [observation(FlowAction::Read, "untrusted")],
-    )
-    .unwrap();
+    let mut history =
+        History::from_events(store(Ty::Int), [observation(FlowAction::Read, "untrusted")]).unwrap();
     let declassify = Record::new([
         (ACTION, FlowAction::Declassify.into()),
         (LABEL, "untrusted".into()),
     ]);
     assert_eq!(
         history.push(declassify).unwrap_err(),
-        HistoryError::MissingField { field: PRINCIPAL.into() }
+        HistoryError::MissingField {
+            field: PRINCIPAL.into()
+        }
     );
     let denied = policy
         .decide(&history, &observation(FlowAction::Contact, "sink"))
@@ -288,7 +291,10 @@ fn sparse_records_are_rejected() {
         (LABEL, "sink".into()),
     ]);
     assert_eq!(
-        policy.decide(&history, &no_handle).unwrap().failed_precondition,
+        policy
+            .decide(&history, &no_handle)
+            .unwrap()
+            .failed_precondition,
         "policy failed: field handle is missing from the record"
     );
 }

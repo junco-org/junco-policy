@@ -1,0 +1,27 @@
+// Ownership locks over LockEvent { principal, action, resource }.
+// Each tail: a foreign setter on r that no later lock operation on r supersedes.
+// `principal == p || principal != p` holds exactly when the event names a principal.
+
+let owned_by_other =
+    any . [resource == r && action == edit && principal != p]
+        . !(any . [resource == r && (principal == p || principal != p)
+                   && (action == edit || action == release || action == remove)] . any)
+
+let stale_view =
+    any . [resource == r && action == edit && principal != p]
+        . !(any . [resource == r && (principal == p || principal != p)
+                   && ((action == edit || action == remove) || (action == read && principal == p))] . any)
+
+let read_by_other =
+    any . [resource == r && action == read && principal != p]
+        . !(any . [resource == r && (principal == p || principal != p)
+                   && (action == read || action == remove)] . any)
+
+// Owner rules first: the first violated rule supplies the diagnostic.
+forbid (p, edit, r) => owned_by_other
+forbid (p, release, r) => owned_by_other
+forbid (p, remove, r) => owned_by_other
+forbid (p, edit, r) => stale_view
+forbid (p, remove, r) => stale_view
+forbid (p, edit, r) => read_by_other
+forbid (p, remove, r) => read_by_other

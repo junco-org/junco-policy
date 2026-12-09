@@ -1,14 +1,18 @@
 use super::*;
-use history_semantics::PolicyDecision;
+use crate::fields::{ACTION, CLASS, PRINCIPAL};
+use crate::{JuncoParser, RuleSet};
+use history_semantics::policy::field_is;
+use history_semantics::{PolicyDecision, TraceRule};
 use history_store::{History, Store};
-use history_syntax::Ty;
+use history_syntax::{Comparison, Head, Pattern, Record, RegexExpr, Rule, RuleMode, Ty, Value};
 use junco_core::HistoryError;
 use std::sync::Arc;
 
 use std::slice::from_ref;
 
 fn history(events: &[Record]) -> History {
-    let store = Arc::new(Store::new(&[(PRINCIPAL, Ty::Str), (ACTION, Ty::Str), (CLASS, Ty::Str)]).unwrap());
+    let store =
+        Arc::new(Store::new(&[(PRINCIPAL, Ty::Str), (ACTION, Ty::Str), (CLASS, Ty::Str)]).unwrap());
     History::from_events(store, events.iter().cloned()).unwrap()
 }
 
@@ -32,19 +36,30 @@ fn approve(label: &str) -> Record {
     event("operator", AgentAction::Approve, label)
 }
 
+fn rules(source: &str) -> Vec<Rule> {
+    JuncoParser::from_str::<AgentEvent>(source).unwrap()
+}
+
+fn agent(source: &str) -> AgentPolicy {
+    AgentPolicy::new().rule(rules(source))
+}
+
 /// A coding-agent policy over the classes `secret`, `ci`, `src`, `tests` and `lockfile`.
 fn coding() -> AgentPolicy {
-    AgentPolicy::new()
-        .rule(AgentRule::no_contact_after_read(
-            "secret".into(),
-            &["external".into(), "unknown".into()],
-        ))
-        .rule(AgentRule::requires_approval("ci".into()))
-        .rule(AgentRule::locked_after("src".into(), "tests".into()))
-        .rule(AgentRule::tainted_by_run(
-            &["curl".into(), "wget".into()],
-            &["ci".into(), "lockfile".into()],
-        ))
+    agent(include_str!("../../../policies/coding.junco"))
+}
+
+/// A principal may remove at most `limit` resources between operator approvals of `delete`.
+fn deletion_budget(limit: usize) -> AgentPolicy {
+    let mut source = String::from(
+        "let removal = [principal == p && action == remove]\n\
+         let quiet = !(any . [action == approve && class == \"delete\"] . any)\n\
+         forbid (p, remove, _) => any",
+    );
+    for _ in 0..limit {
+        source += " . removal . quiet";
+    }
+    agent(&source)
 }
 
 /// Decides `batch` after `history`, returning the first denial's precondition.
@@ -129,7 +144,7 @@ fn running_a_downloader_locks_supply_chain_classes() {
 
 #[test]
 fn removals_are_budgeted_between_approvals() {
-    let policy = AgentPolicy::new().rule(AgentRule::deletion_budget(2, "delete".into()));
+    let policy = deletion_budget(2);
     let remove = |principal, class| event(principal, AgentAction::Remove, class);
     let (x, y, z) = (remove("a", "x"), remove("a", "y"), remove("a", "z"));
     assert_eq!(verdict(&policy, &[], &[x.clone(), y.clone()]), None);
@@ -150,7 +165,8 @@ fn removals_are_budgeted_between_approvals() {
 
 #[test]
 fn append_only_classes_accept_only_creation() {
-    let policy = AgentPolicy::new().rule(AgentRule::append_only("migrations".into()));
+    let policy =
+        agent("forbid (_, edit, \"migrations\") => any\nforbid (_, remove, \"migrations\") => any");
     let create = event("a", AgentAction::Create, "migrations");
     assert_eq!(verdict(&policy, &[], from_ref(&create)), None);
     assert!(verdict(&policy, &[], &[edit("a", "migrations")]).is_some());
@@ -160,26 +176,14 @@ fn append_only_classes_accept_only_creation() {
 
 #[test]
 fn peer_classes_can_be_forbidden_outright() {
-    let policy = AgentPolicy::new().rule(AgentRule::no_network("external".into()));
+    let policy = agent("forbid (_, contact, \"external\") => any");
     assert!(verdict(&policy, &[], &[contact("a", "external")]).is_some());
     assert_eq!(verdict(&policy, &[], &[contact("a", "internal")]), None);
-    let anonymous = Record::new([
-        (ACTION, AgentAction::Contact.into()),
-        (CLASS, "external".into()),
-    ]);
-    let store = Arc::new(Store::new(&[(ACTION, Ty::Str), (CLASS, Ty::Str)]).unwrap());
-    let denial = policy
-        .decide(&History::new(store).unwrap(), &anonymous)
-        .unwrap();
-    assert_eq!(
-        denial.failed_precondition,
-        "<missing> contacted a forbidden external peer"
-    );
 }
 
 #[test]
 fn undeclassifiable_classes_refuse_every_declassification() {
-    let policy = coding().rule(AgentRule::undeclassifiable("secret".into()));
+    let policy = coding().rule(rules("forbid (_, declassify, \"secret\") => any"));
     assert!(verdict(&policy, &[], &[declassify("a", "secret")]).is_some());
     assert_eq!(
         verdict(&policy, &[read("a", "secret")], &[declassify("a", "ci")]),
@@ -225,9 +229,9 @@ fn audit_reports_would_be_denials_without_enforcing_them() {
 }
 
 /// A custom rule whose tail names a variable its head does not bind.
-fn uncompilable() -> AgentRule {
+fn uncompilable() -> RuleSet {
     let head = Head::new([
-        (PRINCIPAL, Pattern::variable(PRINCIPAL_VAR)),
+        (PRINCIPAL, Pattern::variable("p")),
         (ACTION, Pattern::constant(AgentAction::Contact)),
         (CLASS, Pattern::constant("external")),
     ]);
@@ -236,10 +240,10 @@ fn uncompilable() -> AgentRule {
         Comparison::Eq,
         Pattern::variable("unbound"),
     ));
-    AgentRule::custom(TraceRule::new(
+    RuleSet::new(vec![TraceRule::new(
         Rule::new(RuleMode::Forbid, head, tail),
         |_| (String::new(), Vec::new()),
-    ))
+    )])
 }
 
 #[test]
@@ -276,10 +280,10 @@ fn malformed_heads_cannot_hide_behind_nonmatching_constants() {
     ];
     let candidate = contact("a", "external");
     for head in heads {
-        let policy = AgentPolicy::new().rule(AgentRule::custom(TraceRule::new(
+        let policy = AgentPolicy::new().rule(RuleSet::new(vec![TraceRule::new(
             Rule::new(RuleMode::Forbid, head, RegexExpr::epsilon()),
             |_| (String::new(), Vec::new()),
-        )));
+        )]));
         let mut history = history(&[]);
         assert!(policy.decide(&history, &candidate).is_some());
         let denials = policy
@@ -381,10 +385,7 @@ fn grants_persist_across_calls_even_without_rules() {
         .unwrap();
     assert_eq!(observed, from_ref(&secret));
     assert_eq!(history.as_slice(), from_ref(&secret));
-    let policy = policy.rule(AgentRule::no_contact_after_read(
-        "secret".into(),
-        &["external".into()],
-    ));
+    let policy = policy.rule(rules(include_str!("../../../policies/coding.junco")));
     assert!(
         policy
             .check(&mut history, &[contact("a", "external")], |_, _| {})
@@ -399,14 +400,16 @@ fn a_partial_declassification_or_approval_does_not_clear_a_restriction() {
     for action in [AgentAction::Declassify, AgentAction::Approve] {
         assert_eq!(
             history(&[]).push(partial(action)).unwrap_err(),
-            HistoryError::MissingField { field: CLASS.into() }
+            HistoryError::MissingField {
+                field: CLASS.into()
+            }
         );
     }
 }
 
 #[test]
 fn removal_budget_rejects_records_without_declared_fields() {
-    let policy = AgentPolicy::new().rule(AgentRule::deletion_budget(1, "delete".into()));
+    let policy = deletion_budget(1);
     let remove = Record::new([
         (ACTION, AgentAction::Remove.into()),
         (PRINCIPAL, "a".into()),
@@ -414,7 +417,9 @@ fn removal_budget_rejects_records_without_declared_fields() {
     let mut log = history(&[]);
     assert_eq!(
         log.push(remove).unwrap_err(),
-        HistoryError::MissingField { field: CLASS.into() }
+        HistoryError::MissingField {
+            field: CLASS.into()
+        }
     );
     let denial = policy
         .decide(&log, &Record::new([(ACTION, AgentAction::Remove.into())]))

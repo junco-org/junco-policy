@@ -14,7 +14,7 @@ use history_syntax::{
 };
 use junco_core::Request;
 use junco_policy::{
-    Action,
+    Action, JuncoParser, LockEvent,
     fields::{ACTION, PRINCIPAL, RESOURCE},
 };
 use std::sync::Arc;
@@ -79,21 +79,11 @@ fn prior_edit_rule(suffix: usize) -> Rule {
 }
 
 fn duplicate_remove_rule() -> Rule {
-    let matching_remove = RegexExpr::test(TestExpr::and([
-        TestExpr::atom(
-            Comparison::Eq,
-            AtomPattern::new(ACTION, Pattern::constant(Action::Remove)),
-        ),
-        TestExpr::atom(
-            Comparison::Eq,
-            AtomPattern::new(RESOURCE, Pattern::variable("target")),
-        ),
-    ]));
-    Rule::new(
-        RuleMode::Forbid,
-        head("actor", Action::Remove, "target"),
-        RegexExpr::concat([RegexExpr::all(), matching_remove, RegexExpr::all()]),
+    JuncoParser::from_str::<LockEvent<i64, i64>>(
+        "forbid (_actor, remove, target) => any . [action == remove && resource == target] . any",
     )
+    .unwrap()
+    .remove(0)
 }
 
 fn every_resource_leaf(index: usize) -> RegexExpr {
@@ -623,4 +613,8 @@ criterion_group!(
 );
 criterion_main!(benches);
 
-const LOCK_TYPE: &[(&str, junco_policy::Ty)] = &[(junco_policy::fields::PRINCIPAL, junco_policy::Ty::Int), (junco_policy::fields::ACTION, junco_policy::Ty::Str), (junco_policy::fields::RESOURCE, junco_policy::Ty::Int)];
+const LOCK_TYPE: &[(&str, junco_policy::Ty)] = &[
+    (junco_policy::fields::PRINCIPAL, junco_policy::Ty::Int),
+    (junco_policy::fields::ACTION, junco_policy::Ty::Str),
+    (junco_policy::fields::RESOURCE, junco_policy::Ty::Int),
+];

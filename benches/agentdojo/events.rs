@@ -422,4 +422,9 @@ pub(super) fn self_test() -> Result<(), String> {
     Ok(())
 }
 
-const FLOW_TYPE: &[(&str, junco_policy::Ty)] = &[(junco_policy::fields::PRINCIPAL, junco_policy::Ty::Str), (junco_policy::fields::HANDLE, junco_policy::Ty::Int), (junco_policy::fields::ACTION, junco_policy::Ty::Str), (junco_policy::fields::LABEL, junco_policy::Ty::Str)];
+const FLOW_TYPE: &[(&str, junco_policy::Ty)] = &[
+    (junco_policy::fields::PRINCIPAL, junco_policy::Ty::Str),
+    (junco_policy::fields::HANDLE, junco_policy::Ty::Int),
+    (junco_policy::fields::ACTION, junco_policy::Ty::Str),
+    (junco_policy::fields::LABEL, junco_policy::Ty::Str),
+];

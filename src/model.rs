@@ -1,10 +1,9 @@
-//! Ownership-lock action values used by the built-in policy.
+//! Ownership-lock action values and the lock record type used by the built-in policy.
 
-use core::fmt;
-use history_syntax::Value;
+use crate::Junco;
 
 /// Ownership-lock capability action.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Junco, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Action {
     /// Observe resource contents; takes the resource's read claim.
     Read,
@@ -16,26 +15,13 @@ pub enum Action {
     Remove,
 }
 
-impl Action {
-    /// String stored in a lock record's `action` field.
-    pub const fn as_str(&self) -> &'static str {
-        match self {
-            Self::Read => "read",
-            Self::Edit => "edit",
-            Self::Release => "release",
-            Self::Remove => "remove",
-        }
-    }
-}
-
-impl fmt::Display for Action {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.as_str())
-    }
-}
-
-impl From<Action> for Value {
-    fn from(action: Action) -> Self {
-        Value::str(action.as_str())
-    }
+/// One lock operation: `policies/lock.junco` is written over this record.
+#[derive(Junco, Clone, Debug, PartialEq, Eq)]
+pub struct LockEvent<P = String, R = String> {
+    /// Principal performing the operation.
+    pub principal: P,
+    /// The operation.
+    pub action: Action,
+    /// Resource operated on.
+    pub resource: R,
 }

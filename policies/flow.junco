@@ -1,0 +1,7 @@
+// CaMeL capability rule over FlowEvent { principal, handle, action, label }:
+// taint belongs to a principal's copy of a handle.
+let tainted =
+    any . [principal == p && handle == v && (action == read || action == receive) && label == "untrusted"]
+        . !(any . [principal == p && handle == v && action == declassify && label == "untrusted"] . any)
+
+forbid (p, v, contact, "sink") => tainted

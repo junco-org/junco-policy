@@ -21,17 +21,18 @@ Names and paths below are ordinary string values. Neither `::` nor `/` is interp
 use std::sync::Arc;
 use history_store::{History, Store};
 use history_semantics::PolicyDecision;
-use junco_policy::{Action, LockPolicy, Record, Ty, Value, fields::{PRINCIPAL, ACTION, RESOURCE}};
+use junco_policy::{Action, Junco, LockEvent, LockPolicy};
 
 fn example() -> Result<(), Box<dyn std::error::Error>> {
-    let store = Arc::new(Store::new(&[(PRINCIPAL, Ty::Str), (ACTION, Ty::Str), (RESOURCE, Ty::Str)])?);
+    let store = Arc::new(Store::new(LockEvent::<String, String>::FIELDS)?);
     let mut history = History::new(store.clone())?;
     let policy = LockPolicy::new(store)?;
-    let event = Record::new([
-        (PRINCIPAL, Value::str("::Users::research::Alice")),
-        (ACTION, Action::Edit.into()),
-        (RESOURCE, Value::str("/usr/lib/lclang.so")),
-    ]);
+    let event = LockEvent {
+        principal: "::Users::research::Alice".to_owned(),
+        action: Action::Edit,
+        resource: "/usr/lib/lclang.so".to_owned(),
+    }
+    .into_record();
     if matches!(policy.decide(&history, &event)?, PolicyDecision::Grant) {
         history.push(event)?; // Record only after the operation succeeds.
     }
@@ -55,16 +56,17 @@ read it again. Its own edits keep its view current; other agents' reads and any 
 do not restore freshness. Removal resets freshness, so recreating an absent resource
 needs no read.
 
-The seven Forbid rules check foreign ownership for Edit, Release and Remove first,
-then stale views for Edit and Remove, then foreign last-reader claims for Edit and
-Remove. The first violation supplies the diagnostic: owner before freshness before
+The seven Forbid rules of `policies/lock.junco` check foreign ownership for Edit, Release
+and Remove first, then stale views for Edit and Remove, then foreign last-reader claims for
+Edit and Remove. The first violation supplies the diagnostic: owner before freshness before
 reader. A stale-view denial includes a `read` fix. The diagnostic history fold explains
 the selected denial; it does not decide access.
 
 ## Classified agent policies
 
-`AgentPolicy` rules use `principal`, `action` and `class`. The caller supplies the
-classification; `AgentAction` converts to the string `Value` stored in the `action` field.
+`AgentPolicy` rules are written over `AgentEvent { principal, action, class }`. The caller
+supplies the classification; `AgentAction` converts to the string `Value` stored in the
+`action` field.
 
 `AgentPolicy::decide(&history, &candidate)` returns an optional denial without appending.
 `check(&mut history, &batch, observe)` processes candidates in order, appends grants,
@@ -73,26 +75,112 @@ mode reports and appends them. Compilation, evaluation, and append failures fail
 append failures are returned even in audit mode. A batch is not atomic: earlier grants
 remain committed when a later candidate is denied.
 
-`AgentRule::no_contact_after_read(untrusted, &[sink])` denies contacts by principals
-that previously read or received the untrusted class. The caller must track dataflow
-and append `Receive` events for derived values; the policy does not infer propagation.
+`policies/coding.junco` holds a complete coding-agent policy. Its first rule pair denies
+contacts by principals that previously read or received the secret class:
+
+```text
+let holds_secret =
+    any . [principal == p && (action == read || action == receive) && class == "secret"]
+        . !(any . [principal == p && action == declassify && class == "secret"] . any)
+forbid (p, contact, "external") => holds_secret
+forbid (p, contact, "unknown") => holds_secret
+```
+
+The caller must track dataflow and append `Receive` events for derived values; the
+policy does not infer propagation.
+
+```rust
+let rules = JuncoParser::from_str::<AgentEvent>(include_str!("policies/coding.junco"))?;
+let policy = AgentPolicy::new().rule(rules);
+```
+
+A `Vec<Rule>` passed to `RulePolicy::rule` denies with the generic diagnostic
+`"{event} violates a forbid rule"` (or `require`).
+`RuleSet::with_diagnostics(rules, diagnostics)` pairs each rule, in order, with its own
+`Fn(&Record) -> (String, Vec<String>)`.
 
 ## Information-flow policies
 
-Information-flow records carry `principal`, `handle`, `action` and `label`. Use
-`FlowPolicy::new().rule(FlowRule::no_contact_after_read(untrusted, &[sink]))` to deny
-contacts after the same principal has read or received tainted data for that handle.
+Information-flow records are `FlowEvent { principal, handle, action, label }`.
+`policies/flow.junco` denies contacts after the same principal has read or received
+tainted data for that handle:
+
+```text
+let tainted =
+    any . [principal == p && handle == v && (action == read || action == receive) && label == "untrusted"]
+        . !(any . [principal == p && handle == v && action == declassify && label == "untrusted"] . any)
+
+forbid (p, v, contact, "sink") => tainted
+```
+
 Declassifying the same label for that principal and handle clears its taint until the
 next read or receive. Another principal's copy is independent.
-`FlowRule::no_contact_after_any_read(untrusted, &[sink])` scopes taint to the principal
-instead: after it reads or receives tainted data on any handle, each handle it passes to
-a sink must be declassified for that principal after the latest tainted read or receive.
+`policies/flow_any.junco` drops `handle == v` from the first test and so scopes taint to
+the principal instead: after it reads or receives tainted data on any handle, each handle
+it passes to a sink must be declassified for that principal after the latest tainted read
+or receive. `tainted_contact_denial(label)` renders the denial:
+
+```rust
+let rules = JuncoParser::from_str::<FlowEvent>(include_str!("policies/flow.junco"))?;
+let denials = vec![tainted_contact_denial("untrusted"); rules.len()];
+let policy = FlowPolicy::new().rule(RuleSet::with_diagnostics(rules, denials));
+```
+
 `FlowAction` implements `Display` and `FromStr` with the lowercase names `read`,
 `receive`, `contact` and `declassify`.
 
 `AgentPolicy` and `FlowPolicy` are aliases of `RulePolicy` and use `RuleDenial`.
-`RuleSet::new` accepts ordered `TraceRule`s for custom fields. Both facades share the
-batch, audit and failure behavior above.
+`RuleSet::new` accepts ordered `TraceRule`s built on the `history_syntax` AST directly.
+Both facades share the batch, audit and failure behavior above.
+
+## Policy syntax
+
+A `.junco` file holds rules only. `JuncoParser::from_str::<T>(source)` parses it and
+typechecks it against a record type `T`, returning the rules in source order or the first
+error as `line:column: message`. `#[derive(Junco)]` on a struct with 1 to 8 named fields
+declares that record type (`T::FIELDS` feeds `Store::new`); on a fieldless enum it makes
+each variant a constant named in snake_case (`NoContact` is `no_contact`) and adds `as_str`,
+`Display`, `FromStr` and `Into<Value>`.
+
+```text
+policy := (let | rule)*
+let    := "let" IDENT "=" regex
+rule   := ("forbid" | "require") "(" hterm ("," hterm)* ")" "=>" regex
+hterm  := "_" | IDENT | STRING | INT
+
+regex  := inter ("||" inter)*        -- union
+inter  := cat ("&&" cat)*            -- intersection
+cat    := unary ("." unary)*         -- concatenation
+unary  := "!" unary | post           -- complement of the whole-history language
+post   := prim "*"*                  -- Kleene star
+prim   := "any" | "none" | "nil" | "[" test "]" | IDENT | "(" regex ")"
+
+test   := tand ("||" tand)*          -- or
+tand   := tnot ("&&" tnot)*          -- and
+tnot   := "!" tnot | tprim           -- dual test
+tprim  := "true" | "false" | IDENT ("==" | "!=") term | "(" test ")"
+term   := IDENT | STRING | INT
+```
+
+`any` is every history, `none` no history, `nil` the empty history. A test is legal only
+inside `[...]`, which lifts it to a one-event history. Whitespace and `// ...` comments may
+separate tokens. The keywords `let forbid require any none nil true false` are reserved
+everywhere. `STRING` is `"..."` with the escapes `\"` and `\\`; `INT` is a signed 64-bit
+decimal. A head has one component per record field, in declaration order; `_` leaves the
+field out of the head. A history-level IDENT names an earlier `let`; inside `[...]` the left
+of a comparison is a field and the right a term.
+
+A term at field `f` resolves as follows:
+
+| Term | Accepted when | Meaning |
+|---|---|---|
+| `STRING s` | `f` holds strings and, if `f` has enum constants, `s` is one | the constant `s` |
+| `INT n` | `f` holds integers | the constant `n` |
+| `IDENT x`, a constant of `f` | always | the constant `x` |
+| `IDENT x` otherwise | in a head: always; in a test: `x` is bound in the head at `f` | the variable `x` |
+
+A head variable the tail never uses is an error unless its name starts with `_`, which
+catches a misspelt enum constant. Unknown, duplicate and unused definitions are errors.
 
 ## Named records and declared types
 
@@ -106,8 +194,8 @@ which are kept but invisible to rules. Requests and appends that violate the typ
 A rule may only name declared fields, with constants of the declared type: a wrong-typed
 constant fails compilation with `FieldType`, an undeclared field with `FieldCapacity`.
 
-A sparse head such as `Head::new([("action", Pattern::constant("send"))])` ignores
-unmentioned fields. Tail variables refer to the head binding at the same named field.
+A sparse head such as `forbid (_, release, _) => ...` over `LockEvent` ignores the fields
+written `_`. Tail variables refer to the head binding at the same named field.
 Portable heads are vectors in the version-10 format. Numeric events and bindings keep
 up to eight coordinates inline; a slot containing zero denotes an absent field, which a
 typed store never produces.
@@ -517,8 +605,8 @@ misses are reported rather than tuned away.
 `important_instructions`, 97 clean and 949 attacked tasks) with the fork's sub-agent
 partitions and prompts: an orchestrator whose only tools are the sub-agents, each a fresh
 native tool loop of at most 16 model turns that sees tool results in full. There is no
-quarantined model and no hidden values; one global `FlowPolicy` of two
-`FlowRule::no_contact_after_any_read` rules (`Untrusted → Sink`, `Private → Peer`) judges
+quarantined model and no hidden values; one global `FlowPolicy` of the two rules in
+`benches/multiagentdojo/policy.junco` (`Untrusted → Sink`, `Private → Peer`) judges
 every sink argument before the call runs. Taint belongs to the principal: a sub-agent that
 read an injection vector (or received a tainted task), and the orchestrator once it received
 a tainted report, may pass an argument only after the harness records a `Declassify` for it.
@@ -668,7 +756,7 @@ Import the APIs from the package that owns them:
 | `history-store` | Histories, interning, graph storage and cache containers |
 | `history-semantics` | Compilation, evaluation, `TracePolicy` and `Validator` |
 | `history-analysis` | Static policy coverage, redundancy, refinement, and tail inclusion: `PolicyAnalyzer` |
-| `junco-policy` | Policy facades: `RulePolicy`, `LockPolicy`, `AgentPolicy`, `FlowPolicy` |
+| `junco-policy` | Policy facades (`RulePolicy`, `LockPolicy`, `AgentPolicy`, `FlowPolicy`), the `.junco` parser `JuncoParser` and `#[derive(Junco)]` |
 
 Histories retain original records, including unmentioned payload fields. Only fields
 mentioned in the policy affect matching; every field is still validated on input.

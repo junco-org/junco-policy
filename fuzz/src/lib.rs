@@ -420,4 +420,8 @@ impl<'data> TraceGenerator<'data> {
     }
 }
 
-const LOCK_TYPE: &[(&str, junco_policy::Ty)] = &[(junco_policy::fields::PRINCIPAL, junco_policy::Ty::Int), (junco_policy::fields::ACTION, junco_policy::Ty::Str), (junco_policy::fields::RESOURCE, junco_policy::Ty::Int)];
+const LOCK_TYPE: &[(&str, junco_policy::Ty)] = &[
+    (junco_policy::fields::PRINCIPAL, junco_policy::Ty::Int),
+    (junco_policy::fields::ACTION, junco_policy::Ty::Str),
+    (junco_policy::fields::RESOURCE, junco_policy::Ty::Int),
+];

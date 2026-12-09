@@ -31,7 +31,7 @@ impl FromStr for Handle {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
+#[derive(junco_policy::Junco, Clone, Copy, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
 pub enum Class {
     Trusted,
     Untrusted,
@@ -41,39 +41,6 @@ pub enum Class {
     Sink,
     /// A recipient outside the readers of the data it would receive.
     Peer,
-}
-
-impl Class {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Trusted => "trusted",
-            Self::Untrusted => "untrusted",
-            Self::Private => "private",
-            Self::Sink => "sink",
-            Self::Peer => "peer",
-        }
-    }
-}
-
-impl From<Class> for Value {
-    fn from(class: Class) -> Self {
-        Self::str(class.as_str())
-    }
-}
-
-impl FromStr for Class {
-    type Err = String;
-
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        match text {
-            "trusted" => Ok(Self::Trusted),
-            "untrusted" => Ok(Self::Untrusted),
-            "private" => Ok(Self::Private),
-            "sink" => Ok(Self::Sink),
-            "peer" => Ok(Self::Peer),
-            other => Err(format!("invalid label: {other:?}")),
-        }
-    }
 }
 
 pub fn record(principal: &str, handle: Handle, action: FlowAction, label: Class) -> Record {

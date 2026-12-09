@@ -5,13 +5,13 @@ mod scenario;
 
 use history_semantics::Validator;
 use history_store::{History, Store, StoreLimits, graph::GRAPH_ARENA_BYTES};
-use history_syntax::{Head, Pattern, Record, RegexExpr, Rule, RuleMode, Ty, Value};
+use history_syntax::{Record, Rule, Ty, Value};
 use junco_core::{
     CompileError, HistoryError, Request,
     limits::{LimitError, Limits},
 };
 use junco_policy::{
-    Action,
+    Action, JuncoParser, LockEvent,
     fields::{ACTION, PRINCIPAL, RESOURCE},
 };
 use scenario::{prior_edit_rule, record};
@@ -42,12 +42,11 @@ fn unique(prefix: &str, i: usize) -> Record {
     Record::new([("value", Value::str(format!("{prefix}-{i:03}")))])
 }
 
+/// Names no field, so it also serves the one-field probe store.
 fn any_rule() -> Rule {
-    Rule::new(
-        RuleMode::Require,
-        Head::new([] as [(&str, Pattern); 0]),
-        RegexExpr::all(),
-    )
+    JuncoParser::from_str::<LockEvent<i64, i64>>("require (_, _, _) => any")
+        .unwrap()
+        .remove(0)
 }
 
 fn over(usage: usize, limit: usize) -> HistoryError {

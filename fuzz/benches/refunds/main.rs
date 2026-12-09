@@ -21,11 +21,10 @@ use dogwood_language::{
     Validator,
 };
 use history_semantics::PolicyDecision;
-use history_semantics::policy::{CompiledPolicy, PolicyRule, field_is};
+use history_semantics::policy::{CompiledPolicy, PolicyRule};
 use history_store::{History, Store};
-use history_syntax::{
-    Comparison, Head, Pattern, Record, RegexExpr, Rule, RuleMode, TestExpr, Value,
-};
+use history_syntax::{Record, Value};
+use junco_policy::JuncoParser;
 use junco_policy::fields::ACTION;
 
 fn payment(action: &str, refund: i64) -> Record {
@@ -66,23 +65,26 @@ when temporal {
 };
 "#;
 
+#[derive(junco_policy::Junco)]
+#[allow(dead_code, reason = "only the record schema is used")]
+enum Step {
+    Approve,
+    Refund,
+}
+
+#[derive(junco_policy::Junco)]
+#[allow(dead_code, reason = "only the record schema is used")]
+struct Payment {
+    action: Step,
+    refund: i64,
+}
+
 fn junco(store: Arc<Store>) -> Junco {
-    let approval = TestExpr::and([
-        field_is(ACTION, Comparison::Eq, Pattern::constant("approve")),
-        field_is("refund", Comparison::Eq, Pattern::variable("refund")),
-    ]);
-    let rule = Rule::new(
-        RuleMode::Require,
-        Head::new([
-            (ACTION, Pattern::constant("refund")),
-            ("refund", Pattern::variable("refund")),
-        ]),
-        RegexExpr::concat([
-            RegexExpr::all(),
-            RegexExpr::test(approval),
-            RegexExpr::all(),
-        ]),
-    );
+    let rule = JuncoParser::from_str::<Payment>(
+        "require (refund, id) => any . [action == approve && refund == id] . any",
+    )
+    .expect("Junco policy parses")
+    .remove(0);
     CompiledPolicy::new(
         store,
         vec![PolicyRule {
@@ -367,4 +369,7 @@ criterion_group! {
 }
 criterion_main!(benches);
 
-const PAYMENTS_TYPE: &[(&str, junco_policy::Ty)] = &[(ACTION, junco_policy::Ty::Str), ("refund", junco_policy::Ty::Int)];
+const PAYMENTS_TYPE: &[(&str, junco_policy::Ty)] = &[
+    (ACTION, junco_policy::Ty::Str),
+    ("refund", junco_policy::Ty::Int),
+];

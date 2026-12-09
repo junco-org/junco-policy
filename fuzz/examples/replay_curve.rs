@@ -5,14 +5,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use history_semantics::CompiledRule;
-use history_semantics::policy::{action_is, last_state_change, principal_is, resource_is};
 use history_store::{History, Store};
 use history_syntax::Record;
-use history_syntax::{Comparison, Head, Pattern, RegexExpr, Rule, RuleMode, TestExpr};
-use junco_policy::{
-    Action, LockPolicy,
-    fields::{ACTION, PRINCIPAL, RESOURCE},
-};
+use junco_policy::{Action, JuncoParser, LockEvent, LockPolicy};
 use lock_policy_harness::{
     BYTES_PER_EVENT, check, entropy, granted_history, lock_parts, lock_record,
 };
@@ -28,76 +23,12 @@ const LABELS: [&str; 7] = [
     "remove_reader",
 ];
 
-fn foreign_on_r(action: Action) -> TestExpr {
-    TestExpr::and([
-        resource_is(Comparison::Eq),
-        action_is(action.into(), Comparison::Eq),
-        principal_is(Comparison::Neq),
-    ])
-}
-
-fn owned_by_other() -> RegexExpr {
-    let changes = [Action::Edit, Action::Release, Action::Remove];
-    last_state_change(foreign_on_r(Action::Edit), stable(&changes))
-}
-
-fn read_by_other() -> RegexExpr {
-    let changes = [Action::Read, Action::Remove];
-    last_state_change(foreign_on_r(Action::Read), stable(&changes))
-}
-
-fn stale_view() -> RegexExpr {
-    last_state_change(
-        foreign_on_r(Action::Edit),
-        TestExpr::and([
-            stable(&[Action::Edit, Action::Remove]),
-            TestExpr::or([
-                resource_is(Comparison::Neq),
-                action_is(Action::Read.into(), Comparison::Neq),
-                principal_is(Comparison::Neq),
-            ]),
-        ]),
-    )
-}
-
-fn stable(changes: &[Action]) -> TestExpr {
-    TestExpr::or([
-        resource_is(Comparison::Neq),
-        TestExpr::and(
-            changes
-                .iter()
-                .map(|&action| action_is(action.into(), Comparison::Neq)),
-        ),
-    ])
-}
-
 fn rules(store: &Arc<Store>) -> Vec<CompiledRule> {
-    [
-        (Action::Edit, owned_by_other()),
-        (Action::Release, owned_by_other()),
-        (Action::Remove, owned_by_other()),
-        (Action::Edit, stale_view()),
-        (Action::Remove, stale_view()),
-        (Action::Edit, read_by_other()),
-        (Action::Remove, read_by_other()),
-    ]
-    .into_iter()
-    .map(|(action, tail)| {
-        CompiledRule::new(
-            Arc::clone(store),
-            Rule::new(
-                RuleMode::Forbid,
-                Head::new([
-                    (PRINCIPAL, Pattern::Variable("p".to_owned())),
-                    (ACTION, Pattern::constant(action)),
-                    (RESOURCE, Pattern::Variable("r".to_owned())),
-                ]),
-                tail,
-            ),
-        )
-        .expect("standalone rule compiles")
-    })
-    .collect()
+    JuncoParser::from_str::<LockEvent>(include_str!("replay_curve.junco"))
+        .expect("replay_curve.junco is a well-typed policy")
+        .into_iter()
+        .map(|rule| CompiledRule::new(Arc::clone(store), rule).expect("standalone rule compiles"))
+        .collect()
 }
 
 fn counters(rule: &CompiledRule) -> [usize; 6] {

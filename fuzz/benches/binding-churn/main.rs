@@ -25,17 +25,10 @@ use dogwood_language::{
     Validator,
 };
 use history_semantics::PolicyDecision;
-use history_semantics::policy::{
-    CompiledPolicy, PRINCIPAL_VAR, PolicyRule, RESOURCE_VAR, action_is, last_state_change,
-    principal_is, resource_is,
-};
+use history_semantics::policy::{CompiledPolicy, PolicyRule};
 use history_store::{History, Store};
 use history_syntax::Record;
-use history_syntax::{Comparison, Head, Pattern, Rule, RuleMode, TestExpr};
-use junco_policy::{
-    Action,
-    fields::{ACTION, PRINCIPAL, RESOURCE},
-};
+use junco_policy::{Action, JuncoParser, LockEvent};
 use lock_policy_harness::{lock_parts, lock_record};
 
 type Junco = CompiledPolicy<()>;
@@ -76,25 +69,13 @@ when temporal {
 "#;
 
 fn junco(store: Arc<Store>) -> Junco {
-    let same_read = TestExpr::and([
-        principal_is(Comparison::Eq),
-        action_is(Action::Read.into(), Comparison::Eq),
-        resource_is(Comparison::Eq),
-    ]);
-    let not_same_edit = TestExpr::or([
-        principal_is(Comparison::Neq),
-        action_is(Action::Edit.into(), Comparison::Neq),
-        resource_is(Comparison::Neq),
-    ]);
-    let rule = Rule::new(
-        RuleMode::Require,
-        Head::new([
-            (PRINCIPAL, Pattern::variable(PRINCIPAL_VAR)),
-            (ACTION, Pattern::constant(Action::Release)),
-            (RESOURCE, Pattern::variable(RESOURCE_VAR)),
-        ]),
-        last_state_change(same_read, not_same_edit),
-    );
+    let rule = JuncoParser::from_str::<LockEvent<i64, i64>>(
+        "require (p, release, r) =>
+    any . [principal == p && action == read && resource == r]
+        . [principal != p || action != edit || resource != r]*",
+    )
+    .expect("Junco policy parses")
+    .remove(0);
     CompiledPolicy::new(
         store,
         vec![PolicyRule {
@@ -296,4 +277,8 @@ criterion_group! {
 }
 criterion_main!(benches);
 
-const LOCK_TYPE: &[(&str, junco_policy::Ty)] = &[(junco_policy::fields::PRINCIPAL, junco_policy::Ty::Int), (junco_policy::fields::ACTION, junco_policy::Ty::Str), (junco_policy::fields::RESOURCE, junco_policy::Ty::Int)];
+const LOCK_TYPE: &[(&str, junco_policy::Ty)] = &[
+    (junco_policy::fields::PRINCIPAL, junco_policy::Ty::Int),
+    (junco_policy::fields::ACTION, junco_policy::Ty::Str),
+    (junco_policy::fields::RESOURCE, junco_policy::Ty::Int),
+];

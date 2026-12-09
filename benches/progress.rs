@@ -18,12 +18,10 @@ use std::time::{Duration, Instant};
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use history_semantics::Validator;
 use history_store::{Checkpoint, Store};
-use history_syntax::{
-    AtomPattern, Comparison, Head, Pattern, Record, RegexExpr, Rule, RuleMode, TestExpr, Value,
-};
+use history_syntax::{Record, Rule, Value};
 use junco_core::Request;
 use junco_policy::{
-    Action,
+    Action, JuncoParser, LockEvent,
     fields::{ACTION, PRINCIPAL, RESOURCE},
 };
 use std::sync::Arc;
@@ -43,78 +41,24 @@ fn record(actor: i64, action: Action, resource: i64) -> Record {
     ])
 }
 
-fn principal_is(comparison: Comparison) -> TestExpr {
-    TestExpr::atom(
-        comparison,
-        AtomPattern::new(PRINCIPAL, Pattern::variable("actor")),
-    )
+fn rule(source: &str) -> Rule {
+    JuncoParser::from_str::<LockEvent<i64, i64>>(source)
+        .unwrap()
+        .remove(0)
 }
 
-fn resource_is(comparison: Comparison) -> TestExpr {
-    TestExpr::atom(
-        comparison,
-        AtomPattern::new(RESOURCE, Pattern::variable("resource")),
-    )
-}
-
-fn action_is(action: Action, comparison: Comparison) -> TestExpr {
-    TestExpr::atom(
-        comparison,
-        AtomPattern::new(ACTION, Pattern::constant(action)),
-    )
-}
-
-fn release_head() -> Head {
-    Head::new([
-        (PRINCIPAL, Pattern::variable("actor")),
-        (ACTION, Pattern::constant(Action::Release)),
-        (RESOURCE, Pattern::variable("resource")),
-    ])
-}
-
-/// `All · Test(principal = actor ∧ action = Edit ∧ resource = resource) · All`.
+/// `All · Test(principal = actor ∧ action = Edit ∧ resource = doc) · All`.
 fn prior_edit_rule() -> Rule {
-    let matching_edit = TestExpr::and([
-        principal_is(Comparison::Eq),
-        action_is(Action::Edit, Comparison::Eq),
-        resource_is(Comparison::Eq),
-    ]);
-    Rule::new(
-        RuleMode::Require,
-        release_head(),
-        RegexExpr::concat([
-            RegexExpr::all(),
-            RegexExpr::test(matching_edit),
-            RegexExpr::all(),
-        ]),
-    )
+    rule(include_str!("../policies/prior_edit.junco"))
 }
 
 /// `All · Edit(r) · NonEdit(r)* · Approval(r, principal ≠ actor) · NonEdit(r)*`.
 fn release_approval_rule() -> Rule {
-    let edit = TestExpr::and([
-        resource_is(Comparison::Eq),
-        action_is(Action::Edit, Comparison::Eq),
-    ]);
-    let non_edit = TestExpr::or([
-        resource_is(Comparison::Neq),
-        action_is(Action::Edit, Comparison::Neq),
-    ]);
-    let approval = TestExpr::and([
-        resource_is(Comparison::Eq),
-        action_is(Action::Remove, Comparison::Eq),
-        principal_is(Comparison::Neq),
-    ]);
-    Rule::new(
-        RuleMode::Require,
-        release_head(),
-        RegexExpr::concat([
-            RegexExpr::all(),
-            RegexExpr::test(edit),
-            RegexExpr::star(RegexExpr::test(non_edit.clone())),
-            RegexExpr::test(approval),
-            RegexExpr::star(RegexExpr::test(non_edit)),
-        ]),
+    rule(
+        "let non_edit = [resource != doc || action != edit]
+require (actor, release, doc) =>
+    any . [resource == doc && action == edit] . non_edit*
+        . [resource == doc && action == remove && principal != actor] . non_edit*",
     )
 }
 
@@ -408,4 +352,8 @@ criterion_group!(benches, tagged_replay, progress_warm, cursor_after_append);
 criterion_group!(benches, tagged_replay, progress_warm);
 criterion_main!(benches);
 
-const LOCK_TYPE: &[(&str, junco_policy::Ty)] = &[(junco_policy::fields::PRINCIPAL, junco_policy::Ty::Int), (junco_policy::fields::ACTION, junco_policy::Ty::Str), (junco_policy::fields::RESOURCE, junco_policy::Ty::Int)];
+const LOCK_TYPE: &[(&str, junco_policy::Ty)] = &[
+    (junco_policy::fields::PRINCIPAL, junco_policy::Ty::Int),
+    (junco_policy::fields::ACTION, junco_policy::Ty::Str),
+    (junco_policy::fields::RESOURCE, junco_policy::Ty::Int),
+];

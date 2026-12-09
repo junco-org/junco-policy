@@ -5,8 +5,7 @@ use history_analysis::{Domains, Inclusion, PolicyAnalyzer, Symbolic};
 use history_semantics::Validator;
 use history_store::Store;
 use history_syntax::{
-    AtomPattern, Comparison, Head, Pattern, Record, RegexExpr, Rule, RuleMode, TestExpr, Ty,
-    Value,
+    AtomPattern, Comparison, Head, Pattern, Record, RegexExpr, Rule, RuleMode, TestExpr, Ty, Value,
 };
 use junco_core::{HistoryError, Request};
 use junco_policy::{
@@ -329,6 +328,8 @@ fn declared_handle_presence_agrees_with_monitored_coverage() {
     assert!(!all.permits(&contact).unwrap());
     assert_eq!(
         bound.permits(&contact),
-        Err(HistoryError::MissingField { field: HANDLE.into() })
+        Err(HistoryError::MissingField {
+            field: HANDLE.into()
+        })
     );
 }

@@ -5,12 +5,10 @@ mod common;
 use common::lock;
 use history_semantics::{Decision, PolicyDecision, Validator};
 use history_store::{History, Store};
-use history_syntax::{
-    AtomPattern, Comparison, Head, Pattern, Record, RegexExpr, Rule, RuleMode, TestExpr, Ty, Value,
-};
+use history_syntax::{Record, Rule, RuleMode, Ty, Value};
 use junco_core::{HistoryError, Request};
 use junco_policy::{
-    Action, LockPolicy,
+    Action, JuncoParser, LockEvent, LockPolicy,
     fields::{ACTION, PRINCIPAL, RESOURCE},
 };
 use std::sync::Arc;
@@ -30,41 +28,13 @@ fn cold(history: &History, candidate: &Record) -> PolicyDecision {
         .unwrap()
 }
 
-fn action_is(action: Action) -> TestExpr {
-    TestExpr::atom(
-        Comparison::Eq,
-        AtomPattern::new(ACTION, Pattern::constant(action)),
-    )
-}
-
-/// Head matching every `Release` candidate, binding its principal `actor` and resource `doc`.
-fn release_head() -> Head {
-    Head::new([
-        (PRINCIPAL, Pattern::variable("actor")),
-        (ACTION, Pattern::constant(Action::Release)),
-        (RESOURCE, Pattern::variable("doc")),
-    ])
-}
-
-/// `All · T · All`.
-fn contains(test: TestExpr) -> RegexExpr {
-    RegexExpr::concat([RegexExpr::all(), RegexExpr::test(test), RegexExpr::all()])
+fn parse(source: &str) -> Vec<Rule> {
+    JuncoParser::from_str::<LockEvent<i64, i64>>(source).unwrap()
 }
 
 /// Release requires an earlier edit of the same resource by the same principal.
 fn prior_edit() -> Rule {
-    let same_edit = TestExpr::and([
-        TestExpr::atom(
-            Comparison::Eq,
-            AtomPattern::new(PRINCIPAL, Pattern::variable("actor")),
-        ),
-        action_is(Action::Edit),
-        TestExpr::atom(
-            Comparison::Eq,
-            AtomPattern::new(RESOURCE, Pattern::variable("doc")),
-        ),
-    ]);
-    Rule::new(RuleMode::Require, release_head(), contains(same_edit))
+    parse(include_str!("../policies/prior_edit.junco")).remove(0)
 }
 
 fn validator_with(store: Arc<Store>, rules: &[Rule]) -> Validator {
@@ -160,19 +130,7 @@ fn cached_residual_advances_at_every_appended_event() {
     // Probe-only head; `a · All · b` with a = Read, b = Edit, x = Remove.
     let probe_actor = 99i64;
     let probe_doc = 99i64;
-    let rules = [Rule::new(
-        RuleMode::Require,
-        Head::new([
-            (PRINCIPAL, Pattern::constant(probe_actor)),
-            (ACTION, Pattern::constant(Action::Release)),
-            (RESOURCE, Pattern::constant(probe_doc)),
-        ]),
-        RegexExpr::concat([
-            RegexExpr::test(action_is(Action::Read)),
-            RegexExpr::all(),
-            RegexExpr::test(action_is(Action::Edit)),
-        ]),
-    )];
+    let rules = parse("require (99, release, 99) => [action == read] . any . [action == edit]");
     let candidate = lock(probe_actor, Action::Release, probe_doc);
     let word = [
         Action::Read,
@@ -388,29 +346,10 @@ fn evicted_cursor_rereads_history_and_keeps_its_verdict() {
 fn alternating_bindings_and_owners_change_work_never_verdicts() {
     // Forbid repeating an identical operation; the head binds the action, so every distinct
     // action and resource is a distinct cursor key.
-    let same_operation = TestExpr::and([
-        TestExpr::atom(
-            Comparison::Eq,
-            AtomPattern::new(PRINCIPAL, Pattern::variable("actor")),
-        ),
-        TestExpr::atom(
-            Comparison::Eq,
-            AtomPattern::new(ACTION, Pattern::variable("operation")),
-        ),
-        TestExpr::atom(
-            Comparison::Eq,
-            AtomPattern::new(RESOURCE, Pattern::variable("doc")),
-        ),
-    ]);
-    let rules = [Rule::new(
-        RuleMode::Forbid,
-        Head::new([
-            (PRINCIPAL, Pattern::variable("actor")),
-            (ACTION, Pattern::variable("operation")),
-            (RESOURCE, Pattern::variable("doc")),
-        ]),
-        contains(same_operation),
-    )];
+    let rules = parse(
+        "forbid (actor, operation, doc) => \
+         any . [principal == actor && action == operation && resource == doc] . any",
+    );
     let store = Arc::new(Store::new(&LOCK).unwrap());
     let mut validator = validator_with(Arc::clone(&store), &rules);
     // Nine distinct (operation, doc) pairs, so every seed is granted.
@@ -449,18 +388,10 @@ fn alternating_bindings_and_owners_change_work_never_verdicts() {
 
 #[test]
 fn lagging_rules_resume_independently_after_rollback() {
-    let rules = [
-        Rule::new(
-            RuleMode::Require,
-            release_head(),
-            contains(action_is(Action::Edit)),
-        ),
-        Rule::new(
-            RuleMode::Forbid,
-            release_head(),
-            contains(action_is(Action::Remove)),
-        ),
-    ];
+    let rules = parse(
+        "require (_actor, release, _doc) => any . [action == edit] . any\n\
+         forbid (_actor, release, _doc) => any . [action == remove] . any",
+    );
     let release = lock(ALICE, Action::Release, A);
     let mut validator = validator_with(Arc::new(Store::new(&LOCK).unwrap()), &rules);
     let empty = validator.checkpoint();
@@ -497,11 +428,7 @@ fn lagging_rules_resume_independently_after_rollback() {
 #[cfg(feature = "test-util")]
 #[test]
 fn warm_permits_read_no_history_and_one_append_reads_one_event() {
-    let rules = [Rule::new(
-        RuleMode::Require,
-        release_head(),
-        RegexExpr::star(RegexExpr::test(action_is(Action::Read))),
-    )];
+    let rules = parse("require (_actor, release, _doc) => [action == read]*");
     let mut validator = validator_with(Arc::new(Store::new(&LOCK).unwrap()), &rules);
     for sequence in 0..4_096 {
         let event = payload(sequence % 7, Action::Read, sequence % 5, sequence);

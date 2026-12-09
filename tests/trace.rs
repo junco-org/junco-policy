@@ -5,45 +5,29 @@ use std::sync::Arc;
 
 use history_semantics::{PolicyDecision, TracePolicy, TraceRule};
 use history_store::{History, Store};
-use history_syntax::{
-    AtomPattern, Comparison, Head, Pattern, Record, RegexExpr, Rule, RuleMode, TestExpr, Ty,
-    Value,
-};
+use history_syntax::{Record, Ty, Value};
 use junco_policy::{
-    Action, AgentAction, AgentPolicy, AgentRule,
+    Action, AgentAction, AgentEvent, AgentPolicy, JuncoParser, LockEvent, RuleSet,
     fields::{ACTION, CLASS, PRINCIPAL, RESOURCE},
 };
 
+type Diagnostic = Box<dyn Fn(&Record) -> (String, Vec<String>) + Send + Sync>;
+
+fn principal(event: &Record) -> &str {
+    let Some(Value::Str(principal)) = event.get(PRINCIPAL) else {
+        panic!("expected a principal name");
+    };
+    principal
+}
+
 /// Editing anything after the same principal read `secret` is forbidden.
 fn taint() -> TraceRule {
-    let read_secret = TestExpr::and([
-        TestExpr::atom(
-            Comparison::Eq,
-            AtomPattern::new(PRINCIPAL, Pattern::variable("p")),
-        ),
-        TestExpr::atom(
-            Comparison::Eq,
-            AtomPattern::new(ACTION, Pattern::constant(Action::Read)),
-        ),
-        TestExpr::atom(
-            Comparison::Eq,
-            AtomPattern::new(RESOURCE, Pattern::constant("secret")),
-        ),
-    ]);
     TraceRule::new(
-        Rule::new(
-            RuleMode::Forbid,
-            Head::new([
-                (PRINCIPAL, Pattern::variable("p")),
-                (ACTION, Pattern::constant(Action::Edit)),
-                (RESOURCE, Pattern::variable("r")),
-            ]),
-            RegexExpr::concat([
-                RegexExpr::all(),
-                RegexExpr::test(read_secret),
-                RegexExpr::all(),
-            ]),
-        ),
+        JuncoParser::from_str::<LockEvent>(
+            "forbid (p, edit, _r) => any . [principal == p && action == read && resource == \"secret\"] . any",
+        )
+        .unwrap()
+        .remove(0),
         |event: &Record| {
             let Some(Value::Str(principal)) = event.get(PRINCIPAL) else {
                 panic!("expected a principal name");
@@ -79,13 +63,36 @@ fn decides_against_external_history_without_appending() {
 
 #[test]
 fn audit_appends_in_order_and_reports_the_first_firing_rule() {
-    let external = Value::str("external");
+    let rules = JuncoParser::from_str::<AgentEvent>(
+        r#"
+forbid (p, contact, "external") =>
+    any . [principal == p && (action == read || action == receive) && class == "secret"]
+        . !(any . [principal == p && action == declassify && class == "secret"] . any)
+forbid (_, contact, "external") => any
+"#,
+    )
+    .unwrap();
+    let diagnostics: [Diagnostic; 2] = [
+        Box::new(|event| {
+            (
+                format!(
+                    "{} contacted an external peer after reading secret data",
+                    principal(event)
+                ),
+                vec![
+                    "contact external peers only from a principal that has not read secret".into(),
+                ],
+            )
+        }),
+        Box::new(|event| {
+            (
+                format!("{} contacted a forbidden external peer", principal(event)),
+                Vec::new(),
+            )
+        }),
+    ];
     let policy = AgentPolicy::new()
-        .rule(AgentRule::no_contact_after_read(
-            Value::str("secret"),
-            std::slice::from_ref(&external),
-        ))
-        .rule(AgentRule::no_network(external))
+        .rule(RuleSet::with_diagnostics(rules, diagnostics))
         .audit();
     let agent = |action: AgentAction, class: &str| {
         Record::new([

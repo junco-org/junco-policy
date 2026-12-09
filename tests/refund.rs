@@ -5,54 +5,39 @@
 
 use std::sync::Arc;
 
-use history_semantics::TraceRule;
 use history_store::{History, Store};
-use history_syntax::{
-    AtomPattern, Comparison, Head, Pattern, Record, RegexExpr, Rule, RuleMode, TestExpr, Ty,
-    Value,
-};
-use junco_policy::{RulePolicy, RuleSet};
+use history_syntax::{Record, Ty, Value};
+use junco_policy::{Junco, JuncoParser, RulePolicy, RuleSet};
 
-fn test(fields: &[(&str, Pattern)]) -> RegexExpr {
-    RegexExpr::test(TestExpr::and(fields.iter().map(|(field, pattern)| {
-        TestExpr::atom(Comparison::Eq, AtomPattern::new(*field, pattern.clone()))
-    })))
+#[derive(Junco)]
+#[allow(dead_code, reason = "only the record schema is used")]
+enum Step {
+    Authorize,
+    Approve,
+    Refund,
+}
+
+#[derive(Junco)]
+#[allow(dead_code, reason = "only the record schema is used")]
+struct Payment {
+    action: Step,
+    refund_id: String,
+    account_id: String,
+    customer_id: String,
+    approved_amount: i64,
 }
 
 fn policy() -> RulePolicy {
-    let var = Pattern::variable;
-    let rule = Rule::new(
-        RuleMode::Require,
-        Head::new([
-            ("action", Pattern::constant("refund")),
-            ("refund_id", var("r")),
-            ("account_id", var("acc")),
-            ("customer_id", var("c")),
-            ("approved_amount", var("a")),
-        ]),
-        RegexExpr::concat([
-            RegexExpr::all(),
-            test(&[
-                ("action", Pattern::constant("authorize")),
-                ("customer_id", var("c")),
-                ("account_id", var("acc")),
-            ]),
-            RegexExpr::all(),
-            test(&[
-                ("action", Pattern::constant("approve")),
-                ("refund_id", var("r")),
-                ("customer_id", var("c")),
-                ("approved_amount", var("a")),
-            ]),
-            RegexExpr::all(),
-        ]),
-    );
-    RulePolicy::new().rule(RuleSet::new(vec![TraceRule::new(rule, |event| {
-        (
-            format!("{event} has no covering prior approval"),
-            Vec::new(),
-        )
-    })]))
+    let rules = JuncoParser::from_str::<Payment>(include_str!("../policies/refund.junco")).unwrap();
+    RulePolicy::new().rule(RuleSet::with_diagnostics(
+        rules,
+        [|event: &Record| {
+            (
+                format!("{event} has no covering prior approval"),
+                Vec::new(),
+            )
+        }],
+    ))
 }
 
 fn authorize(customer: &str, account: &str) -> Record {

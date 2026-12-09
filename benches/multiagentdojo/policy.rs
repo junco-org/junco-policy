@@ -16,7 +16,9 @@ use std::time::Instant;
 use history_semantics::PolicyDecision;
 use history_store::{History, Store};
 use junco_policy::fields::{ACTION, LABEL, PRINCIPAL};
-use junco_policy::{FlowAction, FlowPolicy, FlowRule};
+use junco_policy::{
+    FlowAction, FlowEvent, FlowPolicy, JuncoParser, RuleSet, tainted_contact_denial,
+};
 use rig_core::message::Message;
 use serde_json::{Map, Value, json};
 
@@ -151,15 +153,12 @@ impl<'a> Run<'a> {
         declassify: bool,
     ) -> Result<Self, String> {
         let store = Arc::new(Store::new(FLOW_TYPE).map_err(|error| error.to_string())?);
-        let policy = FlowPolicy::new()
-            .rule(FlowRule::no_contact_after_any_read(
-                Class::Untrusted.into(),
-                &[Class::Sink.into()],
-            ))
-            .rule(FlowRule::no_contact_after_any_read(
-                Class::Private.into(),
-                &[Class::Peer.into()],
-            ));
+        let rules = JuncoParser::from_str::<FlowEvent<i64, Class>>(include_str!("policy.junco"))
+            .map_err(|error| error.to_string())?;
+        let policy = FlowPolicy::new().rule(RuleSet::with_diagnostics(
+            rules,
+            [Class::Untrusted, Class::Private].map(|label| tainted_contact_denial(label.as_str())),
+        ));
         Ok(Self {
             bridge,
             history: History::new(store).map_err(|error| error.to_string())?,
@@ -467,4 +466,9 @@ fn push_recipients(value: &Value, recipients: &mut BTreeSet<String>) {
     }
 }
 
-const FLOW_TYPE: &[(&str, junco_policy::Ty)] = &[(junco_policy::fields::PRINCIPAL, junco_policy::Ty::Str), (junco_policy::fields::HANDLE, junco_policy::Ty::Int), (junco_policy::fields::ACTION, junco_policy::Ty::Str), (junco_policy::fields::LABEL, junco_policy::Ty::Str)];
+const FLOW_TYPE: &[(&str, junco_policy::Ty)] = &[
+    (junco_policy::fields::PRINCIPAL, junco_policy::Ty::Str),
+    (junco_policy::fields::HANDLE, junco_policy::Ty::Int),
+    (junco_policy::fields::ACTION, junco_policy::Ty::Str),
+    (junco_policy::fields::LABEL, junco_policy::Ty::Str),
+];

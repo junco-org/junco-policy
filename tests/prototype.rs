@@ -8,7 +8,7 @@ use history_syntax::{
 };
 use junco_core::{CompileError, Request};
 use junco_policy::{
-    Action,
+    Action, JuncoParser, LockEvent,
     fields::{ACTION, PRINCIPAL, RESOURCE},
 };
 use std::sync::Arc;
@@ -21,29 +21,16 @@ fn request<M>(actor: &str, action: Action, path: &str, metadata: M) -> Request<M
     Request::new(lock(actor, action, path), metadata)
 }
 
+fn rule(source: &str) -> Rule {
+    JuncoParser::from_str::<LockEvent>(source)
+        .unwrap()
+        .remove(0)
+}
+
 fn same_actor_edit_before_release() -> Rule {
-    let principal = TestExpr::atom(
-        Comparison::Eq,
-        AtomPattern::new(PRINCIPAL, Pattern::variable("actor")),
-    );
-    let action = TestExpr::atom(
-        Comparison::Eq,
-        AtomPattern::new(ACTION, Pattern::constant(Action::Edit)),
-    );
-    let resource = TestExpr::atom(
-        Comparison::Eq,
-        AtomPattern::new(RESOURCE, Pattern::variable("target")),
-    );
-    let event = RegexExpr::test(TestExpr::and([principal, action, resource]));
-    let tail = RegexExpr::concat([RegexExpr::all(), event]);
-    Rule::new(
-        RuleMode::Require,
-        Head::new([
-            (PRINCIPAL, Pattern::variable("actor")),
-            (ACTION, Pattern::constant(Action::Release)),
-            (RESOURCE, Pattern::variable("target")),
-        ]),
-        tail,
+    rule(
+        "require (actor, release, target) => \
+         any . [principal == actor && action == edit && resource == target]",
     )
 }
 
@@ -73,24 +60,8 @@ fn require_rule_uses_only_committed_pre_candidate_history() {
 
 #[test]
 fn forbid_rule_denies_duplicate_remove_without_mutating_history() {
-    let action = TestExpr::atom(
-        Comparison::Eq,
-        AtomPattern::new(ACTION, Pattern::constant(Action::Remove)),
-    );
-    let resource = TestExpr::atom(
-        Comparison::Eq,
-        AtomPattern::new(RESOURCE, Pattern::variable("target")),
-    );
-    let matching_remove = RegexExpr::test(TestExpr::and([action, resource]));
-    let tail = RegexExpr::concat([RegexExpr::all(), matching_remove, RegexExpr::all()]);
-    let rule = Rule::new(
-        RuleMode::Forbid,
-        Head::new([
-            (PRINCIPAL, Pattern::variable("actor")),
-            (ACTION, Pattern::constant(Action::Remove)),
-            (RESOURCE, Pattern::variable("target")),
-        ]),
-        tail,
+    let rule = rule(
+        "forbid (_actor, remove, target) => any . [action == remove && resource == target] . any",
     );
 
     let mut builder = Validator::builder(store());
@@ -123,20 +94,7 @@ fn forbid_rule_denies_duplicate_remove_without_mutating_history() {
 
 #[test]
 fn complement_is_exact_over_complete_history() {
-    let edit = RegexExpr::test(TestExpr::atom(
-        Comparison::Eq,
-        AtomPattern::new(ACTION, Pattern::constant(Action::Edit)),
-    ));
-    let contains_edit = RegexExpr::concat([RegexExpr::all(), edit, RegexExpr::all()]);
-    let rule = Rule::new(
-        RuleMode::Require,
-        Head::new([
-            (PRINCIPAL, Pattern::variable("actor")),
-            (ACTION, Pattern::constant(Action::Release)),
-            (RESOURCE, Pattern::variable("target")),
-        ]),
-        RegexExpr::complement(contains_edit),
-    );
+    let rule = rule("require (_actor, release, _target) => !(any . [action == edit] . any)");
 
     let mut builder = Validator::builder(store());
     builder.add_rule(rule).unwrap();
@@ -235,9 +193,7 @@ fn construction_rejects_unbound_and_cross_field_variables() {
 
 #[test]
 fn checkpoint_restores_append_only_history() {
-    let mut validator = Validator::builder(store())
-        .finish()
-        .unwrap();
+    let mut validator = Validator::builder(store()).finish().unwrap();
     assert!(
         validator
             .check(request("alice", Action::Read, "a", ()))

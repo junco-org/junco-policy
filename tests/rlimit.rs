@@ -5,12 +5,10 @@ mod scenario;
 
 use history_semantics::{PolicyDecision, TracePolicy, TraceRule, Validator};
 use history_store::{History, Store, StoreLimits};
-use history_syntax::{
-    AtomPattern, Comparison, Head, Pattern, Record, RegexExpr, Rule, RuleMode, TestExpr, Ty,
-};
+use history_syntax::{Record, Rule, RuleMode, Ty};
 use junco_core::{CompileError, HistoryError, Request, limits::LimitError};
 use junco_policy::{
-    Action, LockPolicy,
+    Action, JuncoParser, LockEvent, LockPolicy,
     fields::{ACTION, PRINCIPAL, RESOURCE},
 };
 use scenario::{prior_edit_rule, record};
@@ -51,26 +49,17 @@ fn reads(store: Arc<Store>, count: usize) -> History {
     history
 }
 
+fn rule(source: &str) -> Rule {
+    JuncoParser::from_str::<LockEvent<i64, i64>>(source)
+        .unwrap()
+        .remove(0)
+}
+
 fn read_rule(mode: RuleMode) -> Rule {
-    let read = TestExpr::and([
-        TestExpr::atom(
-            Comparison::Eq,
-            AtomPattern::new(PRINCIPAL, Pattern::constant(0)),
-        ),
-        TestExpr::atom(
-            Comparison::Eq,
-            AtomPattern::new(ACTION, Pattern::constant(Action::Read)),
-        ),
-        TestExpr::atom(
-            Comparison::Eq,
-            AtomPattern::new(RESOURCE, Pattern::constant(0)),
-        ),
-    ]);
-    Rule::new(
+    Rule {
         mode,
-        Head::new([(ACTION, Pattern::constant(Action::Release))]),
-        RegexExpr::test(read),
-    )
+        ..rule("require (_, release, _) => [principal == 0 && action == read && resource == 0]")
+    }
 }
 
 fn read_trace_rule(mode: RuleMode, failure: &'static str) -> TraceRule {
@@ -127,21 +116,19 @@ fn compile_err_four_constructors_exceed_three() {
 fn compile_err_smart_constructors_exceed_one() {
     // Flatten and lower see one regex; graph construction calls connective and from_test.
     assert_eq!(
-        Validator::builder(store(1)).add_rule(read_rule(RuleMode::Require)).err(),
+        Validator::builder(store(1))
+            .add_rule(read_rule(RuleMode::Require))
+            .err(),
         Some(CompileError::Runtime(limit(1)))
     );
-    Validator::builder(store(2)).add_rule(read_rule(RuleMode::Require)).unwrap();
+    Validator::builder(store(2))
+        .add_rule(read_rule(RuleMode::Require))
+        .unwrap();
 }
 
 #[test]
 fn compile_err_zero_rejects_a_leaf() {
-    let leaf = || {
-        Rule::new(
-            RuleMode::Forbid,
-            Head::new([(ACTION, Pattern::constant(Action::Release))]),
-            RegexExpr::epsilon(),
-        )
-    };
+    let leaf = || rule("forbid (_, release, _) => nil");
     let zero = store(0);
     let mut builder = Validator::builder(zero.clone());
     assert_eq!(

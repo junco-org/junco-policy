@@ -1,0 +1,6 @@
+// A refund needs an authorization of its account for its customer, then an approval of
+// the same refund, customer and amount.
+require (refund, r, acc, c, a) =>
+    any . [action == authorize && customer_id == c && account_id == acc]
+        . any . [action == approve && refund_id == r && customer_id == c && approved_amount == a]
+        . any
