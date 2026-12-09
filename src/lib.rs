@@ -13,14 +13,12 @@
 extern crate self as junco_policy;
 
 pub mod fields;
-mod model;
 mod policy;
 pub mod syntax;
 
 pub use history_syntax::{Record, Ty, Value};
-pub use model::{Action, LockEvent};
 pub use policy::agent::{AgentAction, AgentDenial, AgentEvent, AgentPolicy};
 pub use policy::flow::{FlowAction, FlowDenial, FlowEvent, FlowPolicy, tainted_contact_denial};
-pub use policy::lock::LockPolicy;
+pub use policy::lock::{Action, LockEvent, LockPolicy};
 pub use policy::rules::{RuleDenial, RulePolicy, RuleSet};
 pub use syntax::{Junco, JuncoError, JuncoParser, JuncoValue};

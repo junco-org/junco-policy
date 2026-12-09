@@ -3,7 +3,10 @@
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
-use syn::{Data, DeriveInput, Fields, GenericParam, parse_macro_input, parse_quote};
+use syn::{
+    Data, DataEnum, DataStruct, DeriveInput, Error, Fields, FieldsNamed, GenericParam, Result,
+    parse_macro_input, parse_quote,
+};
 
 /// Largest record a store accepts (`history_syntax::MAX_ARITY`).
 const MAX_FIELDS: usize = 8;
@@ -13,28 +16,23 @@ const MAX_FIELDS: usize = 8;
 #[proc_macro_derive(Junco)]
 pub fn derive_junco(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
-    match &input.data {
-        Data::Struct(data) => match &data.fields {
-            Fields::Named(fields) => record(&input, fields),
-            _ => unsupported(&input),
-        },
+    let expanded = match &input.data {
+        Data::Struct(DataStruct {
+            fields: Fields::Named(fields),
+            ..
+        }) => record(&input, fields),
         Data::Enum(data) => constants(&input, data),
-        Data::Union(_) => unsupported(&input),
-    }
-    .into()
+        _ => Err(Error::new_spanned(
+            &input,
+            "Junco needs a struct with named fields or a fieldless enum",
+        )),
+    };
+    expanded.unwrap_or_else(Error::into_compile_error).into()
 }
 
-fn unsupported(input: &DeriveInput) -> TokenStream2 {
-    syn::Error::new_spanned(
-        input,
-        "Junco needs a struct with named fields or a fieldless enum",
-    )
-    .to_compile_error()
-}
-
-fn record(input: &DeriveInput, fields: &syn::FieldsNamed) -> TokenStream2 {
+fn record(input: &DeriveInput, fields: &FieldsNamed) -> Result<TokenStream2> {
     if fields.named.is_empty() || fields.named.len() > MAX_FIELDS {
-        return syn::Error::new_spanned(input, "a record has 1 to 8 fields").to_compile_error();
+        return Err(Error::new_spanned(input, "a record has 1 to 8 fields"));
     }
     let mut generics = input.generics.clone();
     for param in &mut generics.params {
@@ -57,7 +55,7 @@ fn record(input: &DeriveInput, fields: &syn::FieldsNamed) -> TokenStream2 {
         })
         .collect();
     let types: Vec<_> = fields.named.iter().map(|f| &f.ty).collect();
-    quote! {
+    Ok(quote! {
         impl #impl_generics ::junco_policy::Junco for #name #ty_generics #where_clause {
             const FIELDS: &'static [(&'static str, ::junco_policy::Ty)] =
                 &[#((#names, <#types as ::junco_policy::JuncoValue>::TY)),*];
@@ -69,7 +67,7 @@ fn record(input: &DeriveInput, fields: &syn::FieldsNamed) -> TokenStream2 {
                 ])
             }
         }
-    }
+    })
 }
 
 /// `NoContact` -> `no_contact`.
@@ -84,16 +82,16 @@ fn snake_case(ident: &str) -> String {
     out
 }
 
-fn constants(input: &DeriveInput, data: &syn::DataEnum) -> TokenStream2 {
+fn constants(input: &DeriveInput, data: &DataEnum) -> Result<TokenStream2> {
     if data.variants.is_empty() {
-        return syn::Error::new_spanned(input, "Junco enums are fieldless").to_compile_error();
+        return Err(Error::new_spanned(input, "Junco enums are fieldless"));
     }
     if let Some(variant) = data
         .variants
         .iter()
         .find(|v| !matches!(v.fields, Fields::Unit))
     {
-        return syn::Error::new_spanned(variant, "Junco enums are fieldless").to_compile_error();
+        return Err(Error::new_spanned(variant, "Junco enums are fieldless"));
     }
     let name = &input.ident;
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
@@ -102,7 +100,7 @@ fn constants(input: &DeriveInput, data: &syn::DataEnum) -> TokenStream2 {
         .iter()
         .map(|v| snake_case(&v.to_string()))
         .collect();
-    quote! {
+    Ok(quote! {
         impl #impl_generics #name #ty_generics #where_clause {
             #[doc = "Name of this constant in records and policies."]
             pub const fn as_str(&self) -> &'static str {
@@ -139,5 +137,5 @@ fn constants(input: &DeriveInput, data: &syn::DataEnum) -> TokenStream2 {
                 ::junco_policy::Value::str(self.as_str())
             }
         }
-    }
+    })
 }

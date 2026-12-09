@@ -25,7 +25,31 @@ use junco_core::{CompileError, HistoryError};
 
 use super::display_value;
 use crate::fields::{ACTION, PRINCIPAL, RESOURCE};
-use crate::{JuncoParser, LockEvent};
+use crate::{Junco, JuncoParser};
+
+/// Ownership-lock capability action.
+#[derive(Junco, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Action {
+    /// Observe resource contents; takes the resource's read claim.
+    Read,
+    /// Modify resource contents; acquires ownership of the resource.
+    Edit,
+    /// Relinquish ownership of the resource; the read claim is untouched.
+    Release,
+    /// An observed successful removal of the resource's name; clears ownership and read claim.
+    Remove,
+}
+
+/// One lock operation: `policies/lock.junco` is written over this record.
+#[derive(Junco, Clone, Debug, PartialEq, Eq)]
+pub struct LockEvent<P = String, R = String> {
+    /// Principal performing the operation.
+    pub principal: P,
+    /// The operation.
+    pub action: Action,
+    /// Resource operated on.
+    pub resource: R,
+}
 
 /// Everything a lock denial renders from.
 struct LockContext {
@@ -36,78 +60,75 @@ struct LockContext {
     reader: String,
 }
 
-fn owner_denial(context: &LockContext) -> (String, Vec<String>) {
-    let LockContext {
-        principal: p,
-        resource: r,
-        action,
-        owner: q,
-        ..
-    } = context;
-    (
-        format!("{r} is owned by {q}; {p} may read it but may not {action} it"),
-        vec![format!("{q} release {r}")],
-    )
+impl LockContext {
+    fn new(claims: Claims, history: &History, candidate: &Record) -> Self {
+        let name = |index: Option<usize>| {
+            index
+                .and_then(|i| history.as_slice()[i].get(PRINCIPAL))
+                .map_or_else(
+                    || "another principal".to_owned(),
+                    |value| display_value(Some(value)).to_string(),
+                )
+        };
+        Self {
+            principal: display_value(candidate.get(PRINCIPAL)).to_string(),
+            resource: display_value(candidate.get(RESOURCE)).to_string(),
+            action: display_value(candidate.get(ACTION)).to_string(),
+            owner: name(claims.owner),
+            reader: name(claims.reader),
+        }
+    }
 }
 
-fn reader_denial(context: &LockContext) -> (String, Vec<String>) {
-    let LockContext {
-        principal: p,
-        resource: r,
-        action,
-        reader: s,
-        ..
-    } = context;
-    (
-        format!("{r} was last read by {s}; {p} must read it before it may {action} it"),
-        vec![format!("{p} read {r}")],
-    )
+/// The claim a lock rule protects, which selects its denial text.
+#[derive(Clone, Copy)]
+enum LockDenial {
+    /// Another principal owns the resource.
+    Owner,
+    /// Another principal modified the resource since this one last read it.
+    Stale,
+    /// Another principal read the resource last.
+    Reader,
 }
 
-fn stale_denial(context: &LockContext) -> (String, Vec<String>) {
-    let LockContext {
-        principal: p,
-        resource: r,
-        action,
-        ..
-    } = context;
-    (
-        format!(
-            "{r} was modified by another principal; {p} must read it again before it may {action} it"
-        ),
-        vec![format!("{p} read {r}")],
-    )
+impl LockDenial {
+    fn render(self, context: &LockContext) -> (String, Vec<String>) {
+        let LockContext {
+            principal: p,
+            resource: r,
+            action,
+            owner: q,
+            reader: s,
+        } = context;
+        match self {
+            Self::Owner => (
+                format!("{r} is owned by {q}; {p} may read it but may not {action} it"),
+                vec![format!("{q} release {r}")],
+            ),
+            Self::Stale => (
+                format!(
+                    "{r} was modified by another principal; {p} must read it again before it may {action} it"
+                ),
+                vec![format!("{p} read {r}")],
+            ),
+            Self::Reader => (
+                format!("{r} was last read by {s}; {p} must read it before it may {action} it"),
+                vec![format!("{p} read {r}")],
+            ),
+        }
+    }
 }
 
-static LOCK_RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
-    JuncoParser::from_str::<LockEvent>(include_str!("../../../policies/lock.junco"))
-        .expect("lock.junco is a well-typed policy")
-});
-
-type Denial = fn(&LockContext) -> (String, Vec<String>);
-
-/// The lock table: owner cells first, so the owner diagnostic wins.
-fn lock_rules() -> Vec<PolicyRule<LockContext>> {
-    let denials: [Denial; 7] = [
-        owner_denial,
-        owner_denial,
-        owner_denial,
-        stale_denial,
-        stale_denial,
-        reader_denial,
-        reader_denial,
-    ];
-    let rules = LOCK_RULES.clone();
+/// The lock table: each rule of `lock.junco` with its denial, owner cells first so the owner
+/// diagnostic wins.
+static LOCK_RULES: LazyLock<Vec<(Rule, LockDenial)>> = LazyLock::new(|| {
+    use LockDenial::{Owner, Reader, Stale};
+    let rules = JuncoParser::from_str::<LockEvent>(include_str!("../../../policies/lock.junco"))
+        .expect("lock.junco is a well-typed policy");
+    let denials = [Owner, Owner, Owner, Stale, Stale, Reader, Reader];
     assert_eq!(rules.len(), denials.len(), "one denial per lock rule");
-    rules
-        .into_iter()
-        .zip(denials)
-        .map(|(rule, denial)| PolicyRule {
-            rule,
-            diagnostic: Box::new(denial),
-        })
-        .collect()
-}
+    rules.into_iter().zip(denials).collect()
+});
 
 /// Indices in the committed prefix; the history already owns the principal values.
 #[derive(Clone, Copy, Default)]
@@ -175,24 +196,6 @@ impl ClaimTable {
     }
 }
 
-fn lock_context(claims: Claims, history: &History, candidate: &Record) -> LockContext {
-    let name = |index: Option<usize>| {
-        index
-            .and_then(|i| history.as_slice()[i].get(PRINCIPAL))
-            .map_or_else(
-                || "another principal".to_owned(),
-                |value| display_value(Some(value)).to_string(),
-            )
-    };
-    LockContext {
-        principal: display_value(candidate.get(PRINCIPAL)).to_string(),
-        resource: display_value(candidate.get(RESOURCE)).to_string(),
-        action: display_value(candidate.get(ACTION)).to_string(),
-        owner: name(claims.owner),
-        reader: name(claims.reader),
-    }
-}
-
 /// Compiled ownership-lock trace policy reusable across candidate decisions.
 ///
 /// [`LockPolicy::decide`] accepts an externally owned committed [`History`] in the same store.
@@ -205,11 +208,15 @@ pub struct LockPolicy {
 impl LockPolicy {
     /// Builds and compiles the static lock policy in `store`.
     pub fn new(store: Arc<Store>) -> Result<Self, CompileError> {
+        let rules = LOCK_RULES
+            .iter()
+            .map(|(rule, denial)| PolicyRule {
+                rule: rule.clone(),
+                diagnostic: Box::new(move |context| denial.render(context)),
+            })
+            .collect();
         Ok(Self {
-            state: RefCell::new((
-                CompiledPolicy::new(store, lock_rules())?,
-                ClaimTable::default(),
-            )),
+            state: RefCell::new((CompiledPolicy::new(store, rules)?, ClaimTable::default())),
         })
     }
 
@@ -221,11 +228,8 @@ impl LockPolicy {
     ) -> Result<PolicyDecision, HistoryError> {
         let (compiled, claims) = &mut *self.state.borrow_mut();
         compiled.decide(history, candidate, || {
-            lock_context(
-                claims.claims(history, candidate.get(RESOURCE)),
-                history,
-                candidate,
-            )
+            let claims = claims.claims(history, candidate.get(RESOURCE));
+            LockContext::new(claims, history, candidate)
         })
     }
 }

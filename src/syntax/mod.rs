@@ -75,6 +75,19 @@ impl fmt::Display for JuncoError {
 
 impl std::error::Error for JuncoError {}
 
+impl JuncoError {
+    /// Converts a byte offset of `source` into a line and column.
+    fn at(source: &str, (offset, message): parse::Error) -> Self {
+        let before = &source[..offset];
+        let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+        Self {
+            line: 1 + before.matches('\n').count(),
+            column: 1 + before[line_start..].chars().count(),
+            message,
+        }
+    }
+}
+
 /// Parses `.junco` policies.
 pub struct JuncoParser;
 
@@ -88,16 +101,8 @@ impl JuncoParser {
         reason = "generic over the record type, which FromStr cannot express"
     )]
     pub fn from_str<T: Junco>(source: &str) -> Result<Vec<Rule>, JuncoError> {
-        parse::policy(source)
-            .and_then(|items| check::lower(&items, T::FIELDS, T::CONSTANTS))
-            .map_err(|(offset, message)| {
-                let before = &source[..offset];
-                let line_start = before.rfind('\n').map_or(0, |i| i + 1);
-                JuncoError {
-                    line: 1 + before.matches('\n').count(),
-                    column: 1 + before[line_start..].chars().count(),
-                    message,
-                }
-            })
+        parse::Item::parse_all(source)
+            .and_then(|items| check::Schema::of::<T>().lower(&items))
+            .map_err(|error| JuncoError::at(source, error))
     }
 }
