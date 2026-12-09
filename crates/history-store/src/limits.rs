@@ -43,6 +43,7 @@ impl LimitState {
         ensures state.config == config,
     { Self { config, graph: ByteCount::new(), history: ByteCount::new() } }
 
+    #[expect(clippy::manual_map, reason = "Verus has no spec for Option::map with a closure.")]
     pub(crate) fn graph_budget(&self) -> Option<usize> {
         match self.config.mlimit { Some(n) => Some(n / 2), None => None }
     }
@@ -59,6 +60,7 @@ impl LimitState {
         })
     }
 
+    #[expect(clippy::manual_map, reason = "Verus has no spec for Option::map with a closure.")]
     pub(crate) fn history_budget(&self) -> (r: Option<usize>)
         ensures r.is_none() == self.config.mlimit.is_none(),
     { match self.config.mlimit { Some(n) => Some(n - n / 2), None => None } }

@@ -126,6 +126,7 @@ proof fn encode_slot(fields: RegistryView, book: enc::Codebook<Value>, r: Record
     }
 }
 
+#[expect(clippy::collapsible_if, reason = "Pinned Verus does not support let chains.")]
 pub(crate) fn encode_record<M: FlatEncoder<Value>, L: Limits>(reg: &FieldRegistry, encoder: &mut M,
     record: &Record, limits: &mut L, world: &mut ObservationWorld) -> (result: Result<NumericEvent,HistoryError>)
     requires registry_wf(reg.fields(),reg.capacity_spec()),

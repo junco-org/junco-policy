@@ -153,6 +153,7 @@ impl NodeBudget {
         Self { limit, used: 0 }
     }
 
+    #[expect(clippy::collapsible_if, reason = "Pinned Verus does not support let chains.")]
     #[verus_spec(result => ensures
         final(self).limit() == old(self).limit(),
         final(self).used() == if old(self).used() + units > u64::MAX { u64::MAX }
