@@ -17,7 +17,7 @@ use history_store::record::{
     verify::{Transaction, encode_result},
 };
 use history_syntax::spec::records::*;
-use history_syntax::{Head, MAX_ARITY, Pattern, Record, RegexExpr, Rule, RuleMode, Value};
+use history_syntax::{Head, Pattern, Record, RegexExpr, Rule, RuleMode, Ty, Value};
 use junco_core::event::Request;
 use junco_core::spec::questions::{DomainsView, in_domains, refines};
 use junco_core::spec::semantics::{
@@ -102,8 +102,8 @@ pub proof fn theorem_monitor_checked_conflicts<M>(before: ValidatorView, tx: Tra
             let t = record_ty(request.event@);
             g.contains_key(field@) && t.contains_key(field@) && g[field@] == expected && t[field@] == found && expected != found
         },
-        HistoryError::FieldCapacity { field,capacity } => capacity == tx.before.book.len() && request.event@.contains_key(field@)
-            && (junco_core::compile::registry_names(tx.before.fields) + request.event@.dom()).len() > capacity,
+        HistoryError::MissingField { field } => junco_core::compile::registry_names(tx.before.fields).contains(field@)
+            && !request.event@.contains_key(field@),
         HistoryError::DuplicateField { field } => request.event@.contains_key(field@) && !record_wf(request.event),
         _ => false,
     },
@@ -221,7 +221,7 @@ pub proof fn theorem_analyzer_to_monitor<M>(
 
 /// Exec client: builds a validator with one rule over `head` and checks one request; the result
 /// satisfies `thm:matcher` and the state is trace safe, discharged from the public contracts only.
-fn monitor_client<M>(head: Head, request: Request<M>)
+fn monitor_client<M>(head: Head, request: Request<M>, fields: &[(&str, Ty)])
     -> (result: Result<(Validator, Result<Decision<M>, HistoryError>), CompileError>)
     ensures result matches Ok((state, answer)) ==> {
         let before = ValidatorView { history: Seq::<Record>::empty(), ..state@ };
@@ -234,7 +234,7 @@ fn monitor_client<M>(head: Head, request: Request<M>)
         &&& head_matches(head@, request.event@) ==> !(answer matches Ok(Decision::Grant(_)))
     },
 {
-    let store = Arc::new(Store::new(MAX_ARITY)?);
+    let store = Arc::new(Store::new(fields)?);
     let mut builder = Validator::builder(store);
     let rule = Rule::new(RuleMode::Forbid, head, RegexExpr::All);
     let ghost source = rule;
@@ -262,7 +262,7 @@ fn monitor_client_two_fields<M>(principal: i64, size: i64, metadata: M)
 {
     let event = Record::new([("principal",Value::int(principal)), ("size",Value::int(size))]);
     let head = Head::new([("principal",Pattern::variable("p")), ("size",Pattern::variable("s"))]);
-    monitor_client(head, Request::new(event, metadata))
+    monitor_client(head, Request::new(event, metadata), &[("principal", Ty::Int), ("size", Ty::Int)])
 }
 
 } // verus!

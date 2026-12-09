@@ -139,7 +139,7 @@ fn replay_inner(log: &mut Value, stats: &mut Stats, seconds: &mut f64) -> Result
             _ => return Err(format!("policy_decisions[{i}] has invalid decision")),
         }
     }
-    let store = Arc::new(Store::new(4).map_err(|e| e.to_string())?);
+    let store = Arc::new(Store::new(FLOW_TYPE).map_err(|e| e.to_string())?);
     let mut history = History::new(store).map_err(|e| e.to_string())?;
     let policy = camel_policy();
     let mut contact = 0;
@@ -421,3 +421,5 @@ pub(super) fn self_test() -> Result<(), String> {
     }
     Ok(())
 }
+
+const FLOW_TYPE: &[(&str, junco_policy::Ty)] = &[(junco_policy::fields::PRINCIPAL, junco_policy::Ty::Str), (junco_policy::fields::HANDLE, junco_policy::Ty::Int), (junco_policy::fields::ACTION, junco_policy::Ty::Str), (junco_policy::fields::LABEL, junco_policy::Ty::Str)];

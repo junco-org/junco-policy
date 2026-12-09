@@ -70,6 +70,8 @@ fn authorize(customer: &str, account: &str) -> Record {
         ("action", Value::str("authorize")),
         ("customer_id", Value::str(customer)),
         ("account_id", Value::str(account)),
+        ("refund_id", Value::str("")),
+        ("approved_amount", Value::int(0)),
     ])
 }
 
@@ -79,6 +81,7 @@ fn approve(refund: &str, customer: &str, amount: i64) -> Record {
         ("refund_id", Value::str(refund)),
         ("customer_id", Value::str(customer)),
         ("approved_amount", Value::int(amount)),
+        ("account_id", Value::str("")),
     ])
 }
 
@@ -109,7 +112,7 @@ fn history(length: usize, at: usize) -> History {
             approve(&format!("r{id}"), &format!("c{id}"), 100)
         }
     });
-    History::from_events(Arc::new(Store::new(6).expect("store")), events).expect("history")
+    History::from_events(Arc::new(Store::new(&[("action", junco_policy::Ty::Str), ("refund_id", junco_policy::Ty::Str), ("account_id", junco_policy::Ty::Str), ("customer_id", junco_policy::Ty::Str), ("approved_amount", junco_policy::Ty::Int)]).expect("store")), events).expect("history")
 }
 
 fn allow(policy: &RulePolicy, history: &History, candidate: &Record) -> bool {

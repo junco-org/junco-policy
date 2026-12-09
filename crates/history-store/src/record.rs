@@ -1,4 +1,4 @@
-//! Named fields have stable coordinates and first-use types within one store.
+//! A store fixes one declared record type: stable coordinates and the type of every field.
 //! Each mutation publishes its actual lock-entry and exit snapshots, even on failure.
 
 mod bytes;
@@ -9,10 +9,12 @@ use crate::store::{Event as NumericEvent, HistoryStore};
 use alloc::{string::String, sync::Arc, vec::Vec};
 use bytes::{BorrowedEncoder, ByteBook};
 pub use fields::FieldRegistry;
-use history_syntax::{MAX_ARITY, Record, Rule, RuleMode, Ty};
-use junco_core::compile::lower_flat;
+use history_syntax::{Record, Rule, RuleMode, Ty};
 #[cfg(verus_keep_ghost)]
-use junco_core::compile::{FieldResolver, FlatEncoder};
+use history_syntax::MAX_ARITY;
+use junco_core::compile::{FieldResolver, lower_flat};
+#[cfg(verus_keep_ghost)]
+use junco_core::compile::FlatEncoder;
 use junco_core::errors::{CompileError, HistoryError};
 use junco_core::flat::FlatPair;
 use junco_core::limits::Limits;
@@ -156,16 +158,20 @@ impl State {
         Snapshot { fields: self.fields.fields(), book: self.bytes.maps() }
     }
 
-    fn new(capacity: usize, Ghost(owner): Ghost<u64>,
+    fn new(fields: FieldRegistry, Ghost(owner): Ghost<u64>,
         Tracked(authority): Tracked<vstd::resource::map::GhostMapAuth<usize, vstd::resource::Loc>>)
         -> (out: Self)
-        requires 1 <= capacity <= MAX_ARITY, authority@ == map![0usize => authority.id()],
-        ensures state_wf(out), out.fields.capacity_spec() == capacity,
+        requires coord::registry_wf(fields.fields(), fields.capacity_spec()),
+            coord::registry_closed(fields.fields(), fields.capacity_spec()),
+            authority@ == map![0usize => authority.id()],
+        ensures state_wf(out), out.fields.capacity_spec() == fields.capacity_spec(),
             out.owner@ == owner, out.history_resources@ == authority,
-            out.snapshot() == empty_snapshot(capacity as nat),
+            out.snapshot() == (Snapshot { fields: fields.fields(),
+                book: Seq::new(fields.capacity_spec(), |_: int| Seq::empty()) }),
     {
+        let capacity = fields.capacity();
         Self {
-            fields: FieldRegistry::new(capacity), bytes: ByteBook::new(capacity), next_history: 1,
+            fields, bytes: ByteBook::new(capacity), next_history: 1,
             #[cfg(verus_keep_ghost)] owner: Ghost(owner),
             #[cfg(verus_keep_ghost)] history_resources: Tracked(authority),
             #[cfg(verus_keep_ghost)] latest_history: Tracked(None),
@@ -311,8 +317,9 @@ pub struct StoreLimits {
     pub rlimit: Option<u64>,
 }
 
-/// A field registry and history owner over the shared byte store of this capacity.
-/// Sharing this store also shares the first-use type of every registered field.
+/// A declared record type and history owner over the shared byte store of its arity.
+/// A record is accepted iff its type is a subtype of the declared one: every declared field is
+/// present with its declared type, and extra fields are kept but get no coordinate.
 pub struct Store {
     pub(crate) id: u64,
     pub(crate) registry: NativeRegistry,
@@ -324,6 +331,8 @@ pub struct Store {
     pub(crate) store_id_receipt: Tracked<StoreIdReceipt>,
     #[cfg(verus_keep_ghost)]
     pub(crate) registry_birth: Tracked<RegistryBirth>,
+    #[cfg(verus_keep_ghost)]
+    pub(crate) declared: Ghost<coord::RegistryView>,
 }
 
 /// Share the native store allocation without changing its logical contents.
@@ -382,39 +391,38 @@ pub fn issue_owner_id() -> (result: Result<u64, HistoryError>)
 }
 
 impl Store {
-    /// `capacity` is the maximum number of distinct field names, shared by rules and records.
-    pub fn new(capacity: usize) -> (result: Result<Self, HistoryError>)
-        ensures result matches Ok(store) ==> store_wf(store) && store.capacity_spec() == capacity,
-            result matches Ok(store) ==> store.config().mlimit is None && store.config().rlimit is None,
-            if 1 <= capacity <= MAX_ARITY {
-                result matches Err(e) ==> e == (HistoryError::IdExhausted { domain: "store" })
-            } else {
-                result matches Err(HistoryError::InvalidPolicy { path, message })
-                    && path@ == "store"@ && message == "field capacity must be between 1 and MAX_ARITY"
-            },
+    /// `fields` is the record type: every declared field with its type, in coordinate order.
+    pub fn new(fields: &[(&str, Ty)]) -> (result: Result<Self, HistoryError>)
+        ensures result matches Ok(store) ==> store_wf(store) && store.capacity_spec() == fields@.len()
+                && store.config().mlimit is None && store.config().rlimit is None
+                && base_snapshot(&store).fields == fields::declared_view(fields@),
+            result matches Err(e) ==> (e is InvalidPolicy && !(1 <= fields@.len() <= MAX_ARITY)) || e is DuplicateField
+                || e == (HistoryError::IdExhausted { domain: "store" }),
+            !(1 <= fields@.len() <= MAX_ARITY) ==> (result matches Err(HistoryError::InvalidPolicy { path, message })
+                && path@ == "store"@ && message == "record type must declare between 1 and MAX_ARITY fields"),
     {
-        Self::with_limits(capacity, StoreLimits { mlimit: None, rlimit: None })
+        Self::with_limits(fields, StoreLimits { mlimit: None, rlimit: None })
     }
 
     /// Constructs a store with immutable limits, shared by every history and rule using it.
-    pub fn with_limits(capacity: usize, limits: StoreLimits) -> (result: Result<Self, HistoryError>)
-        ensures result matches Ok(store) ==> store_wf(store) && store.capacity_spec() == capacity && store.config() == limits,
-            if 1 <= capacity <= MAX_ARITY {
-                result matches Err(e) ==> e == (HistoryError::IdExhausted { domain: "store" })
-            } else {
-                result matches Err(HistoryError::InvalidPolicy { path, message })
-                    && path@ == "store"@ && message == "field capacity must be between 1 and MAX_ARITY"
-            },
+    pub fn with_limits(fields: &[(&str, Ty)], limits: StoreLimits) -> (result: Result<Self, HistoryError>)
+        ensures result matches Ok(store) ==> store_wf(store) && store.capacity_spec() == fields@.len()
+                && store.config() == limits && base_snapshot(&store).fields == fields::declared_view(fields@),
+            result matches Err(e) ==> (e is InvalidPolicy && !(1 <= fields@.len() <= MAX_ARITY)) || e is DuplicateField
+                || e == (HistoryError::IdExhausted { domain: "store" }),
+            !(1 <= fields@.len() <= MAX_ARITY) ==> (result matches Err(HistoryError::InvalidPolicy { path, message })
+                && path@ == "store"@ && message == "record type must declare between 1 and MAX_ARITY fields"),
     {
-        if capacity == 0 || capacity > MAX_ARITY {
-            return Err(HistoryError::invalid_policy("store", "field capacity must be between 1 and MAX_ARITY"));
-        }
+        // An invalid type must not consume a store id.
+        let declared = FieldRegistry::declared(fields)?;
+        let capacity = declared.capacity();
+        let ghost declared_fields = declared.fields();
         let tracked (mut authority, empty) = vstd::resource::map::GhostMapAuth::new(
             Map::<usize, vstd::resource::Loc>::empty());
         let ghost registry = authority.id();
         let tracked birth = authority.insert(0, registry);
         let (id, _receipt) = allocate_store_id(Ghost(registry))?;
-        let state = State::new(capacity, Ghost(id), Tracked(authority));
+        let state = State::new(declared, Ghost(id), Tracked(authority));
         let mutex = NativeRegistry::new(state, Tracked(&birth));
         Ok(Self { id, registry: mutex, numeric_store: HistoryStore::new(capacity),
             limits: Arc::new(LimitState::new(limits)),
@@ -424,6 +432,8 @@ impl Store {
             store_id_receipt: _receipt,
             #[cfg(verus_keep_ghost)]
             registry_birth: Tracked(birth),
+            #[cfg(verus_keep_ghost)]
+            declared: Ghost(declared_fields),
         })
     }
 
@@ -483,7 +493,7 @@ impl Store {
         let ghost owner = self.id;
         let ghost registry = self.history_registry@;
         let ghost cap = self.capacity_spec();
-        let ghost empty = empty_snapshot(cap);
+        let ghost empty = base_snapshot(self);
         self.registry.with_state(Ghost(owner), Ghost(registry), Ghost(cap), Ghost(empty), Ghost(empty),
             &*self.numeric_store,
             |state: &mut State, numeric: &HistoryStore| -> (result: Result<(usize, Tracked<HistoryRegistration>, Tracked<crate::store::HistoryKeyReceipt>), HistoryError>)
@@ -505,7 +515,7 @@ impl Store {
             })
     }
 
-    /// Return the registered fields in numeric coordinate order, including untyped names.
+    /// Return the declared fields in numeric coordinate order; every type is `Some`.
     pub fn fields(&self) -> (out: Vec<(String, Option<Ty>)>)
         requires store_wf(*self),
         ensures exists|s: Snapshot| #[trigger] snapshot_published(registry_id(self), s)
@@ -514,7 +524,7 @@ impl Store {
         let ghost owner = self.id;
         let ghost registry = self.history_registry@;
         let ghost cap = self.capacity_spec();
-        let ghost empty = empty_snapshot(cap);
+        let ghost empty = base_snapshot(self);
         let (rows, _witness) = self.registry.with_state(Ghost(owner), Ghost(registry), Ghost(cap), Ghost(empty), Ghost(empty), (),
             |state: &mut State, _: ()| -> (out: (Vec<(String, Option<Ty>)>, Ghost<Snapshot>))
                 requires acquired(*old(state), owner, registry, cap, empty, empty),
@@ -533,14 +543,14 @@ impl Store {
     pub fn encode_record<L: Limits>(&self, record: &Record, limits: &mut L, world: &mut ObservationWorld)
         -> (out: Result<NumericEvent, HistoryError>)
         requires store_wf(*self),
-        ensures exists|tx: Transaction| transaction_frame(self, empty_snapshot(self.capacity_spec()),
-            empty_snapshot(self.capacity_spec()), tx) && #[trigger] encode_result(tx, *record, out),
+        ensures exists|tx: Transaction| transaction_frame(self, base_snapshot(self),
+            base_snapshot(self), tx) && #[trigger] encode_result(tx, *record, out),
     {
-        let ghost empty = empty_snapshot(self.capacity_spec());
+        let ghost empty = base_snapshot(self);
         self.encode_observed(record, limits, world, Ghost(empty), Ghost(empty)).0
     }
 
-    /// Record the registry state bracketing this encoding, including partial growth on error.
+    /// Record the registry state bracketing this encoding.
     pub fn encode_observed<L: Limits>(&self, record: &Record, limits: &mut L, world: &mut ObservationWorld,
         Ghost(first): Ghost<Snapshot>, Ghost(second): Ghost<Snapshot>)
         -> (out: (Result<NumericEvent, HistoryError>, Ghost<Transaction>))
@@ -564,7 +574,7 @@ impl Store {
                 let ghost before = state.snapshot();
                 let (limits, world, numeric) = ctx;
                 let mut encoder = BorrowedEncoder::new(&mut state.bytes, numeric);
-                let result = fields::encode_record(&mut state.fields, &mut encoder, record, limits, world);
+                let result = fields::encode_record(&state.fields, &mut encoder, record, limits, world);
                 encoder.finish();
                 let ghost after = state.snapshot();
                 proof {
@@ -579,10 +589,10 @@ impl Store {
     pub fn lower_rule<L: Limits>(&self, rule: &Rule, limits: &mut L, world: &mut ObservationWorld)
         -> (out: Result<(RuleMode, FlatPair<u64>), CompileError>)
         requires store_wf(*self),
-        ensures exists|tx: Transaction| transaction_frame(self, empty_snapshot(self.capacity_spec()),
-            empty_snapshot(self.capacity_spec()), tx) && #[trigger] lower_result(tx, *rule, out),
+        ensures exists|tx: Transaction| transaction_frame(self, base_snapshot(self),
+            base_snapshot(self), tx) && #[trigger] lower_result(tx, *rule, out),
     {
-        let ghost empty = empty_snapshot(self.capacity_spec());
+        let ghost empty = base_snapshot(self);
         self.lower_observed(rule, limits, world, Ghost(empty), Ghost(empty)).0
     }
 
@@ -608,7 +618,10 @@ impl Store {
             {
                 let ghost before = state.snapshot();
                 let (limits, world, numeric) = ctx;
-                let result = match junco_core::flatten::flatten_rule(rule, &mut state.fields, limits, world) {
+                let flattened = junco_core::flatten::flatten_rule(rule, &mut state.fields, limits, world);
+                // A closed registry is returned unchanged by every resolution.
+                proof { coord::lemma_registry_closed(before.fields, state.fields.fields(), cap); }
+                let result = match flattened {
                     Err(e) => Err(e),
                     Ok(flat) => {
                         let mut encoder = BorrowedEncoder::new(&mut state.bytes, numeric);
@@ -793,12 +806,13 @@ pub mod verify {
             left.store_id_receipt.borrow(), right.store_id_receipt.borrow());
     }
 
-    pub open spec fn empty_snapshot(capacity: nat) -> Snapshot {
-        Snapshot { fields: Seq::empty(), book: Seq::new(capacity, |_: int| Seq::empty()) }
+    /// The declared record type with an empty codebook: the snapshot the store was built with.
+    pub open(crate) spec fn base_snapshot(store: &Store) -> Snapshot {
+        Snapshot { fields: store.declared@, book: Seq::new(store.capacity_spec(), |_: int| Seq::empty()) }
     }
 
     pub open spec fn snapshot_wf(s: Snapshot, cap: nat) -> bool {
-        coord::registry_wf(s.fields, cap) && s.book.len() == cap
+        coord::registry_wf(s.fields, cap) && coord::registry_closed(s.fields, cap) && s.book.len() == cap
             && encoding::maps_wf(s.book, language::value_equality(), language::value_domain())
     }
 
@@ -833,7 +847,7 @@ pub mod verify {
     }
 
     pub open spec fn encode_result(tx: Transaction, r: Record, result: Result<NumericEvent, HistoryError>) -> bool {
-        fields::encode_result(tx.before.fields, tx.after.fields, tx.after.book, tx.before.book.len(), r, result)
+        tx.after.fields == tx.before.fields && fields::encode_result(tx.before.fields, tx.after.book, r, result)
     }
 
     pub open spec fn lower_result(tx: Transaction, r: Rule, result: Result<(RuleMode, FlatPair<u64>), CompileError>) -> bool {
@@ -859,7 +873,7 @@ pub mod verify {
         let cap = store.capacity_spec();
         &&& 1 <= cap <= MAX_ARITY && store.id > 0
         &&& mutex_valid(store.registry, store.id, store.history_registry@, cap)
-        &&& snapshot_published(store.history_registry@, empty_snapshot(cap))
+        &&& snapshot_published(store.history_registry@, base_snapshot(&store)) && snapshot_wf(base_snapshot(&store), cap)
         &&& store.numeric_store == crate::store::verify::singleton_store(cap) && numeric_for(&*store.numeric_store, cap)
         &&& store.store_id_receipt@.id() == store_id_authority() && store.store_id_receipt@.key() == store.id
         &&& store.store_id_receipt@.value() == store.history_registry@
@@ -867,10 +881,10 @@ pub mod verify {
         &&& store.registry_birth@.value() == store.history_registry@
     }
 
-    pub proof fn lemma_empty_snapshot(store: &Store)
+    pub proof fn lemma_base_snapshot(store: &Store)
         requires store_wf(*store),
-        ensures snapshot_published(registry_id(store), empty_snapshot(store.capacity_spec())),
-            snapshot_wf(empty_snapshot(store.capacity_spec()), store.capacity_spec()),
+        ensures snapshot_published(registry_id(store), base_snapshot(store)),
+            snapshot_wf(base_snapshot(store), store.capacity_spec()),
     {}
 
     pub proof fn registrations_agree(tracked left: &HistoryRegistration, tracked right: &HistoryRegistration)
@@ -924,6 +938,7 @@ pub mod verify {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use history_syntax::MAX_ARITY;
 
     #[test]
     fn checked_allocator_rejects_wrap_without_global_mutation() {
@@ -937,9 +952,9 @@ mod tests {
 
     #[test]
     fn store_and_history_ids_are_process_wide() {
-        let a = Arc::new(Store::new(1).unwrap());
+        let a = Arc::new(Store::new(&[("x", Ty::Int)]).unwrap());
         let owner = issue_owner_id().unwrap();
-        let b = Arc::new(Store::new(1).unwrap());
+        let b = Arc::new(Store::new(&[("x", Ty::Int)]).unwrap());
         assert!(a.id() < owner && owner < b.id());
         let h = crate::history::History::new(Arc::clone(&a)).unwrap();
         let other = crate::history::History::new(b).unwrap();
@@ -948,10 +963,10 @@ mod tests {
     }
 
     #[test]
-    fn failed_rule_retains_its_first_type_registration() {
+    fn ill_typed_rule_constant_is_rejected_against_the_declared_type() {
         use history_syntax::{AtomPattern, Comparison, Head, Pattern, RegexExpr, TestExpr};
         use junco_core::limits::Unmetered;
-        let store = Store::new(1).unwrap();
+        let store = Store::new(&[("size", Ty::Int)]).unwrap();
         let rule = Rule::new(
             RuleMode::Require,
             Head::new([("size", Pattern::constant(3_i64))]),
@@ -968,21 +983,32 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_capacities_do_not_create_stores() {
-        for capacity in [0, MAX_ARITY + 1, usize::MAX] {
+    fn invalid_record_types_do_not_create_stores() {
+        let too_many: Vec<(String, Ty)> = (0..=MAX_ARITY).map(|i| (alloc::format!("f{i}"), Ty::Int)).collect();
+        let too_many: Vec<(&str, Ty)> = too_many.iter().map(|(name, ty)| (name.as_str(), *ty)).collect();
+        for fields in [&[][..], &too_many[..]] {
             assert!(
-                matches!(Store::new(capacity), Err(HistoryError::InvalidPolicy { path, message })
-                if path == "store" && message == "field capacity must be between 1 and MAX_ARITY")
+                matches!(Store::new(fields), Err(HistoryError::InvalidPolicy { path, message })
+                if path == "store" && message == "record type must declare between 1 and MAX_ARITY fields")
             );
         }
-        for capacity in 1..=MAX_ARITY {
-            assert_eq!(Store::new(capacity).unwrap().capacity(), capacity);
+        for fields in [[("a", Ty::Int), ("a", Ty::Str)], [("a", Ty::Int), ("a", Ty::Int)]] {
+            assert_eq!(
+                Store::new(&fields).unwrap_err(),
+                HistoryError::DuplicateField { field: "a".into() }
+            );
+        }
+        for n in 1..=MAX_ARITY {
+            let store = Store::new(&too_many[..n]).unwrap();
+            assert_eq!(store.capacity(), n);
+            let declared: Vec<_> = too_many[..n].iter().map(|(name, ty)| (String::from(*name), Some(*ty))).collect();
+            assert_eq!(store.fields(), declared);
         }
     }
 
     #[test]
     fn exhausted_history_registration_keeps_existing_owner() {
-        let store = Arc::new(Store::new(1).unwrap());
+        let store = Arc::new(Store::new(&[("size", Ty::Int)]).unwrap());
         let q = Record::new([("size", history_syntax::Value::int(3))]);
         let h = crate::history::History::from_events(Arc::clone(&store), [q.clone()]).unwrap();
         let id = h.id();

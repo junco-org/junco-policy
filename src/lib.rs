@@ -10,7 +10,7 @@ pub mod fields;
 mod model;
 mod policy;
 
-pub use history_syntax::{Record, Value};
+pub use history_syntax::{Record, Ty, Value};
 pub use model::Action;
 pub use policy::agent::{AgentAction, AgentDenial, AgentPolicy, AgentRule, AgentRuleSet};
 pub use policy::flow::{FlowAction, FlowDenial, FlowPolicy, FlowRule};

@@ -94,10 +94,6 @@ pub open spec fn compatible(a: TyMap, b: TyMap) -> bool {
     forall|f: FieldView| #[trigger] a.contains_key(f) && b.contains_key(f) ==> a[f] == b[f]
 }
 
-pub open spec fn join(a: TyMap, b: TyMap) -> TyMap {
-    a.union_prefer_right(b)
-}
-
 pub open spec fn upper_bound(types: Seq<TyMap>, g: TyMap) -> bool {
     forall|i: int| 0 <= i < types.len() ==> ty_le(#[trigger] types[i], g)
 }

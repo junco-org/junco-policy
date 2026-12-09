@@ -34,8 +34,7 @@ pub open spec fn typed_frame(before: ValidatorView, after: ValidatorView) -> boo
 
 /// Conflict checks and their converse are against the state acquired under the lock.
 pub open spec fn input_valid(tx: Transaction, q: Record) -> bool {
-    record_wf(q) && compatible(registry_ty(tx.before.fields), record_ty(q@))
-        && (registry_names(tx.before.fields) + q@.dom()).len() <= tx.before.book.len()
+    record_wf(q) && junco_core::compile::record_typed(tx.before.fields, q@)
 }
 
 /// A checked input error is the encoder's exact error (field, tags, and committed prefix).

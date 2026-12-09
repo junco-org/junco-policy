@@ -27,7 +27,7 @@ const X: &str = "src/x";
 const Y: &str = "src/y";
 
 fn store() -> Arc<Store> {
-    Arc::new(Store::new(3).unwrap())
+    Arc::new(Store::new(&[(PRINCIPAL, Ty::Str), (ACTION, Ty::Str), (RESOURCE, Ty::Str)]).unwrap())
 }
 
 fn event(who: &str, action: Action, path: &str) -> Record {
@@ -326,24 +326,30 @@ fn retained_policy_rejects_a_foreign_store_without_mutating_history() {
 }
 
 #[test]
-fn partial_records_neither_fire_a_lock_head_nor_clear_a_claim() {
+fn partial_records_are_rejected_and_leave_claims_intact() {
     let store = store();
     let policy = LockPolicy::new(store.clone()).unwrap();
     let mut history = History::from_events(store, [on_x(OTHER, Action::Edit)]).unwrap();
     let edit = on_x(ME, Action::Edit);
-    for partial in [
-        Record::new([(RESOURCE, Value::str(X))]),
-        Record::new([(ACTION, Action::Release.into()), (RESOURCE, Value::str(X))]),
-        Record::new([
-            (ACTION, Action::Remove.into()),
-            (PRINCIPAL, Value::str(OTHER)),
-        ]),
+    for (partial, missing) in [
+        (Record::new([(RESOURCE, Value::str(X))]), PRINCIPAL),
+        (
+            Record::new([(ACTION, Action::Release.into()), (RESOURCE, Value::str(X))]),
+            PRINCIPAL,
+        ),
+        (
+            Record::new([
+                (ACTION, Action::Remove.into()),
+                (PRINCIPAL, Value::str(OTHER)),
+            ]),
+            RESOURCE,
+        ),
     ] {
-        assert_eq!(
-            policy.decide(&history, &partial).unwrap(),
-            PolicyDecision::Grant
-        );
-        history.push(partial).unwrap();
+        let error = HistoryError::MissingField {
+            field: missing.to_owned(),
+        };
+        assert_eq!(policy.decide(&history, &partial), Err(error.clone()));
+        assert_eq!(history.push(partial).unwrap_err(), error);
         let PolicyDecision::Deny {
             failed_precondition,
             allowed_fixes,

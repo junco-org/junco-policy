@@ -21,7 +21,7 @@ pub open spec fn resource_error(error: crate::errors::HistoryError) -> bool {
 }
 
 pub open spec fn input_error(error: HistoryError) -> bool {
-    matches!(error, HistoryError::FieldType { .. } | HistoryError::FieldCapacity { .. }
+    matches!(error, HistoryError::FieldType { .. } | HistoryError::MissingField { .. }
         | HistoryError::DuplicateField { .. })
 }
 
@@ -335,19 +335,6 @@ pub open spec fn least_violation(
 ) -> bool {
     0 <= index < rules.len() && rule_violated(rules[index], candidate, history)
         && forall|j: int| 0 <= j < index ==> !rule_violated(rules[j], candidate, history)
-}
-
-pub open spec fn history_well_typed(history: Seq<RecordView>) -> bool {
-    lub_exists(history.map_values(|r: RecordView| record_ty(r)))
-}
-
-pub open spec fn retained_types(rules: Seq<RuleView>, history: Seq<RecordView>) -> Seq<TyMap> {
-    rules.map_values(|r: RuleView| rule_ty(r)) + history.map_values(|r: RecordView| record_ty(r))
-}
-
-pub open spec fn well_typed(rules: Seq<RuleView>, history: Seq<RecordView>, candidate: RecordView) -> bool {
-    (forall|i: int| 0 <= i < rules.len() ==> rule_consistently_typed(#[trigger] rules[i]))
-        && lub_exists(retained_types(rules, history) + seq![record_ty(candidate)])
 }
 
 } // verus!

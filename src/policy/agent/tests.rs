@@ -1,12 +1,14 @@
 use super::*;
 use history_semantics::PolicyDecision;
 use history_store::{History, Store};
+use history_syntax::Ty;
+use junco_core::HistoryError;
 use std::sync::Arc;
 
 use std::slice::from_ref;
 
 fn history(events: &[Record]) -> History {
-    let store = Arc::new(Store::new(3).unwrap());
+    let store = Arc::new(Store::new(&[(PRINCIPAL, Ty::Str), (ACTION, Ty::Str), (CLASS, Ty::Str)]).unwrap());
     History::from_events(store, events.iter().cloned()).unwrap()
 }
 
@@ -165,7 +167,10 @@ fn peer_classes_can_be_forbidden_outright() {
         (ACTION, AgentAction::Contact.into()),
         (CLASS, "external".into()),
     ]);
-    let denial = policy.decide(&history(&[]), &anonymous).unwrap();
+    let store = Arc::new(Store::new(&[(ACTION, Ty::Str), (CLASS, Ty::Str)]).unwrap());
+    let denial = policy
+        .decide(&History::new(store).unwrap(), &anonymous)
+        .unwrap();
     assert_eq!(
         denial.failed_precondition,
         "<missing> contacted a forbidden external peer"
@@ -390,32 +395,33 @@ fn grants_persist_across_calls_even_without_rules() {
 
 #[test]
 fn a_partial_declassification_or_approval_does_not_clear_a_restriction() {
-    let policy = coding();
     let partial = |action| Record::new([(PRINCIPAL, "a".into()), (ACTION, Value::from(action))]);
-    let records = [read("a", "secret"), partial(AgentAction::Declassify)];
-    assert_eq!(
-        verdict(&policy, &records, &[contact("a", "external")]).as_deref(),
-        Some("a contacted an external peer after reading secret data")
-    );
-    let records = [edit("a", "src"), partial(AgentAction::Approve)];
-    assert!(verdict(&policy, &records, &[edit("a", "tests")]).is_some());
+    for action in [AgentAction::Declassify, AgentAction::Approve] {
+        assert_eq!(
+            history(&[]).push(partial(action)).unwrap_err(),
+            HistoryError::MissingField { field: CLASS.into() }
+        );
+    }
 }
 
 #[test]
-fn removal_budget_needs_a_principal_but_not_a_class() {
+fn removal_budget_rejects_records_without_declared_fields() {
     let policy = AgentPolicy::new().rule(AgentRule::deletion_budget(1, "delete".into()));
     let remove = Record::new([
         (ACTION, AgentAction::Remove.into()),
         (PRINCIPAL, "a".into()),
     ]);
     let mut log = history(&[]);
-    log.push(remove.clone()).unwrap();
-    log.push(Record::new([(ACTION, AgentAction::Approve.into())]))
-        .unwrap();
-    assert!(policy.decide(&log, &remove).is_some());
     assert_eq!(
-        policy.decide(&log, &Record::new([(ACTION, AgentAction::Remove.into())])),
-        None
+        log.push(remove).unwrap_err(),
+        HistoryError::MissingField { field: CLASS.into() }
+    );
+    let denial = policy
+        .decide(&log, &Record::new([(ACTION, AgentAction::Remove.into())]))
+        .unwrap();
+    assert_eq!(
+        denial.failed_precondition,
+        "policy failed: field principal is missing from the record"
     );
 }
 

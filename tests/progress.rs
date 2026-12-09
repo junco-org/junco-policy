@@ -6,7 +6,7 @@ use common::lock;
 use history_semantics::{Decision, PolicyDecision, Validator};
 use history_store::{History, Store};
 use history_syntax::{
-    AtomPattern, Comparison, Head, Pattern, Record, RegexExpr, Rule, RuleMode, TestExpr, Value,
+    AtomPattern, Comparison, Head, Pattern, Record, RegexExpr, Rule, RuleMode, TestExpr, Ty, Value,
 };
 use junco_core::{HistoryError, Request};
 use junco_policy::{
@@ -20,6 +20,7 @@ const BOB: i64 = 2;
 const A: i64 = 1;
 const B: i64 = 2;
 const OPERATIONS: [Action; 4] = [Action::Read, Action::Edit, Action::Release, Action::Remove];
+const LOCK: [(&str, Ty); 3] = [(PRINCIPAL, Ty::Int), (ACTION, Ty::Str), (RESOURCE, Ty::Int)];
 
 /// A fresh policy with no warm cursors: the reference every retained decision must match.
 fn cold(history: &History, candidate: &Record) -> PolicyDecision {
@@ -76,7 +77,7 @@ fn validator_with(store: Arc<Store>, rules: &[Rule]) -> Validator {
 
 /// First violated mode of `candidate` after uncached replay of `history` by a fresh validator.
 fn fresh(rules: &[Rule], history: &[Record], candidate: &Record) -> Option<RuleMode> {
-    let mut validator = validator_with(Arc::new(Store::new(4).unwrap()), rules);
+    let mut validator = validator_with(Arc::new(Store::new(&LOCK).unwrap()), rules);
     for event in history {
         assert!(
             validator
@@ -124,7 +125,7 @@ fn payload(actor: i64, action: Action, doc: i64, payload: impl Into<Value>) -> R
 #[test]
 fn rules_use_named_fields_and_history_keeps_full_payloads() {
     let rules = [prior_edit()];
-    let mut validator = validator_with(Arc::new(Store::new(4).unwrap()), &rules);
+    let mut validator = validator_with(Arc::new(Store::new(&LOCK).unwrap()), &rules);
     let alice = payload(ALICE, Action::Release, A, "probe");
     let bob = payload(BOB, Action::Release, A, "probe");
     let other_doc = payload(ALICE, Action::Release, B, "probe");
@@ -182,7 +183,7 @@ fn cached_residual_advances_at_every_appended_event() {
     ];
     let expected = [false, false, true, true, false, true];
 
-    let mut validator = validator_with(Arc::new(Store::new(3).unwrap()), &rules);
+    let mut validator = validator_with(Arc::new(Store::new(&LOCK).unwrap()), &rules);
     for (split, expected) in expected.into_iter().enumerate() {
         for pass in ["first", "repeat"] {
             assert_eq!(
@@ -211,7 +212,7 @@ fn cached_residual_advances_at_every_appended_event() {
 fn rollback_then_same_length_append_does_not_leak_a_warmed_grant() {
     let rules = [prior_edit()];
     let release = lock(ALICE, Action::Release, A);
-    let mut validator = validator_with(Arc::new(Store::new(3).unwrap()), &rules);
+    let mut validator = validator_with(Arc::new(Store::new(&LOCK).unwrap()), &rules);
 
     let before = validator.checkpoint();
     assert!(
@@ -237,7 +238,7 @@ fn rollback_then_same_length_append_does_not_leak_a_warmed_grant() {
 
 #[test]
 fn owners_and_replacements_keep_separate_progress() {
-    let store = Arc::new(Store::new(3).unwrap());
+    let store = Arc::new(Store::new(&LOCK).unwrap());
     let policy = LockPolicy::new(Arc::clone(&store)).unwrap();
     let release = lock(ALICE, Action::Release, A);
 
@@ -279,7 +280,7 @@ fn owners_and_replacements_keep_separate_progress() {
 #[test]
 fn foreign_and_future_checkpoints_are_rejected_before_mutation() {
     let events = [lock(ALICE, Action::Read, A), lock(BOB, Action::Read, B)];
-    let store = Arc::new(Store::new(3).unwrap());
+    let store = Arc::new(Store::new(&LOCK).unwrap());
     let mut owner = History::from_events(Arc::clone(&store), events.iter().cloned()).unwrap();
     let other = History::from_events(store, events.iter().cloned()).unwrap();
     let foreign = other.checkpoint();
@@ -309,7 +310,7 @@ fn foreign_and_future_checkpoints_are_rejected_before_mutation() {
 
     // Validators delegate to their owner; denials never append.
     let rules = [prior_edit()];
-    let store = Arc::new(Store::new(3).unwrap());
+    let store = Arc::new(Store::new(&LOCK).unwrap());
     let mut validator = validator_with(Arc::clone(&store), &rules);
     let mut stranger = validator_with(store, &rules);
     assert!(
@@ -336,7 +337,7 @@ fn foreign_and_future_checkpoints_are_rejected_before_mutation() {
 #[test]
 fn evicted_cursor_rereads_history_and_keeps_its_verdict() {
     let rules = [prior_edit()];
-    let mut validator = validator_with(Arc::new(Store::new(4).unwrap()), &rules);
+    let mut validator = validator_with(Arc::new(Store::new(&LOCK).unwrap()), &rules);
     assert!(
         validator
             .check(Request::new(payload(ALICE, Action::Edit, A, 0), ()))
@@ -410,7 +411,7 @@ fn alternating_bindings_and_owners_change_work_never_verdicts() {
         ]),
         contains(same_operation),
     )];
-    let store = Arc::new(Store::new(3).unwrap());
+    let store = Arc::new(Store::new(&LOCK).unwrap());
     let mut validator = validator_with(Arc::clone(&store), &rules);
     // Nine distinct (operation, doc) pairs, so every seed is granted.
     for index in 0..9i64 {
@@ -461,7 +462,7 @@ fn lagging_rules_resume_independently_after_rollback() {
         ),
     ];
     let release = lock(ALICE, Action::Release, A);
-    let mut validator = validator_with(Arc::new(Store::new(3).unwrap()), &rules);
+    let mut validator = validator_with(Arc::new(Store::new(&LOCK).unwrap()), &rules);
     let empty = validator.checkpoint();
 
     assert_eq!(
@@ -501,7 +502,7 @@ fn warm_permits_read_no_history_and_one_append_reads_one_event() {
         release_head(),
         RegexExpr::star(RegexExpr::test(action_is(Action::Read))),
     )];
-    let mut validator = validator_with(Arc::new(Store::new(4).unwrap()), &rules);
+    let mut validator = validator_with(Arc::new(Store::new(&LOCK).unwrap()), &rules);
     for sequence in 0..4_096 {
         let event = payload(sequence % 7, Action::Read, sequence % 5, sequence);
         assert!(validator.check(Request::new(event, ())).unwrap().is_grant());

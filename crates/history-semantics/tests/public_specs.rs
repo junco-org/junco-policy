@@ -13,7 +13,7 @@ use history_store::history::{History, verify as history};
 use history_store::record::{Store, share_store, verify as books};
 use history_store::store::{HistoryStore, verify as records};
 use history_syntax::spec::records::{HeadView, RecordView, RegexView, TestView};
-use history_syntax::{Component, Head, MAX_ARITY, Record, RegexExpr, Rule, RuleMode, Value};
+use history_syntax::{Component, Head, MAX_ARITY, Record, RegexExpr, Rule, RuleMode, Ty, Value};
 use junco_core::event::Request;
 use junco_core::limits::Limits;
 use junco_core::observation::ObservationWorld;
@@ -33,13 +33,13 @@ fn named_projection<'a>(record: &'a Record, field: &str) -> (result: Option<&'a 
         None => !record@.contains_key(field@) },
 { record.get(field) }
 
-fn vec_history(events: Vec<Record>) -> (result: Result<History, HistoryError>)
+fn vec_history(events: Vec<Record>, fields: &[(&str, Ty)]) -> (result: Result<History, HistoryError>)
     ensures result matches Ok(value) ==> history::history_wf(value)
         && history::raw_events(value) == events@
         && history::store_of(value).config().mlimit is None && history::evicted(value) == 0
         && value.spec_numeric().spec_revision() == 0,
 {
-    let store = Arc::new(Store::new(MAX_ARITY)?);
+    let store = Arc::new(Store::new(fields)?);
     proof { history_specs::lemma_vec_into_iter_yields(events); }
     let value = History::from_events(store, events)?;
     proof { history::lemma_initialized_history_facts(value, store); }
@@ -47,22 +47,23 @@ fn vec_history(events: Vec<Record>) -> (result: Result<History, HistoryError>)
 }
 
 // Scoped record rules cannot manufacture structural or scope errors.
-fn scoped_production_compile(source: Rule)
+fn scoped_production_compile(source: Rule, fields: &[(&str, Ty)])
     -> (result: Result<CompiledRule, CompileError>)
     requires dsl::head_scoped(source.head@),
-        dsl::regex_scoped(source.tail@, source.head@),
+        dsl::regex_scoped(source.tail@, source.head@), 1 <= fields@.len() <= MAX_ARITY,
     ensures history_specs::no_invariant_compile_failure(result),
         !(result matches Err(CompileError::VariableFieldConflict { .. })),
         !(result matches Err(CompileError::UnboundVariable { .. })),
         !(result matches Err(CompileError::Runtime(HistoryError::InvalidPolicy { .. }))),
 {
-    let store = Arc::new(Store::new(MAX_ARITY)?);
+    let store = Arc::new(Store::new(fields)?);
     CompiledRule::new(store, source)
 }
 
 // One executable client is universally instantiated over all five truth-table cases.
 fn compiled_truth_table(
     head: Head, mode: RuleMode, universal: bool, events: Vec<Record>, candidate: &Record,
+    fields: &[(&str, Ty)],
 ) -> (result: Result<(History, CompiledRule, Result<Option<bool>, HistoryError>), CompileError>)
     ensures result matches Ok((value, rule, answer)) ==>
         history::raw_events(value) == events@
@@ -78,7 +79,7 @@ fn compiled_truth_table(
             == (dsl::head_matches(head@, candidate@)
                 && match mode { RuleMode::Require => !universal, RuleMode::Forbid => universal })),
 {
-    let store = Arc::new(Store::new(MAX_ARITY)?);
+    let store = Arc::new(Store::new(fields)?);
     let owner = share_store(&store);
     proof { books::lemma_same_store_owner_identity(store, owner); }
     proof { history_specs::lemma_vec_into_iter_yields(events); }
@@ -103,33 +104,33 @@ fn compiled_truth_table(
 }
 
 fn five_decision_cases(mismatch: Head, require_all: Head, forbid_all: Head,
-    require_empty: Head, forbid_empty: Head, candidate: &Record) -> Result<(), CompileError>
+    require_empty: Head, forbid_empty: Head, candidate: &Record, fields: &[(&str, Ty)]) -> Result<(), CompileError>
     requires !dsl::head_matches(mismatch@, candidate@),
         dsl::head_matches(require_all@, candidate@),
         dsl::head_matches(forbid_all@, candidate@),
         dsl::head_matches(require_empty@, candidate@),
         dsl::head_matches(forbid_empty@, candidate@),
 {
-    let (value, rule, answer) = compiled_truth_table(mismatch, RuleMode::Require, false, Vec::new(), candidate)?;
+    let (value, rule, answer) = compiled_truth_table(mismatch, RuleMode::Require, false, Vec::new(), candidate, fields)?;
     assert(answer is Ok ==> answer == Ok(None));
     assert(answer is Ok ==> !dsl::rule_violated(compiled::source_rule(rule)@, *candidate, history::raw_events(value)));
-    let (value, rule, answer) = compiled_truth_table(require_all, RuleMode::Require, true, Vec::new(), candidate)?;
+    let (value, rule, answer) = compiled_truth_table(require_all, RuleMode::Require, true, Vec::new(), candidate, fields)?;
     assert(answer is Ok ==> answer == Ok(Some(true)));
     assert(answer is Ok ==> !dsl::rule_violated(compiled::source_rule(rule)@, *candidate, history::raw_events(value)));
-    let (value, rule, answer) = compiled_truth_table(forbid_all, RuleMode::Forbid, true, Vec::new(), candidate)?;
+    let (value, rule, answer) = compiled_truth_table(forbid_all, RuleMode::Forbid, true, Vec::new(), candidate, fields)?;
     assert(answer is Ok ==> answer == Ok(Some(true)));
     assert(answer is Ok ==> dsl::rule_violated(compiled::source_rule(rule)@, *candidate, history::raw_events(value)));
-    let (value, rule, answer) = compiled_truth_table(require_empty, RuleMode::Require, false, Vec::new(), candidate)?;
+    let (value, rule, answer) = compiled_truth_table(require_empty, RuleMode::Require, false, Vec::new(), candidate, fields)?;
     assert(answer is Ok ==> answer == Ok(Some(false)));
     assert(answer is Ok ==> dsl::rule_violated(compiled::source_rule(rule)@, *candidate, history::raw_events(value)));
-    let (value, rule, answer) = compiled_truth_table(forbid_empty, RuleMode::Forbid, false, Vec::new(), candidate)?;
+    let (value, rule, answer) = compiled_truth_table(forbid_empty, RuleMode::Forbid, false, Vec::new(), candidate, fields)?;
     assert(answer is Ok ==> answer == Ok(Some(false)));
     assert(answer is Ok ==> !dsl::rule_violated(compiled::source_rule(rule)@, *candidate, history::raw_events(value)));
     Ok(())
 }
 
 // An empty table never selects a diagnostic, even when candidate validation fails.
-fn empty_policy(events: Vec<Record>, candidate: &Record)
+fn empty_policy(events: Vec<Record>, candidate: &Record, fields: &[(&str, Ty)])
     -> (result: Result<(CompiledPolicy<()>, Result<PolicyDecision, HistoryError>), CompileError>)
     ensures result matches Ok((state, answer)) ==>
         policy::policy_sources(state) == Seq::<Rule>::empty()
@@ -137,7 +138,7 @@ fn empty_policy(events: Vec<Record>, candidate: &Record)
         && policy::policy_diagnostic_calls(state) == 0
         && (answer is Ok ==> answer == Ok(PolicyDecision::Grant)),
 {
-    let store = Arc::new(Store::new(MAX_ARITY)?);
+    let store = Arc::new(Store::new(fields)?);
     let owner = share_store(&store);
     proof { history_specs::lemma_vec_into_iter_yields(events); }
     let value = History::from_events(owner, events)?;
@@ -155,7 +156,7 @@ fn empty_policy(events: Vec<Record>, candidate: &Record)
 fn trace_first_diagnostic<D0: Fn(&Record) -> (String, Vec<String>) + Send + Sync + 'static,
     D1: Fn(&Record) -> (String, Vec<String>) + Send + Sync + 'static>(
     first_head: Head, second_head: Head, events: Vec<Record>, candidate: &Record,
-    first_diagnostic: D0, second_diagnostic: D1,
+    first_diagnostic: D0, second_diagnostic: D1, fields: &[(&str, Ty)],
 ) -> (result: Result<(History, TracePolicy, Result<PolicyDecision, HistoryError>), CompileError>)
     requires dsl::head_matches(first_head@, candidate@),
         dsl::head_matches(second_head@, candidate@),
@@ -182,7 +183,7 @@ fn trace_first_diagnostic<D0: Fn(&Record) -> (String, Vec<String>) + Send + Sync
                     && call_ensures(first_diagnostic, (argument,), (failed_precondition, allowed_fixes)),
         },
 {
-    let store = Arc::new(Store::new(MAX_ARITY)?);
+    let store = Arc::new(Store::new(fields)?);
     let owner = share_store(&store);
     proof { books::lemma_same_store_owner_identity(store, owner); }
     proof { history_specs::lemma_vec_into_iter_yields(events); }
@@ -263,7 +264,7 @@ fn trace_first_diagnostic<D0: Fn(&Record) -> (String, Vec<String>) + Send + Sync
     Ok((value, state, answer))
 }
 
-fn validator_transaction<M>(head: Head, universal: bool, request: Request<M>)
+fn validator_transaction<M>(head: Head, universal: bool, request: Request<M>, fields: &[(&str, Ty)])
     -> (result: Result<(Validator, Result<Decision<M>, HistoryError>), CompileError>)
     requires dsl::head_matches(head@, request.event@),
     ensures result matches Ok((state, answer)) ==> state.wf()
@@ -278,7 +279,7 @@ fn validator_transaction<M>(head: Head, universal: bool, request: Request<M>)
             Err(_) => state@.history == Seq::<Record>::empty(),
         },
 {
-    let store = Arc::new(Store::new(MAX_ARITY)?);
+    let store = Arc::new(Store::new(fields)?);
     let mut builder = Validator::builder(store);
     let tail = if universal { RegexExpr::All } else { RegexExpr::Empty };
     let rule = Rule::new(RuleMode::Require, head, tail);
@@ -319,7 +320,7 @@ fn validator_transaction<M>(head: Head, universal: bool, request: Request<M>)
     Ok((state, answer))
 }
 
-fn trace_observations(rules: Vec<TraceRule>, events: Vec<Record>, candidate: &Record)
+fn trace_observations(rules: Vec<TraceRule>, events: Vec<Record>, candidate: &Record, fields: &[(&str, Ty)])
     -> (result: Result<(History, TracePolicy, Result<PolicyDecision, HistoryError>), CompileError>)
     ensures result matches Ok((value, state, answer)) ==>
         history::raw_events(value) == events@
@@ -341,7 +342,7 @@ fn trace_observations(rules: Vec<TraceRule>, events: Vec<Record>, candidate: &Re
                         trace::trace_selected_index(state) as int)),
         },
 {
-    let store = Arc::new(Store::new(MAX_ARITY)?);
+    let store = Arc::new(Store::new(fields)?);
     let owner = share_store(&store);
     proof {
         history_specs::lemma_vec_into_iter_yields(events);
@@ -436,11 +437,11 @@ proof fn last_state_change_cases(
     }
 }
 
-fn shared_owner(source: Rule, candidate: &Record)
+fn shared_owner(source: Rule, candidate: &Record, fields: &[(&str, Ty)])
     -> (result: Result<Result<Option<bool>, HistoryError>, CompileError>)
     ensures result matches Ok(answer) ==> answer != Err(HistoryError::WrongHistoryOwner),
 {
-    let store = Arc::new(Store::new(MAX_ARITY)?);
+    let store = Arc::new(Store::new(fields)?);
     let owner = share_store(&store);
     proof { books::lemma_same_store_owner_identity(store, owner); }
     let value = History::new(owner)?;
@@ -456,11 +457,12 @@ fn shared_owner(source: Rule, candidate: &Record)
     Ok(answer)
 }
 
-fn independent_owners(head: Head, candidate: &Record)
+fn independent_owners(head: Head, candidate: &Record,
+    left_fields: &[(&str, Ty)], right_fields: &[(&str, Ty)])
     -> (result: Result<Result<Option<bool>, HistoryError>, CompileError>)
     ensures result matches Ok(answer) ==> answer == Err(HistoryError::WrongHistoryOwner),
 {
-    let (mut left, right) = (Store::new(MAX_ARITY)?, Store::new(MAX_ARITY)?);
+    let (mut left, right) = (Store::new(left_fields)?, Store::new(right_fields)?);
     proof { books::lemma_distinct_stores(&mut left, &right); }
     let left = Arc::new(left);
     let right = Arc::new(right);
@@ -571,7 +573,7 @@ fn record_rollback_table(value: &mut History, checkpoint: history_store::history
 }
 
 // These concrete reachable states cover no-op, shrink, owner precedence, and a future marker.
-fn record_history_transactions(event: Record)
+fn record_history_transactions(event: Record, fields: &[(&str, Ty)])
     -> (result: Result<History, HistoryError>)
     ensures result matches Ok(value) ==> history::same_rows(history::raw_events(value), seq![event])
         && value.spec_numeric().spec_revision() == 2,
@@ -579,7 +581,7 @@ fn record_history_transactions(event: Record)
     let mut events = Vec::new();
     events.push(event.clone());
     events.push(event.clone());
-    let mut value = vec_history(events)?;
+    let mut value = vec_history(events, fields)?;
     let full = value.checkpoint();
     let ghost original = value;
     proof { history::lemma_checkpoint_matches(value, full); }

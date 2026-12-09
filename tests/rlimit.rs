@@ -6,7 +6,7 @@ mod scenario;
 use history_semantics::{PolicyDecision, TracePolicy, TraceRule, Validator};
 use history_store::{History, Store, StoreLimits};
 use history_syntax::{
-    AtomPattern, Comparison, Head, Pattern, Record, RegexExpr, Rule, RuleMode, TestExpr,
+    AtomPattern, Comparison, Head, Pattern, Record, RegexExpr, Rule, RuleMode, TestExpr, Ty,
 };
 use junco_core::{CompileError, HistoryError, Request, limits::LimitError};
 use junco_policy::{
@@ -19,7 +19,7 @@ use std::sync::Arc;
 fn store(rlimit: u64) -> Arc<Store> {
     Arc::new(
         Store::with_limits(
-            3,
+            &[(PRINCIPAL, Ty::Int), (ACTION, Ty::Str), (RESOURCE, Ty::Int)],
             StoreLimits {
                 rlimit: Some(rlimit),
                 mlimit: None,

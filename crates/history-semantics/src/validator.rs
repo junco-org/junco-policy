@@ -86,8 +86,8 @@ impl ValidatorBuilder {
         requires books::store_wf(*store),
         ensures builder.wf(), builder.rules() == Seq::<RuleView>::empty(), builder.registry_store() == store,
     {
-        let ghost empty = books::empty_snapshot(store.capacity_spec());
-        proof { books::lemma_empty_snapshot(&*store); }
+        let ghost empty = books::base_snapshot(&*store);
+        proof { books::lemma_base_snapshot(&*store); }
         let builder = Self { store, rules: Vec::new(), tx: Ghost(books::Transaction { before: empty, after: empty }) };
         assert(builder.rules() =~= Seq::<RuleView>::empty());
         builder
@@ -201,6 +201,10 @@ impl Validator {
         let ghost entry = *self;
         proof { raw::lemma_history_frame_facts(entry.history, entry.history); }
         let (prepared, first) = self.inspect(&request.event, limits, world)?;
+        proof {
+            let tx = self.tx@;
+            lemma_record_typed(tx.before.fields, self@.capacity, request.event@);
+        }
         if let Some(index) = first {
             let mode = self.rules[index].mode();
             proof { compiled::lemma_compiled_source_mode(self.rules@[index as int], mode); }
@@ -216,7 +220,7 @@ impl Validator {
             let h = raw::raw_events(self.history);
             if result is Ok {
                 let k = raw::evicted(self.history) - raw::evicted(entry.history);
-                assert forall|j: int| 0 <= j < h.len() implies ty_le(record_ty((#[trigger] h[j])@), self@.store_ty) by {
+                assert forall|j: int| 0 <= j < h.len() implies ty_le(self@.store_ty, record_ty((#[trigger] h[j])@)) by {
                     if j < h.len()-1 {
                         assert(h.drop_last()[j] == entry@.history.skip(k)[j]);
                         assert(h[j] == entry@.history[j + k]);
@@ -273,7 +277,7 @@ impl Validator {
         proof {
             let cap = self@.capacity;
             verify::lift_table(self.rules@, raw::store_of(self.history), entry.tx@.after, tx@.after);
-            lemma_registry_monotone(entry.tx@.after.fields, tx@.after.fields, cap);
+            lemma_registry_closed(entry.tx@.after.fields, tx@.after.fields, cap);
             assert(verify::rows_typed(self@.history, self@.store_ty));
         }
         let prepared = prepared?;
@@ -333,7 +337,7 @@ impl Validator {
             raw::lemma_rollback_result(entry.history, self.history, checkpoint, result);
             raw::lemma_history_frame_facts(entry.history, self.history);
             let after = self@.history;
-            assert forall|i: int| 0 <= i < after.len() implies ty_le(record_ty((#[trigger] after[i])@), self@.store_ty) by {
+            assert forall|i: int| 0 <= i < after.len() implies ty_le(self@.store_ty, record_ty((#[trigger] after[i])@)) by {
                 assert(after[i] == entry@.history[i]);
             }
         }
@@ -402,8 +406,9 @@ pub mod verify {
         }
     }
 
+    /// Every committed record inhabits the store's declared record type.
     pub open spec fn rows_typed(h: Seq<Record>, g: TyMap) -> bool {
-        forall|i: int| 0 <= i < h.len() ==> ty_le(record_ty((#[trigger] h[i])@), g)
+        forall|i: int| 0 <= i < h.len() ==> ty_le(g, record_ty((#[trigger] h[i])@))
     }
 
     /// The transaction is the store's actual acquisition, extending *both* retained publications.
@@ -420,51 +425,17 @@ pub mod verify {
             before.transaction().after, after.transaction()),
     { lemma_registry_monotone(before.tx@.after.fields,after.tx@.before.fields,before@.capacity); }
 
-    /// The store is an upper bound of all retained types. A necessary-and-sufficient comparison
-    /// with the record language requires the store itself to be their *least* upper bound.
-    pub proof fn lemma_validator_well_typed(v: Validator, q: RecordView)
+    /// Every retained rule typechecks against the store's record type; every committed record inhabits it.
+    pub proof fn lemma_validator_typed(v: Validator)
         requires v.wf(),
-        ensures upper_bound(sem::retained_types(v@.rules,sem::history_view(v@.history)), v@.store_ty),
-            forall|i:int| 0 <= i < v@.rules.len() ==> sem::rule_consistently_typed(#[trigger] v@.rules[i]),
-            compatible(v@.store_ty, record_ty(q)) ==> sem::well_typed(v@.rules, sem::history_view(v@.history), q),
-            (forall|b: TyMap| #[trigger] upper_bound(sem::retained_types(v@.rules,sem::history_view(v@.history)),b) ==> ty_le(v@.store_ty,b))
-                ==> (sem::well_typed(v@.rules,sem::history_view(v@.history),q) ==> compatible(v@.store_ty,record_ty(q))),
+        ensures forall|i: int| 0 <= i < v@.rules.len() ==> sem::rule_wf(#[trigger] v@.rules[i])
+                && ty_le(sem::rule_ty(v@.rules[i]), v@.store_ty),
+            forall|j: int| 0 <= j < v@.history.len() ==> ty_le(v@.store_ty, record_ty((#[trigger] v@.history[j])@)),
     {
-        let h = sem::history_view(v@.history);
-        let ts = sem::retained_types(v@.rules, h);
-        assert forall|i:int| 0 <= i < ts.len() implies ty_le(#[trigger] ts[i], v@.store_ty) by {
-            if i < v.rules@.len() {
-                assert(rule_at(v.rules@[i], raw::store_of(v.history), v.tx@.after));
-                assert(ts[i] == sem::rule_ty(v@.rules[i]));
-            } else {
-                let j = i-v.rules@.len();
-                assert(ts[i] == record_ty(v@.history[j]@));
-            }
-        }
-        assert forall|i:int| 0 <= i < v@.rules.len() implies sem::rule_consistently_typed(#[trigger] v@.rules[i]) by {
+        assert forall|i: int| 0 <= i < v@.rules.len() implies sem::rule_wf(#[trigger] v@.rules[i])
+            && ty_le(sem::rule_ty(v@.rules[i]), v@.store_ty) by {
             assert(rule_at(v.rules@[i], raw::store_of(v.history), v.tx@.after));
         }
-        junco_core::verify::dsl::lemma_well_typed_extension(v@.rules,h,q,v@.store_ty);
-    }
-
-    /// The same equivalence at the actual acquisition, including types introduced since the
-    /// prior call. Types introduced by a rolled-back, denied, or partially encoded input count.
-    pub proof fn lemma_acquired_well_typed(v: Validator, after: Validator, q: RecordView)
-        requires v.wf(), acquisition(v,after),
-        ensures ({ let g = registry_ty(after.transaction().before.fields);
-            let h = sem::history_view(v@.history);
-            &&& compatible(g,record_ty(q)) ==> sem::well_typed(v@.rules,h,q)
-            &&& (forall|b:TyMap| #[trigger] upper_bound(sem::retained_types(v@.rules,h),b) ==> ty_le(g,b))
-                ==> (sem::well_typed(v@.rules,h,q) ==> compatible(g,record_ty(q)))
-        }),
-    {
-        lemma_validator_well_typed(v,q);
-        lemma_acquisition(v,after);
-        let h = sem::history_view(v@.history);
-        let ts = sem::retained_types(v@.rules,h);
-        let g = registry_ty(after.transaction().before.fields);
-        assert forall|i:int| 0 <= i < ts.len() implies ty_le(#[trigger] ts[i],g) by { assert(ty_le(ts[i],v@.store_ty)); }
-        junco_core::verify::dsl::lemma_well_typed_extension(v@.rules,h,q,g);
     }
 
     /// The denial's explanation names the violated rule's mode.
@@ -520,9 +491,15 @@ pub mod verify {
 mod tests {
     use super::*;
     use history_syntax::{
-        AtomPattern, Comparison, Head, Pattern as P, RegexExpr as R, TestExpr as T, Value,
+        AtomPattern, Comparison, Head, Pattern as P, RegexExpr as R, TestExpr as T, Ty, Value,
     };
     use junco_core::limits::LimitError;
+
+    const LOCK: [(&str, Ty); 3] = [
+        ("principal", Ty::Int),
+        ("action", Ty::Str),
+        ("resource", Ty::Int),
+    ];
 
     fn document(principal: i64, action: &str, payload: i64) -> Record {
         Record::new([
@@ -539,7 +516,7 @@ mod tests {
         document(7, "release", 21)
     }
     fn store() -> Arc<Store> {
-        Arc::new(Store::new(4).unwrap())
+        Arc::new(Store::new(&LOCK).unwrap())
     }
     fn any_head() -> Head {
         Head::new([] as [(&str, P); 0])

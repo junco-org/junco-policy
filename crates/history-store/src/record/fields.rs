@@ -1,4 +1,4 @@
-//! Stable coordinates and first-use types, shared by record and policy lowering.
+//! Stable coordinates and declared types, shared by record and policy lowering.
 
 use alloc::borrow::ToOwned;
 use alloc::{string::String, vec::Vec};
@@ -14,7 +14,7 @@ use vstd::prelude::*;
 mod encode;
 pub(crate) use encode::encode_record;
 #[cfg(verus_keep_ghost)]
-pub use encode::{encode_result, installed, numeric_values, prefix_result};
+pub use encode::{encode_result, numeric_values};
 
 verus! {
 
@@ -23,6 +23,11 @@ broadcast use {vstd::std_specs::vec::group_vec_axioms, vstd::seq::group_seq_lemm
 
 pub open spec fn fields_view_of(rows: Seq<(String, Option<Ty>)>) -> RegistryView {
     rows.map_values(|p: (String, Option<Ty>)| (p.0@, p.1))
+}
+
+/// The registry view of a declared record type.
+pub open spec fn declared_view(fields: Seq<(&str, Ty)>) -> RegistryView {
+    fields.map_values(|p: (&str, Ty)| (p.0@, Some(p.1)))
 }
 
 /// Coordinates are insertion order, not lexicographic order. A field without a type
@@ -40,6 +45,74 @@ impl FieldRegistry {
     {
         assert!(capacity > 0 && capacity <= MAX_ARITY);
         Self { entries: Vec::new(), capacity }
+    }
+
+    /// A closed registry holding exactly the declared fields, in declaration order.
+    pub fn declared(fields: &[(&str, Ty)]) -> (out: Result<Self, HistoryError>)
+        ensures match out {
+            Ok(s) => s.fields() == declared_view(fields@) && s.capacity_spec() == fields@.len()
+                && registry_wf(s.fields(), s.capacity_spec()) && registry_closed(s.fields(), s.capacity_spec()),
+            Err(HistoryError::InvalidPolicy { path, message }) => !(1 <= fields@.len() <= MAX_ARITY)
+                && path@ == "store"@ && message == "record type must declare between 1 and MAX_ARITY fields",
+            Err(HistoryError::DuplicateField { field }) => exists|i: int, j: int| 0 <= i < j < fields@.len()
+                && (#[trigger] fields@[i]).0@ == field@ && (#[trigger] fields@[j]).0@ == field@,
+            Err(_) => false,
+        },
+            !(1 <= fields@.len() <= MAX_ARITY) ==> out matches Err(HistoryError::InvalidPolicy { .. }),
+    {
+        if fields.is_empty() || fields.len() > MAX_ARITY {
+            return Err(HistoryError::invalid_policy("store", "record type must declare between 1 and MAX_ARITY fields"));
+        }
+        let mut reg = Self::new(fields.len());
+        let mut i = 0;
+        while i < fields.len()
+            invariant i <= fields.len(), 1 <= fields.len() <= MAX_ARITY, reg.capacity_spec() == fields@.len(),
+                registry_wf(reg.fields(), fields@.len() as nat), reg.fields() == declared_view(fields@.take(i as int)),
+            decreases fields.len() - i,
+        {
+            let name = fields[i].0;
+            let ty = fields[i].1;
+            let ghost a = reg.fields();
+            proof { assert(a.len() == i); }
+            match reg.resolve(name, Some(ty)) {
+                Ok(c) => if (c.0 as usize) < i {
+                    proof { assert(a[c.0 as int].0 == fields@[c.0 as int].0@); }
+                    return Err(HistoryError::DuplicateField { field: name.to_owned() });
+                } else {
+                    proof { assert(declared_view(fields@.take(i + 1)) =~= a.push((name@, Some(ty)))); }
+                },
+                Err(_) => {
+                    proof {
+                        lemma_registry_named(a, name@);
+                        let k = choose|k: int| 0 <= k < a.len() && (#[trigger] a[k]).0 == name@;
+                        assert(a[k].0 == fields@[k].0@);
+                    }
+                    return Err(HistoryError::DuplicateField { field: name.to_owned() });
+                },
+            }
+            i += 1;
+        }
+        proof { assert(fields@.take(fields@.len() as int) =~= fields@); }
+        Ok(reg)
+    }
+
+    /// Coordinate of a registered name; never registers.
+    pub fn find(&self, field: &str) -> (out: Option<usize>)
+        ensures match out {
+            Some(i) => i < self.fields().len() && self.fields()[i as int].0 == field@,
+            None => !registry_names(self.fields()).contains(field@),
+        },
+    {
+        let mut i = 0;
+        while i < self.entries.len()
+            invariant i <= self.entries.len(), forall|j: int| 0 <= j < i ==> (#[trigger] self.fields()[j]).0 != field@,
+            decreases self.entries.len() - i,
+        {
+            if self.entries[i].0.as_str() == field { return Some(i); }
+            i += 1;
+        }
+        proof { lemma_registry_named(self.fields(), field@); }
+        None
     }
 
     pub closed spec fn rows(&self) -> Seq<(String, Option<Ty>)> { self.entries@ }

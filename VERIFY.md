@@ -30,9 +30,9 @@ Verus clients of these files in `crates/history-semantics/tests/reviewer.rs` (mo
   where $k=0$ without a memory limit;
 - *denial*: the history stays $u$, and the denial carries the index and mode of the first rule
   of $P$ that $e$ violates after $u$;
-- *an error*: the history stays $u$. A duplicate field, conflicting field type, or excess field
-  count is reported at the first offending field. The store retains registrations made before
-  that failure. The other possible errors are resource failures (`resource_error`).
+- *an error*: the history stays $u$. A duplicate field, a declared field of the wrong type, or a
+  missing declared field is reported at the first offending field (`input_valid` rules these
+  out). The other possible errors are resource failures (`resource_error`).
 
 The contract restricts the kind of error but does not prove that a resource was exhausted:
 allocation failures come from trusted wrappers that may fail at any time, and each rule has a
@@ -42,11 +42,9 @@ is trace safe (`theorem_trace_safe`): each committed event was permitted by ever
 its preceding history. This does not hold for arbitrary suffixes: removing an edit can leave
 a release whose prerequisite is no longer present in the retained records.
 `Validator::permits` answers the same question without committing.
-The type and capacity guarantees use the registry snapshot acquired for this operation. This
-matters when other policies share a store, or a rollback removed the first record that fixed a
-field's type. A successful encoding puts every input field below the store's type map. Compatible
-inputs therefore admit a common policy/history type; the converse requires the store type map to
-be exactly the least upper bound of the retained rules and history.
+The type guarantees use the store's declared record type $T$. Every committed record inhabits
+it ($\mathrm{type}(r) <: T$: all declared fields present with their types, extra fields
+allowed), and every retained rule's field types are below $T$ (`lemma_validator_typed`).
 
 **Analyzer.** `PolicyAnalyzer` holds rules and optional finite domains for named fields. Its
 four queries answer, for every candidate and history inside the declared domains:
@@ -185,12 +183,12 @@ count the client theorems only):
 |---|---|
 | `-p history-syntax --no-default-features` | 80, 0 |
 | `-p history-syntax --features serde,std` | 80, 0 |
-| `-p junco-core --no-default-features` | 250, 0 |
-| `-p junco-core --features runtime,std,serde` | 340, 0 |
-| `-p history-store --no-default-features --features runtime` | 342, 0 |
-| `-p history-store --features runtime,std` | 342, 0 |
-| `-p history-semantics --no-default-features --features runtime` | 1618, 0 |
-| `-p history-semantics --features runtime,std,cache` | 1623, 0 |
+| `-p junco-core --no-default-features` | 252, 0 |
+| `-p junco-core --features runtime,std,serde` | 342, 0 |
+| `-p history-store --no-default-features --features runtime` | 346, 0 |
+| `-p history-store --features runtime,std` | 346, 0 |
+| `-p history-semantics --no-default-features --features runtime` | 1634, 0 |
+| `-p history-semantics --features runtime,std,cache` | 1639, 0 |
 | `-p history-semantics --features runtime,std,cache --test public_specs` | 19, 0 |
 | `-p history-semantics --features runtime,std,cache --test reviewer` | 9, 0 |
 | `-p history-analysis --no-default-features --features runtime` | 601, 0 |

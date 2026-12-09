@@ -14,10 +14,23 @@ use history_analysis::{
 use history_semantics::{PolicyDecision, TracePolicy, TraceRule};
 use history_store::{History, Store};
 use history_syntax::{
-    AtomPattern, Comparison, Head, Pattern, Record, RegexExpr, Rule, RuleMode, TestExpr, Value,
+    AtomPattern, Comparison, Head, Pattern, Record, RegexExpr, Rule, RuleMode, TestExpr, Ty,
+    Value,
 };
 
 const ACTIONS: [&str; 3] = ["read", "edit", "stage"];
+/// Record type of every replay store: the fields the generated rules may name.
+const LOCK: [(&str, Ty); 3] = [
+    ("principal", Ty::Int),
+    ("action", Ty::Str),
+    ("resource", Ty::Int),
+];
+
+/// Whether every record carries every declared field, i.e. a typed store can hold the witness.
+fn typed(fields: &[(&str, Ty)], history: &[Record], candidate: &Record) -> bool {
+    let has_all = |r: &Record| fields.iter().all(|(f, _)| r.get(f).is_some());
+    has_all(candidate) && history.iter().all(has_all)
+}
 
 fn access(principal: Option<i64>, action: &str, resource: Option<i64>) -> Record {
     Record::new(
@@ -378,19 +391,23 @@ fn denials(rules: &[Rule], policy: &[usize], candidate: &Record) -> RegexExpr {
 }
 
 fn runtime_denies(
+    fields: &[(&str, Ty)],
     rules: &[Rule],
     policy: &[usize],
     history: &[Record],
     candidate: &Record,
-) -> bool {
-    let store = Arc::new(Store::new(3).unwrap());
+) -> Option<bool> {
+    if !typed(fields, history, candidate) {
+        return None;
+    }
+    let store = Arc::new(Store::new(fields).unwrap());
     let rules = policy
         .iter()
         .map(|&index| TraceRule::new(rules[index].clone(), |_| (String::new(), Vec::new())))
         .collect::<Vec<_>>();
     let mut policy = TracePolicy::new(store.clone(), rules).unwrap();
     let history = History::from_events(store, history.iter().cloned()).unwrap();
-    policy.decide(&history, candidate).unwrap() != PolicyDecision::Grant
+    Some(policy.decide(&history, candidate).unwrap() != PolicyDecision::Grant)
 }
 
 /// Check P ⊑ Q, equivalently that P covers every rule of Q. This deliberately does not assert
@@ -445,12 +462,16 @@ fn check_policy(
                     "source interpreter rejects {witness:?}, decoded as {candidate:?}/{history:?}: {}",
                     context(),
                 );
-                assert!(
-                    runtime_denies(rules, q, &history, &candidate)
-                        && !runtime_denies(rules, p, &history, &candidate),
-                    "runtime rejects {witness:?}, decoded as {candidate:?}/{history:?}: {}",
-                    context(),
-                );
+                if let (Some(q_denies), Some(p_denies)) = (
+                    runtime_denies(&LOCK, rules, q, &history, &candidate),
+                    runtime_denies(&LOCK, rules, p, &history, &candidate),
+                ) {
+                    assert!(
+                        q_denies && !p_denies,
+                        "runtime rejects {witness:?}, decoded as {candidate:?}/{history:?}: {}",
+                        context(),
+                    );
+                }
                 let (_, bound, shortest) = brute
                     .iter()
                     .find(|(searched, _, _)| *searched == &candidate)
@@ -591,12 +612,16 @@ fn check(setup: &Setup, left: &RegexExpr, right: &RegexExpr) -> [bool; 2] {
                     "{counterexample:?} does not fail: {}",
                     context()
                 );
-                assert!(
-                    setup.denied(smaller, &history, &candidate)
-                        && !setup.denied(larger, &history, &candidate),
-                    "the runtime disagrees on {counterexample:?}: {}",
-                    context()
-                );
+                if let (Some(smaller_denies), Some(larger_denies)) = (
+                    setup.denied(&LOCK, smaller, &history, &candidate),
+                    setup.denied(&LOCK, larger, &history, &candidate),
+                ) {
+                    assert!(
+                        smaller_denies && !larger_denies,
+                        "the runtime disagrees on {counterexample:?}: {}",
+                        context()
+                    );
+                }
                 let length = history.len();
                 for (candidate, _, shortest) in &brute {
                     assert!(
@@ -916,14 +941,24 @@ impl Setup {
         result
     }
 
-    /// Whether the runtime denies `candidate` after `history` by the rule forbidding `tail`.
-    fn denied(&self, tail: &RegexExpr, history: &[Record], candidate: &Record) -> bool {
-        let store = Arc::new(Store::new(3).unwrap());
+    /// Whether the runtime denies `candidate` after `history` by the rule forbidding `tail`;
+    /// `None` when a record lacks a field of `fields`.
+    fn denied(
+        &self,
+        fields: &[(&str, Ty)],
+        tail: &RegexExpr,
+        history: &[Record],
+        candidate: &Record,
+    ) -> Option<bool> {
+        if !typed(fields, history, candidate) {
+            return None;
+        }
+        let store = Arc::new(Store::new(fields).unwrap());
         let rule = Rule::new(RuleMode::Forbid, self.head.clone(), tail.clone());
         let rules = [TraceRule::new(rule, |_| (String::new(), Vec::new()))];
         let mut policy = TracePolicy::new(store.clone(), rules).unwrap();
         let history = History::from_events(store, history.iter().cloned()).unwrap();
-        policy.decide(&history, candidate).unwrap() != PolicyDecision::Grant
+        Some(policy.decide(&history, candidate).unwrap() != PolicyDecision::Grant)
     }
 }
 

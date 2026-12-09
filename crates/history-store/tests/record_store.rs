@@ -6,8 +6,8 @@ use junco_core::{HistoryError, limits::Unmetered, observation::ObservationWorld}
 
 #[test]
 fn shared_byte_domains_do_not_share_field_types() {
-    let strings = Store::new(2).unwrap();
-    let integers = Store::new(2).unwrap();
+    let strings = Store::new(&[("x", Ty::Str)]).unwrap();
+    let integers = Store::new(&[("x", Ty::Int)]).unwrap();
     let s = Value::str("42");
     let text = strings
         .encode_record(
@@ -36,23 +36,18 @@ fn shared_byte_domains_do_not_share_field_types() {
         Ok(text.component(0))
     );
     assert_ne!(text.component(0), number.component(0));
-    assert_eq!(text.component(1), 0);
     assert_eq!(strings.fields(), [("x".into(), Some(Ty::Str))]);
     assert_eq!(integers.fields(), [("x".into(), Some(Ty::Int))]);
 }
 
 #[test]
-fn full_store_reports_the_first_failing_field() {
-    let store = Store::new(1).unwrap();
+fn typed_store_reports_missing_then_type_errors() {
+    let store = Store::new(&[("z", Ty::Int)]).unwrap();
     let encode = |r: Record| store.encode_record(&r, &mut Unmetered, &mut ObservationWorld);
     encode(Record::new([("z", Value::int(1))])).unwrap();
-    let two_errors = Record::new([("z", Value::str("s")), ("a", Value::int(1))]);
     assert_eq!(
-        encode(two_errors),
-        Err(HistoryError::FieldCapacity {
-            field: "a".into(),
-            capacity: 1
-        })
+        encode(Record::new([("a", Value::int(1))])),
+        Err(HistoryError::MissingField { field: "z".into() })
     );
     assert_eq!(
         encode(Record::new([("z", Value::str("s"))])),

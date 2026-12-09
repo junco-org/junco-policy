@@ -14,7 +14,7 @@ use history_syntax::syntax::Component;
 #[cfg(verus_keep_ghost)]
 use history_syntax::{
     MAX_ARITY,
-    spec::records::{FieldView, TyMap},
+    spec::records::{FieldView, RecordView, TyMap, compatible, record_ty, ty_le},
 };
 use vstd::prelude::*;
 
@@ -165,6 +165,38 @@ pub proof fn lemma_registry_monotone(a: RegistryView, b: RegistryView, capacity:
         lemma_registry_at(a, capacity, i);
         lemma_registry_at(b, capacity, i);
     }
+}
+
+/// A declared record type: every coordinate is in use and typed; nothing can be added or refined.
+pub open spec fn registry_closed(fields: RegistryView, capacity: nat) -> bool {
+    fields.len() == capacity && forall|i: int| 0 <= i < fields.len() ==> (#[trigger] fields[i]).1 is Some
+}
+
+/// A closed registry admits no extension but itself.
+pub proof fn lemma_registry_closed(a: RegistryView, b: RegistryView, capacity: nat)
+    requires registry_closed(a, capacity), registry_wf(b, capacity), registry_extends(a, b),
+    ensures b == a,
+{
+    assert(b =~= a);
+}
+
+/// Record subtyping against a registry: every registered field is present, typed ones with
+/// that type; extra fields are allowed.
+pub open spec fn record_typed(fields: RegistryView, r: RecordView) -> bool {
+    registry_names(fields).subset_of(r.dom()) && compatible(registry_ty(fields), record_ty(r))
+}
+
+/// Against a declared type, record typing is the textbook `type(r) <: T`.
+pub proof fn lemma_record_typed(fields: RegistryView, capacity: nat, r: RecordView)
+    requires registry_wf(fields, capacity), registry_closed(fields, capacity),
+    ensures record_typed(fields, r) == ty_le(registry_ty(fields), record_ty(r)),
+{
+    assert forall|f: FieldView| registry_names(fields).contains(f) implies #[trigger] registry_ty(fields).contains_key(f) by {
+        lemma_registry_named(fields, f);
+        let i = choose|i: int| 0 <= i < fields.len() && (#[trigger] fields[i]).0 == f;
+        lemma_registry_at(fields, capacity, i);
+    }
+    assert(registry_ty(fields).dom() =~= registry_names(fields));
 }
 
 /// Assigns stable coordinates and fixes each field's type at its first typed use.

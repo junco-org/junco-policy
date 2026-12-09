@@ -1,8 +1,8 @@
-//! Sparse record encoding. Registration and interning happen in the same sorted scan.
+//! Sparse record encoding against a declared record type, in one sorted scan.
 
 use super::FieldRegistry;
 use crate::store::Event as NumericEvent;
-use history_syntax::{MAX_ARITY, Record, Value};
+use history_syntax::{Component, MAX_ARITY, Record, Value};
 use junco_core::{
     FieldResolver, FlatEncoder, HistoryError, limits::Limits, observation::ObservationWorld,
 };
@@ -10,7 +10,7 @@ use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 use {
     alloc::string::String,
-    history_syntax::{Component, Ty, spec::records::*, verify::records::lemma_first_field},
+    history_syntax::{spec::records::*, verify::records::lemma_first_field},
     junco_core::{
         compile::*,
         spec::semantics::{input_error, resource_error},
@@ -28,54 +28,25 @@ pub open spec fn numeric_values(n: NumericEvent) -> Seq<u64> {
     n@.map(|_: int, v: nat| v as u64)
 }
 
-/// The exact names and permanent tags after registering a duplicate-free prefix.
-pub open spec fn installed(before: RegistryView, after: RegistryView, rows: Seq<(String, Value)>) -> bool {
-    let r = fields_view(rows);
-    &&& field_names(rows).no_duplicates()
-    &&& registry_names(after) == registry_names(before) + r.dom()
-    &&& compatible(registry_ty(before), record_ty(r))
-    &&& registry_ty(after) == join(registry_ty(before), record_ty(r))
-    &&& ty_le(record_ty(r), registry_ty(after))
-}
-
-/// A failed lookup has not registered its offending row. A byte error, on the
-/// other hand, occurs *after* registration and therefore retains that row too.
-pub open spec fn prefix_result(before: RegistryView, after: RegistryView, rows: Seq<(String, Value)>,
-    end: int, result: Result<NumericEvent,HistoryError>) -> bool {
-    &&& 0 <= end <= rows.len()
-    &&& installed(before, after, rows.take(end))
-    &&& match result {
-        Ok(_) => end == rows.len(),
-        Err(HistoryError::DuplicateField { field }) => 0 < end < rows.len()
-            && rows[end-1].0@ == field@ && rows[end].0@ == field@,
-        Err(HistoryError::FieldType { field, .. }) | Err(HistoryError::FieldCapacity { field, .. }) =>
-            end < rows.len() && rows[end].0@ == field@ && !fields_view(rows.take(end)).contains_key(field@),
-        Err(e) => end > 0 && resource_error(e),
-    }
-}
-
-pub open spec fn encode_result(before: RegistryView, after: RegistryView, book: enc::Codebook<Value>,
-    cap: nat, record: Record, result: Result<NumericEvent,HistoryError>) -> bool {
-    let old_ty = registry_ty(before);
+/// Record subtyping: duplicates, then type conflicts in scan order, then the first missing
+/// declared field in coordinate order. Undeclared fields are accepted and get no coordinate.
+pub open spec fn encode_result(fields: RegistryView, book: enc::Codebook<Value>, record: Record,
+    result: Result<NumericEvent,HistoryError>) -> bool {
+    let ty = registry_ty(fields);
     let r = record@;
-    &&& exists|end: int| #[trigger] prefix_result(before, after, record.field_seq(), end, result)
     &&& match result {
-        Ok(n) => record_wf(record) && compatible(old_ty, record_ty(r))
-            && registry_ty(after) == join(old_ty, record_ty(r)) && ty_le(record_ty(r), registry_ty(after))
-            && registry_names(after) == registry_names(before) + r.dom()
-            && lang::record_encoded(after, book, r, numeric_values(n))
+        Ok(n) => record_wf(record) && record_typed(fields, r)
+            && lang::record_encoded(fields, book, r, numeric_values(n))
             && enc::event_representation(numeric_values(n), n@),
         Err(HistoryError::DuplicateField { field }) => !record_wf(record) && r.contains_key(field@),
-        Err(HistoryError::FieldType { field, expected, found }) => old_ty.contains_key(field@)
-            && old_ty[field@] == expected && r.contains_key(field@) && record_ty(r)[field@] == found
-            && expected != found && !compatible(old_ty, record_ty(r)),
-        Err(HistoryError::FieldCapacity { field, capacity }) => capacity == cap && r.contains_key(field@)
-            && !registry_names(after).contains(field@) && after.len() == cap
-            && (registry_names(before) + r.dom()).len() > cap,
+        Err(HistoryError::FieldType { field, expected, found }) => ty.contains_key(field@)
+            && ty[field@] == expected && r.contains_key(field@) && record_ty(r)[field@] == found
+            && expected != found,
+        Err(HistoryError::MissingField { field }) => registry_names(fields).contains(field@)
+            && !r.contains_key(field@),
         Err(e) => resource_error(e),
     }
-    &&& record_wf(record) && compatible(old_ty, record_ty(r)) && (registry_names(before) + r.dom()).len() <= cap
-        ==> (result matches Err(e) ==> !input_error(e))
+    &&& record_wf(record) && record_typed(fields, r) ==> (result matches Err(e) ==> !input_error(e))
 }
 
 // A name appearing before the current row must also appear immediately before it.
@@ -138,37 +109,6 @@ proof fn push_row(rows: Seq<(String,Value)>, row: (String,Value))
     assert(fields_view(rows.push(row)) =~= fields_view(rows).insert(f,row.1@));
 }
 
-proof fn install_row(before: RegistryView, a: RegistryView, b: RegistryView, cap: nat,
-    rows: Seq<(String,Value)>, row: (String,Value), c: Component)
-    requires registry_wf(a,cap), installed(before,a,rows), !fields_view(rows).contains_key(row.0@),
-        registry_names(b) == registry_names(a).insert(row.0@),
-        registry_ty(b) == registry_ty(a).insert(row.0@,value_ty(row.1@)),
-        if c.0 < a.len() { a[c.0 as int].0 == row.0@ && (a[c.0 as int].1 is Some ==>
-            a[c.0 as int].1 == Some(value_ty(row.1@))) } else { !registry_names(a).contains(row.0@) },
-    ensures installed(before,b,rows.push(row)),
-{
-    let f = row.0@; let tag = value_ty(row.1@);
-    push_row(rows,row);
-    if c.0 < a.len() { lemma_registry_at(a,cap,c.0 as int); }
-    let r = fields_view(rows); let s = fields_view(rows.push(row));
-    assert(record_ty(s) =~= record_ty(r).insert(f,tag));
-    assert(registry_names(b) =~= registry_names(before) + s.dom());
-    assert(registry_ty(b) =~= join(registry_ty(before),record_ty(s)));
-}
-
-proof fn capacity_failure(before: RegistryView, after: RegistryView, cap: nat, rows: Seq<(String,Value)>, i: int)
-    requires registry_wf(after,cap), after.len() == cap, 0 <= i < rows.len(),
-        !registry_names(after).contains(rows[i].0@), installed(before,after,rows.take(i)),
-    ensures (registry_names(before) + fields_view(rows).dom()).len() > cap,
-{
-    let names = after.map_values(|p:(FieldView, Option<Ty>)| p.0);
-    assert forall|i: int, j: int| 0 <= i < j < names.len() implies names[i] != names[j] by { assert(after[i].0 != after[j].0); }
-    names.unique_seq_to_set();
-    assert(field_names(rows.take(i)) =~= field_names(rows).take(i));
-    assert(field_names(rows)[i] == rows[i].0@);
-    vstd::set_lib::lemma_len_subset(registry_names(after).insert(rows[i].0@), registry_names(before) + fields_view(rows).dom());
-}
-
 proof fn encode_slot(fields: RegistryView, book: enc::Codebook<Value>, r: RecordView, slots: Seq<u64>,
     c: Component, v: Value, id: u64)
     requires registry_wf(fields,book.len()), c.0 < fields.len(), lang::record_encoded(fields,book,r,slots),
@@ -180,112 +120,132 @@ proof fn encode_slot(fields: RegistryView, book: enc::Codebook<Value>, r: Record
     let j = choose|j: int| 0 <= j < book[c.0 as int].len() && (#[trigger] book[c.0 as int][j]).1 == id
         && lang::value_equality()(c,v,book[c.0 as int][j].0);
     assert(lang::value_receipt(book,c,v@,id));
-    assert forall|g: FieldView| #[trigger] s.contains_key(g) implies exists|k:int| 0 <= k < fields.len() && fields[k].0 == g by {
-        if g == f { assert(fields[c.0 as int].0 == g); }
-    }
     assert forall|k: int| 0 <= k < slots.len() implies lang::sparse_slot(fields,book,s,k,#[trigger] out[k]) by {
         assert(lang::sparse_slot(fields,book,r,k,slots[k]));
         if k != c.0 && k < fields.len() { assert(fields[k].0 != f); }
     }
 }
 
-pub(crate) fn encode_record<M: FlatEncoder<Value>, L: Limits>(reg: &mut FieldRegistry, encoder: &mut M,
+pub(crate) fn encode_record<M: FlatEncoder<Value>, L: Limits>(reg: &FieldRegistry, encoder: &mut M,
     record: &Record, limits: &mut L, world: &mut ObservationWorld) -> (result: Result<NumericEvent,HistoryError>)
-    requires registry_wf(old(reg).fields(),old(reg).capacity_spec()),
+    requires registry_wf(reg.fields(),reg.capacity_spec()),
         old(encoder).state_wf(), encoder_wf(*old(encoder)), old(encoder).errors_are_resource(),
-        old(encoder).maps().len() == old(reg).capacity_spec(),
+        old(encoder).maps().len() == reg.capacity_spec(),
         M::domain() == lang::value_domain(), M::equality() == lang::value_equality(),
-    ensures registry_wf(final(reg).fields(),old(reg).capacity_spec()),
-        final(reg).capacity_spec() == old(reg).capacity_spec(), registry_extends(old(reg).fields(),final(reg).fields()),
-        final(encoder).state_wf(), encoder_wf(*final(encoder)), final(encoder).errors_are_resource(),
+    ensures final(encoder).state_wf(), encoder_wf(*final(encoder)), final(encoder).errors_are_resource(),
         final(encoder).restoration() == old(encoder).restoration(),
         final(encoder).maps().len() == old(encoder).maps().len(), enc::extends(old(encoder).maps(),final(encoder).maps(),M::equality()),
-        encode_result(old(reg).fields(),final(reg).fields(),final(encoder).maps(),old(reg).capacity_spec(),*record,result),
+        encode_result(reg.fields(),final(encoder).maps(),*record,result),
 {
     let width = reg.capacity();
     let rows = record.fields();
+    let entries = reg.entries();
     let mut slots = [0u64; MAX_ARITY];
-    let ghost before = reg.fields(); let ghost initial = encoder.maps();
-    let ghost empty = rows@.take(0);
+    let ghost fields = reg.fields(); let ghost initial = encoder.maps();
     proof {
-        assert(fields_view(empty) =~= Map::empty());
-        assert(join(registry_ty(before),record_ty(fields_view(empty))) =~= registry_ty(before));
-        assert(registry_names(before) + fields_view(empty).dom() =~= registry_names(before));
-        assert(lang::record_encoded(before,initial,fields_view(empty),slots@.take(width as int)));
+        assert(fields_view(rows@.take(0)) =~= Map::empty());
+        assert(field_names(rows@.take(0)) =~= Seq::empty());
+        assert(lang::record_encoded(fields,initial,fields_view(rows@.take(0)),slots@.take(width as int)));
     }
     let mut i = 0;
     while i < rows.len()
         invariant i <= rows.len(), rows@ == record.field_seq(), fields_sorted(rows@),
-            width == old(reg).capacity_spec(), width == reg.capacity_spec(), before == old(reg).fields(),
-            registry_wf(reg.fields(),width as nat), registry_extends(before,reg.fields()),
+            fields == reg.fields(), width == reg.capacity_spec(), registry_wf(fields,width as nat),
+            entries@ == reg.rows(), super::fields_view_of(entries@) == fields,
             initial == old(encoder).maps(), initial.len() == width, encoder.maps().len() == width,
             encoder.state_wf(), encoder_wf(*encoder), encoder.errors_are_resource(),
             encoder.restoration() == old(encoder).restoration(), enc::extends(initial,encoder.maps(),M::equality()),
             M::domain() == lang::value_domain(), M::equality() == lang::value_equality(),
-            installed(before,reg.fields(),rows@.take(i as int)),
-            lang::record_encoded(reg.fields(),encoder.maps(),fields_view(rows@.take(i as int)),slots@.take(width as int)),
+            field_names(rows@.take(i as int)).no_duplicates(),
+            compatible(registry_ty(fields),record_ty(fields_view(rows@.take(i as int)))),
+            lang::record_encoded(fields,encoder.maps(),fields_view(rows@.take(i as int)),slots@.take(width as int)),
         decreases rows.len() - i,
     {
         let row = &rows[i]; let name = row.0.as_str();
-        let ghost prior = reg.fields(); let ghost book = encoder.maps(); let ghost prefix = rows@.take(i as int);
+        let ghost book = encoder.maps(); let ghost prefix = rows@.take(i as int);
         if i > 0 && rows[i-1].0.as_str() == name {
-            let result = Err(HistoryError::DuplicateField { field: row.0.clone() });
             proof {
                 assert(field_names(rows@)[i as int] == name@ && field_names(rows@)[i-1] == name@);
                 field_names(rows@).to_set_ensures();
-                assert(prefix_result(before,prior,rows@,i as int,result));
             }
-            return result;
+            return Err(HistoryError::DuplicateField { field: row.0.clone() });
         }
+        let ghost s = fields_view(rows@.take(i+1));
         proof {
             fresh_name(rows@,i as int); lemma_first_field(rows@,i as int,name@);
             assert(prefix.push(*row) =~= rows@.take(i+1));
-        }
-        let c = match reg.resolve(name,Some(row.1.ty())) {
-            Err(e) => {
-                proof {
-                    if e is FieldCapacity { capacity_failure(before,prior,width as nat,rows@,i as int); }
-                    assert(prefix_result(before,prior,rows@,i as int,Err(e)));
-                }
-                return Err(e);
-            },
-            Ok(c) => c,
-        };
-        proof {
-            lemma_registry_transitive(before,prior,reg.fields());
-            if c.0 >= prior.len() {
-                lemma_registry_named(prior,name@);
-                assert forall|j: int| 0 <= j < prior.len() implies (#[trigger] prior[j]).0 != name@ by {
-                    assert(reg.fields()[j].0 == prior[j].0);
-                    assert(reg.fields()[c.0 as int].0 == name@);
-                }
-            }
-            install_row(before,prior,reg.fields(),width as nat,prefix,*row,c);
-        }
-        let encoded = encoder.encode(c,&row.1,limits,world);
-        proof { enc::lemma_extends_transitive(initial,book,encoder.maps(),M::equality()); }
-        let id = match encoded {
-            Ok(id) => id,
-            Err(e) => {
-                proof { assert(prefix_result(before,reg.fields(),rows@,i+1,Err(e))); }
-                return Err(e);
-            },
-        };
-        let ghost old_slots = slots@.take(width as int);
-        slots[c.0 as usize] = id;
-        proof {
-            lang::lemma_record_extends(prior,reg.fields(),book,encoder.maps(),fields_view(prefix),old_slots);
-            encode_slot(reg.fields(),encoder.maps(),fields_view(prefix),old_slots,c,row.1,id);
-            assert(slots@.take(width as int) =~= old_slots.update(c.0 as int,id));
             push_row(prefix,*row);
+            assert(record_ty(s) =~= record_ty(fields_view(prefix)).insert(name@,value_ty(row.1@)));
+        }
+        match reg.find(name) {
+            None => {
+                // An undeclared field has no coordinate: the row is unchanged.
+                proof {
+                    assert(!registry_ty(fields).contains_key(name@));
+                    assert forall|k: int| 0 <= k < width implies
+                        lang::sparse_slot(fields,encoder.maps(),s,k,#[trigger] slots@.take(width as int)[k]) by {
+                        assert(lang::sparse_slot(fields,encoder.maps(),fields_view(prefix),k,slots@.take(width as int)[k]));
+                        if k < fields.len() { lemma_registry_at(fields,width as nat,k); }
+                    }
+                }
+            },
+            Some(c) => {
+                proof { lemma_registry_at(fields,width as nat,c as int); }
+                let found = row.1.ty();
+                if let Some(expected) = entries[c].1 {
+                    if expected != found {
+                        return Err(HistoryError::FieldType { field: row.0.clone(), expected, found });
+                    }
+                }
+                let encoded = encoder.encode(Component(c as u8),&row.1,limits,world);
+                proof { enc::lemma_extends_transitive(initial,book,encoder.maps(),M::equality()); }
+                #[allow(clippy::question_mark, reason = "the extension proof precedes the error return")]
+                let id = match encoded {
+                    Ok(id) => id,
+                    Err(e) => return Err(e),
+                };
+                let ghost old_slots = slots@.take(width as int);
+                slots[c] = id;
+                proof {
+                    lang::lemma_record_extends(fields,fields,book,encoder.maps(),fields_view(prefix),old_slots);
+                    encode_slot(fields,encoder.maps(),fields_view(prefix),old_slots,Component(c as u8),row.1,id);
+                    assert(slots@.take(width as int) =~= old_slots.update(c as int,id));
+                }
+            },
         }
         i += 1;
     }
+    proof { assert(rows@.take(i as int) =~= rows@); }
+    let mut c = 0;
+    while c < entries.len()
+        invariant c <= entries.len(), rows@ == record.field_seq(), fields_sorted(rows@),
+            field_names(rows@).no_duplicates(), compatible(registry_ty(fields),record_ty(record@)),
+            fields == reg.fields(), width == reg.capacity_spec(), registry_wf(fields,width as nat),
+            entries@ == reg.rows(), super::fields_view_of(entries@) == fields,
+            initial == old(encoder).maps(), initial.len() == width, encoder.maps().len() == width,
+            encoder.state_wf(), encoder_wf(*encoder), encoder.errors_are_resource(),
+            encoder.restoration() == old(encoder).restoration(), enc::extends(initial,encoder.maps(),M::equality()),
+            lang::record_encoded(fields,encoder.maps(),record@,slots@.take(width as int)),
+            forall|k: int| 0 <= k < c ==> slots@[k] != 0,
+        decreases entries.len() - c,
+    {
+        if slots[c] == 0 {
+            proof {
+                assert(lang::sparse_slot(fields,encoder.maps(),record@,c as int,slots@.take(width as int)[c as int]));
+                lemma_registry_at(fields,width as nat,c as int);
+            }
+            return Err(HistoryError::MissingField { field: entries[c].0.clone() });
+        }
+        c += 1;
+    }
     let n = NumericEvent::from_encoded(&slots[..width]);
     proof {
-        assert(rows@.take(i as int) =~= rows@);
+        assert forall|f: FieldView| registry_names(fields).contains(f) implies #[trigger] record@.contains_key(f) by {
+            lemma_registry_named(fields,f);
+            let k = choose|k: int| 0 <= k < fields.len() && (#[trigger] fields[k]).0 == f;
+            assert(lang::sparse_slot(fields,encoder.maps(),record@,k,slots@.take(width as int)[k]));
+        }
         assert(numeric_values(n) =~= slots@.take(width as int));
-        assert(prefix_result(before,reg.fields(),rows@,i as int,Ok(n)));
     }
     Ok(n)
 }
@@ -300,34 +260,38 @@ mod tests {
     use junco_core::limits::Unmetered;
 
     #[test]
-    fn duplicate_wins_before_type_or_capacity_and_keeps_the_prefix() {
-        let store = Store::new(1).unwrap();
-        let row = Record::new([
-            ("b", Value::int(2)),
-            ("a", Value::int(1)),
-            ("a", Value::str("wrong")),
-        ]);
-        let result = store.encode_record(&row, &mut Unmetered, &mut ObservationWorld);
-        assert!(matches!(result, Err(HistoryError::DuplicateField { field }) if field == "a"));
-        assert_eq!(
-            store.fields(),
-            [(alloc::string::String::from("a"), Some(Ty::Int))]
-        );
-
-        let over = Record::new([("a", Value::int(1)), ("b", Value::str("new"))]);
+    fn duplicate_wins_before_type_and_missing_field() {
+        let store = Store::new(&[("a", Ty::Int), ("b", Ty::Int)]).unwrap();
+        let declared = [
+            (alloc::string::String::from("a"), Some(Ty::Int)),
+            (alloc::string::String::from("b"), Some(Ty::Int)),
+        ];
+        let encode = |row: Record| store.encode_record(&row, &mut Unmetered, &mut ObservationWorld);
+        assert!(matches!(
+            encode(Record::new([("a", Value::int(1)), ("a", Value::str("x"))])),
+            Err(HistoryError::DuplicateField { field }) if field == "a"
+        ));
+        assert!(matches!(
+            encode(Record::new([("a", Value::str("x"))])),
+            Err(HistoryError::FieldType { field, expected: Ty::Int, found: Ty::Str }) if field == "a"
+        ));
+        assert!(matches!(
+            encode(Record::new([("a", Value::int(1))])),
+            Err(HistoryError::MissingField { field }) if field == "b"
+        ));
         assert!(
-            matches!(store.encode_record(&over, &mut Unmetered, &mut ObservationWorld),
-            Err(HistoryError::FieldCapacity { field, capacity: 1 }) if field == "b")
+            encode(Record::new([
+                ("a", Value::int(1)),
+                ("b", Value::int(2)),
+                ("z", Value::str("extra")),
+            ]))
+            .is_ok()
         );
-        let conflict = Record::new([("a", Value::str("wrong")), ("b", Value::int(2))]);
-        assert!(
-            matches!(store.encode_record(&conflict, &mut Unmetered, &mut ObservationWorld),
-            Err(HistoryError::FieldType { field, expected: Ty::Int, found: Ty::Str }) if field == "a")
-        );
+        assert_eq!(store.fields(), declared);
     }
 
     #[test]
-    fn byte_limit_keeps_the_failing_fields_type_but_not_later_fields() {
+    fn byte_limit_fails_without_changing_the_declared_type() {
         use junco_core::limits::LimitError;
         struct NoMemory;
         impl Limits for NoMemory {
@@ -341,7 +305,7 @@ mod tests {
                 Err(LimitError::MemoryLimitExceeded { usage: 1, limit: 0 })
             }
         }
-        let store = Store::new(2).unwrap();
+        let store = Store::new(&[("a", Ty::Str), ("z", Ty::Int)]).unwrap();
         let row = Record::new([
             ("a", Value::str("unique-byte-limit-regression")),
             ("z", Value::int(2)),
@@ -352,7 +316,10 @@ mod tests {
         ));
         assert_eq!(
             store.fields(),
-            [(alloc::string::String::from("a"), Some(Ty::Str))]
+            [
+                (alloc::string::String::from("a"), Some(Ty::Str)),
+                (alloc::string::String::from("z"), Some(Ty::Int)),
+            ]
         );
     }
 }

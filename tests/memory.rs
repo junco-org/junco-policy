@@ -7,7 +7,10 @@ use junco_core::{
     Request,
     limits::{MAX_DOMAIN_BYTES, MAX_GRAPH_BYTES},
 };
-use junco_policy::Action;
+use junco_policy::{
+    Action, Ty,
+    fields::{ACTION, PRINCIPAL, RESOURCE},
+};
 use scenario::{prior_edit_rule, record};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::{
@@ -78,7 +81,9 @@ fn snapshot(phase: &str) -> (usize, usize, usize) {
 #[test]
 fn arena_versus_heap() {
     eprintln!("           phase       live      arena chunks       heap");
-    let store = Arc::new(Store::new(3).unwrap());
+    let store = Arc::new(
+        Store::new(&[(PRINCIPAL, Ty::Int), (ACTION, Ty::Str), (RESOURCE, Ty::Int)]).unwrap(),
+    );
     let base = snapshot("store");
     assert_eq!((base.0, base.1), (3 * MAX_DOMAIN_BYTES, 3));
     let build = |rules| {

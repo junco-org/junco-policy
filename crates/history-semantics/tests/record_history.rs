@@ -4,10 +4,17 @@ use history_semantics::CompiledRule;
 use history_store::{History, Store};
 use history_syntax::{
     AtomPattern, Comparison, Head, Pattern, Record, RegexExpr as R, Rule, RuleMode, TestExpr as T,
-    Value,
+    Ty, Value,
 };
 use junco_core::HistoryError;
 use std::sync::Arc;
+
+const LOCK: [(&str, Ty); 3] = [
+    ("principal", Ty::Int),
+    ("action", Ty::Str),
+    ("resource", Ty::Int),
+];
+
 
 fn record(actor: i64, action: &str, resource: i64, payload: i64) -> Record {
     Record::new([
@@ -44,7 +51,7 @@ fn prior_edit() -> Rule {
 }
 #[test]
 fn unmentioned_payload_survives_without_affecting_bindings() {
-    let store = Arc::new(Store::new(4).unwrap());
+    let store = Arc::new(Store::new(&LOCK).unwrap());
     let mut compiled = CompiledRule::new(store.clone(), prior_edit()).unwrap();
     let events = [record(7, "edit", 9, 11), record(7, "edit", 9, 22)];
     let history = History::from_events(store, events.iter().cloned()).unwrap();
@@ -61,7 +68,7 @@ fn unmentioned_payload_survives_without_affecting_bindings() {
 }
 #[test]
 fn a_fork_cannot_inherit_another_owners_terminal_residual() {
-    let store = Arc::new(Store::new(4).unwrap());
+    let store = Arc::new(Store::new(&LOCK).unwrap());
     let mut rule = CompiledRule::new(
         store.clone(),
         require(R::star(R::test(test("action", Pattern::constant("read"))))),
@@ -92,7 +99,7 @@ fn a_fork_cannot_inherit_another_owners_terminal_residual() {
 }
 #[test]
 fn checkpoint_errors_are_owner_specific_and_fail_before_mutation() {
-    let store = Arc::new(Store::new(4).unwrap());
+    let store = Arc::new(Store::new(&LOCK).unwrap());
     let events = [record(7, "read", 9, 1), record(7, "read", 9, 2)];
     let mut history = History::from_events(store.clone(), events.clone()).unwrap();
     let checkpoint = history.checkpoint();
@@ -110,7 +117,7 @@ fn checkpoint_errors_are_owner_specific_and_fail_before_mutation() {
     assert_eq!(history.as_slice(), &events[..1]);
     history.push(events[1].clone()).unwrap();
     history.rollback(checkpoint).unwrap();
-    let same_raw = History::from_events(Arc::new(Store::new(4).unwrap()), events).unwrap();
+    let same_raw = History::from_events(Arc::new(Store::new(&LOCK).unwrap()), events).unwrap();
     assert_eq!(history, same_raw);
     assert_eq!(format!("{history:?}"), format!("{same_raw:?}"));
     assert_eq!(
@@ -120,9 +127,9 @@ fn checkpoint_errors_are_owner_specific_and_fail_before_mutation() {
 }
 #[test]
 fn foreign_store_fails_before_candidate_encoding() {
-    let store = Arc::new(Store::new(4).unwrap());
+    let store = Arc::new(Store::new(&LOCK).unwrap());
     let mut rule = CompiledRule::new(store.clone(), prior_edit()).unwrap();
-    let foreign = History::new(Arc::new(Store::new(4).unwrap())).unwrap();
+    let foreign = History::new(Arc::new(Store::new(&LOCK).unwrap())).unwrap();
     let fields = store.fields();
     let bad = Record::new([("action", Value::int(1)), ("new", Value::int(2))]);
     assert_eq!(

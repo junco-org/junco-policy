@@ -63,10 +63,10 @@ pub open spec fn sparse_slot(fields: RegistryView, book: enc::Codebook<Value>, r
     } else { id == 0 }
 }
 
+/// A row encodes the record's registered fields; unregistered fields carry no coordinate.
 pub open spec fn record_encoded(fields: RegistryView, book: enc::Codebook<Value>, r: RecordView,
     event: Seq<u64>) -> bool {
     event.len() == book.len() && fields.len() <= book.len()
-        && (forall|f: FieldView| #[trigger] r.contains_key(f) ==> exists|i: int| 0 <= i < fields.len() && fields[i].0 == f)
         && forall|i: int| 0 <= i < event.len() ==> sparse_slot(fields, book, r, i, #[trigger] event[i])
 }
 
@@ -78,11 +78,11 @@ pub open spec fn word_encoded(fields: RegistryView, book: enc::Codebook<Value>, 
     enc::pointwise(records, word, record_relation(fields, book))
 }
 
-/// No receipt is needed for an absent field. Receipts for precisely the record's domain
-/// suffice to construct its entire capacity-sized row, including unregistered padding.
+/// No receipt is needed for an absent or unregistered field. Receipts for the record's registered
+/// fields suffice to construct its entire capacity-sized row, including unregistered padding.
 pub open spec fn record_covered(fields: RegistryView, book: enc::Codebook<Value>, r: RecordView) -> bool {
-    forall|f: FieldView| #[trigger] r.contains_key(f) ==> exists|c: Component, id: u64|
-        field_at_coord(fields, c, f) && value_receipt(book, c, r[f], id)
+    forall|i: int| 0 <= i < fields.len() && r.contains_key(#[trigger] fields[i].0) ==> exists|id: u64|
+        value_receipt(book, enc::field_at(i), r[fields[i].0], id)
 }
 
 pub proof fn lemma_sparse_encoding(fields: RegistryView, book: enc::Codebook<Value>, r: RecordView)
@@ -95,25 +95,16 @@ pub proof fn lemma_sparse_encoding(fields: RegistryView, book: enc::Codebook<Val
         } else { 0u64 });
         assert forall|i: int| 0 <= i < book.len() implies sparse_slot(fields, book, r, i, #[trigger] e[i]) by {
             if i < fields.len() && r.contains_key(fields[i].0) {
-                let f = fields[i].0;
-                let (c, id) = choose|c: Component, id: u64| field_at_coord(fields, c, f) && value_receipt(book, c, r[f], id);
-                assert(c.0 as int == i);
-                assert(c == enc::field_at(i));
+                assert(exists|id: u64| value_receipt(book, enc::field_at(i), r[fields[i].0], id));
             }
-        }
-        assert forall|f: FieldView| #[trigger] r.contains_key(f) implies exists|i: int| 0 <= i < fields.len() && fields[i].0 == f by {
-            let (c, id) = choose|c: Component, id: u64| field_at_coord(fields, c, f) && value_receipt(book, c, r[f], id);
-            assert(fields[c.0 as int].0 == f);
         }
         assert(record_encoded(fields, book, r, e));
     }
     if exists|e: Seq<u64>| #[trigger] record_encoded(fields, book, r, e) {
         let e = choose|e: Seq<u64>| record_encoded(fields, book, r, e);
-        assert forall|f: FieldView| #[trigger] r.contains_key(f) implies exists|c: Component, id: u64|
-            field_at_coord(fields, c, f) && value_receipt(book, c, r[f], id) by {
-            let i = choose|i: int| 0 <= i < fields.len() && fields[i].0 == f;
-            assert(field_at_coord(fields, enc::field_at(i), f));
-            assert(value_receipt(book, enc::field_at(i), r[f], e[i]));
+        assert forall|i: int| 0 <= i < fields.len() && r.contains_key(#[trigger] fields[i].0) implies exists|id: u64|
+            value_receipt(book, enc::field_at(i), r[fields[i].0], id) by {
+            assert(sparse_slot(fields, book, r, i, e[i]));
         }
     }
 }
@@ -131,25 +122,21 @@ pub proof fn lemma_sparse_word_encoding(fields: RegistryView, book: enc::Codeboo
     }
 }
 
-/// Old zero padding remains absent even when another rule later registers a new name.
+/// Old zero padding remains absent when another rule refines a registered type; a registry
+/// that grows could name a field the record already carries as an extra.
 pub proof fn lemma_record_extends(before: RegistryView, after: RegistryView, old_book: enc::Codebook<Value>,
     book: enc::Codebook<Value>, r: RecordView, event: Seq<u64>)
     requires registry_wf(before, book.len()), registry_wf(after, book.len()), registry_extends(before, after),
+        before.len() == after.len(),
         old_book.len() == book.len(), enc::extends(old_book, book, value_equality()),
         record_encoded(before, old_book, r, event),
     ensures record_encoded(after, book, r, event),
 {
-    assert forall|f: FieldView| #[trigger] r.contains_key(f) implies exists|i: int| 0 <= i < after.len() && after[i].0 == f by {
-        let i = choose|i: int| 0 <= i < before.len() && before[i].0 == f;
-        assert(after[i].0 == f);
-    }
     assert forall|i: int| 0 <= i < event.len() implies sparse_slot(after, book, r, i, #[trigger] event[i]) by {
         let c = enc::field_at(i);
         assert(sparse_slot(before, old_book, r, i, event[i]));
         if i < after.len() && r.contains_key(after[i].0) {
-            let k = choose|k: int| 0 <= k < before.len() && before[k].0 == after[i].0;
-            assert(after[k].0 == after[i].0);
-            assert(k == i);
+            assert(before[i].0 == after[i].0);
             let v = r[after[i].0];
             let id = event[i];
             let rows = old_book[c.0 as int];
@@ -572,6 +559,7 @@ pub proof fn rule_evaluation_pair_lang(rule: Rule, p: FlatPair<u64>, old_fields:
 pub proof fn lemma_word_extends(before: RegistryView, after: RegistryView, old_book: enc::Codebook<Value>,
     book: enc::Codebook<Value>, h: Seq<RecordView>, word: Seq<Seq<u64>>)
     requires registry_wf(before, book.len()), registry_wf(after, book.len()), registry_extends(before, after),
+        before.len() == after.len(),
         old_book.len() == book.len(), enc::extends(old_book, book, value_equality()),
         word_encoded(before, old_book, h, word),
     ensures word_encoded(after, book, h, word),

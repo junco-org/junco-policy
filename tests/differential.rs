@@ -5,9 +5,10 @@ use history_analysis::{Domains, Inclusion, PolicyAnalyzer, Symbolic};
 use history_semantics::Validator;
 use history_store::Store;
 use history_syntax::{
-    AtomPattern, Comparison, Head, Pattern, Record, RegexExpr, Rule, RuleMode, TestExpr, Value,
+    AtomPattern, Comparison, Head, Pattern, Record, RegexExpr, Rule, RuleMode, TestExpr, Ty,
+    Value,
 };
-use junco_core::Request;
+use junco_core::{HistoryError, Request};
 use junco_policy::{
     Action, FlowAction,
     fields::{ACTION, HANDLE, PRINCIPAL, RESOURCE},
@@ -183,7 +184,9 @@ impl Generator {
 /// against the reference interpreter; the next word event is then appended through `check`.
 fn assert_prefixes_match_reference(regex: &RefRegex, word: &[Record]) {
     let probe = lock("probe", Action::Remove, "probe");
-    let mut builder = Validator::builder(Arc::new(Store::new(3).unwrap()));
+    let mut builder = Validator::builder(Arc::new(
+        Store::new(&[(PRINCIPAL, Ty::Str), (ACTION, Ty::Str), (RESOURCE, Ty::Str)]).unwrap(),
+    ));
     builder
         .add_rule(Rule::new(
             RuleMode::Require,
@@ -280,19 +283,6 @@ fn every_short_word_matches_the_reference_for_boundary_expressions() {
 }
 
 #[test]
-fn sparse_prefixes_match_the_reference_for_both_comparisons() {
-    let sparse = Record::new([(PRINCIPAL, Value::str("history"))]);
-    let word = [event(Action::Read), sparse, event(Action::Edit)];
-    for comparison in [Comparison::Eq, Comparison::Neq] {
-        let last = RefRegex::Concat(vec![
-            RefRegex::All,
-            RefRegex::Test(RefTest::Action(comparison, Action::Read)),
-        ]);
-        assert_prefixes_match_reference(&last, &word);
-    }
-}
-
-#[test]
 fn declared_handle_presence_agrees_with_monitored_coverage() {
     let rule = |head| Rule::new(RuleMode::Forbid, head, RegexExpr::all());
     let all_contacts = rule(Head::new([(
@@ -309,13 +299,13 @@ fn declared_handle_presence_agrees_with_monitored_coverage() {
         let bound = analyzer.add_rule(&with_handle).unwrap();
         analyzer.covered(all, &[bound]).unwrap()
     };
-    let monitor = |rule: &Rule| {
-        let mut builder = Validator::builder(Arc::new(Store::new(2).unwrap()));
+    let monitor = |rule: &Rule, fields: &[(&str, Ty)]| {
+        let mut builder = Validator::builder(Arc::new(Store::new(fields).unwrap()));
         builder.add_rule(rule.clone()).unwrap();
         builder.finish().unwrap()
     };
-    let mut all = monitor(&all_contacts);
-    let mut bound = monitor(&with_handle);
+    let mut all = monitor(&all_contacts, &[(ACTION, Ty::Str)]);
+    let mut bound = monitor(&with_handle, &[(ACTION, Ty::Str), (HANDLE, Ty::Int)]);
     let handles = [Value::int(0), Value::int(1)];
     let finite = Domains::infinite().with_domain(HANDLE, &handles).unwrap();
     assert_eq!(covered(finite), Inclusion::Holds);
@@ -337,5 +327,8 @@ fn declared_handle_presence_agrees_with_monitored_coverage() {
     }));
     assert!(contact.get(HANDLE).is_none());
     assert!(!all.permits(&contact).unwrap());
-    assert!(bound.permits(&contact).unwrap());
+    assert_eq!(
+        bound.permits(&contact),
+        Err(HistoryError::MissingField { field: HANDLE.into() })
+    );
 }

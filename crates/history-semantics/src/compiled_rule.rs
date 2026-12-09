@@ -291,7 +291,7 @@ pub mod verify {
     }
 
     pub open spec fn constructor_result(store: Arc<Store>, rule: Rule, result: Result<CompiledRule, CompileError>) -> bool {
-        let empty = books::empty_snapshot(store.capacity_spec());
+        let empty = books::base_snapshot(&*store);
         &&& (result matches Ok(c) ==> constructed(c, rule, store))
         &&& no_invariant_compile_failure(result)
         &&& exists|tx: Transaction| books::transaction_frame(&*store, empty, empty, tx) && #[trigger] construction_result(store, rule, tx, result)
@@ -314,9 +314,7 @@ pub mod verify {
     pub proof fn lemma_decision_input_complete(before: CompiledRule, after: CompiledRule, history: History,
         candidate: Record, result: Result<Option<bool>, HistoryError>)
         requires decision_result(before, after, history, candidate, result), history_syntax::spec::records::record_wf(candidate),
-            history_syntax::spec::records::compatible(junco_core::compile::registry_ty(decision_transaction(after).before.fields),
-                history_syntax::spec::records::record_ty(candidate@)),
-            (junco_core::compile::registry_names(decision_transaction(after).before.fields) + candidate@.dom()).len() <= compiled_store(before).capacity_spec(),
+            junco_core::compile::record_typed(decision_transaction(after).before.fields, candidate@),
         ensures !(result matches Err(e) && dsl::input_error(e)),
     {}
 
@@ -451,13 +449,13 @@ impl CompiledRule {
         limits: &mut L,
         world: &mut ObservationWorld,
     ) -> Result<Self, CompileError> {
-        proof! { books::lemma_empty_snapshot(&*store); }
+        proof! { books::lemma_base_snapshot(&*store); }
         let (result, _tx) = Self::new_observed(
             store,
             rule,
             limits,
             world,
-            verus_exec_expr! { Ghost(books::empty_snapshot(store.capacity_spec())) },
+            verus_exec_expr! { Ghost(books::base_snapshot(&*store)) },
         );
         result
     }
@@ -710,7 +708,7 @@ impl CompiledRule {
             false,
             &mut limits,
             &mut ObservationWorld,
-            verus_exec_expr! { Ghost(books::empty_snapshot(store.capacity_spec())) },
+            verus_exec_expr! { Ghost(books::base_snapshot(&*store)) },
         )
         .0
     }
@@ -747,7 +745,7 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
-    use history_syntax::Value;
+    use history_syntax::{Ty, Value};
     use history_syntax::syntax::{AtomPattern, Comparison, Head, Pattern, TestExpr};
     use junco_core::limits::{LimitError, Unmetered};
 
@@ -759,6 +757,12 @@ mod tests {
         assert_eq!(match_rlimit(6, Some(5)), Some(5));
         assert_eq!(match_rlimit(0, Some(0)), None);
     }
+
+    const PROBE: [(&str, Ty); 3] = [
+        ("actor", Ty::Int),
+        ("action", Ty::Int),
+        ("resource", Ty::Int),
+    ];
 
     fn probe(actor: i64, action: i64, resource: i64) -> Record {
         Record::new([
@@ -789,7 +793,7 @@ mod tests {
 
     #[test]
     fn consuming_constructor_disposes_deep_success_and_unbound_failure() {
-        let store = Arc::new(Store::new(3).unwrap());
+        let store = Arc::new(Store::new(&PROBE).unwrap());
         let mut valid = RegexExpr::epsilon();
         let mut invalid = RegexExpr::test(TestExpr::atom(
             Comparison::Eq,
@@ -829,7 +833,7 @@ mod tests {
 
     #[test]
     fn answer_and_publication_errors_preserve_committed_cursors_and_history() {
-        let store = Arc::new(Store::new(3).unwrap());
+        let store = Arc::new(Store::new(&PROBE).unwrap());
         let mut history = History::from_events(Arc::clone(&store), [probe(1, 1, 1)]).unwrap();
         let mut compiled = CompiledRule::new_lazy(store, reads()).unwrap();
         let candidate = probe(1, 2, 1);
@@ -871,7 +875,7 @@ mod tests {
 
     #[test]
     fn failed_graph_replacement_keeps_old_generation_cache() {
-        let store = Arc::new(Store::new(3).unwrap());
+        let store = Arc::new(Store::new(&PROBE).unwrap());
         let mut history = History::from_events(Arc::clone(&store), [probe(1, 1, 1)]).unwrap();
         let read = || {
             RegexExpr::test(TestExpr::atom(
@@ -938,7 +942,7 @@ mod tests {
 
     #[test]
     fn candidate_allocation_failure_keeps_prior_cursors_and_history() {
-        let store = Arc::new(Store::new(3).unwrap());
+        let store = Arc::new(Store::new(&PROBE).unwrap());
         let history = History::from_events(Arc::clone(&store), [probe(1, 1, 1)]).unwrap();
         let mut compiled = CompiledRule::new(store, reads()).unwrap();
         assert_eq!(
@@ -963,8 +967,8 @@ mod tests {
 
     #[test]
     fn foreign_owner_is_rejected_before_encoding_candidate() {
-        let store = Arc::new(Store::new(4).unwrap());
-        let history = History::new(Arc::new(Store::new(4).unwrap())).unwrap();
+        let store = Arc::new(Store::new(&PROBE).unwrap());
+        let history = History::new(Arc::new(Store::new(&PROBE).unwrap())).unwrap();
         let mut compiled = CompiledRule::new(Arc::clone(&store), reads()).unwrap();
         let fields = store.fields();
         let candidate = Record::new([("new", Value::int(1))]);
@@ -1010,7 +1014,15 @@ mod tests {
                 variable("label"),
             ]))),
         );
-        let store = Arc::new(Store::new(4).unwrap());
+        let store = Arc::new(
+            Store::new(&[
+                ("principal", Ty::Int),
+                ("handle", Ty::Int),
+                ("action", Ty::Int),
+                ("label", Ty::Int),
+            ])
+            .unwrap(),
+        );
         let mut history =
             History::from_events(Arc::clone(&store), [four(7, 11, 1, 9), four(7, 11, 1, 9)])
                 .unwrap();

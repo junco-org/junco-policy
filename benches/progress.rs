@@ -236,7 +236,7 @@ fn prior_edit_scenario(store: Arc<Store>, history_len: usize) -> Scenario {
 /// Seeds the approved release scenario after preflighting every release verdict outside timing.
 fn release_approval_scenario(store: Arc<Store>, history_len: usize) -> Scenario {
     for (case, expected) in RELEASE_CASES {
-        let case_store = Arc::new(Store::new(3).unwrap());
+        let case_store = Arc::new(Store::new(LOCK_TYPE).unwrap());
         let mut scenario = seed(case_store, release_approval_rule(), history_len, |index| {
             release_event(case, index, history_len)
         });
@@ -295,7 +295,7 @@ fn tagged_replay(criterion: &mut Criterion) {
     let mut group = configure(criterion, "tagged_replay");
     for workload in Workload::ALL {
         for history_len in HISTORY_LENGTHS {
-            let store = Arc::new(Store::new(3).unwrap());
+            let store = Arc::new(Store::new(LOCK_TYPE).unwrap());
             let mut scenario = workload.scenario(store, history_len);
             assert_eq!(scenario.final_event.get(ACTION), Some(&Action::Read.into()));
             let candidate = candidate();
@@ -326,7 +326,7 @@ fn progress_warm(criterion: &mut Criterion) {
     let mut group = configure(criterion, "progress_warm");
     for workload in Workload::ALL {
         for history_len in HISTORY_LENGTHS {
-            let store = Arc::new(Store::new(3).unwrap());
+            let store = Arc::new(Store::new(LOCK_TYPE).unwrap());
             let mut scenario = workload.scenario(store, history_len);
             let candidate = candidate();
             group.bench_function(BenchmarkId::new(workload.name(), history_len), |bencher| {
@@ -353,7 +353,7 @@ fn cursor_after_append(criterion: &mut Criterion) {
     let release = candidate();
     for length in HISTORY_LENGTHS {
         for (mode, retain) in [("enabled", true), ("disabled", false)] {
-            let store = Arc::new(Store::new(3).unwrap());
+            let store = Arc::new(Store::new(LOCK_TYPE).unwrap());
             let mut builder = Validator::builder(store);
             builder.add_rule(prior_edit_rule()).unwrap();
             let mut validator = if retain {
@@ -407,3 +407,5 @@ criterion_group!(benches, tagged_replay, progress_warm, cursor_after_append);
 #[cfg(not(feature = "bench-cursor-cache"))]
 criterion_group!(benches, tagged_replay, progress_warm);
 criterion_main!(benches);
+
+const LOCK_TYPE: &[(&str, junco_policy::Ty)] = &[(junco_policy::fields::PRINCIPAL, junco_policy::Ty::Int), (junco_policy::fields::ACTION, junco_policy::Ty::Str), (junco_policy::fields::RESOURCE, junco_policy::Ty::Int)];

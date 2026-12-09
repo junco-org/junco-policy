@@ -23,6 +23,12 @@ use super::rule::{PolicyRule, forbid};
 use history_store::{History, Store};
 use history_syntax::{Comparison, Pattern, Record, TestExpr, Ty, Value};
 
+const DOCUMENT: [(&str, Ty); 3] = [
+    ("principal", Ty::Str),
+    ("action", Ty::Str),
+    ("resource", Ty::Str),
+];
+
 fn document(principal: &str, action: &str) -> Record {
     Record::new([
         ("action", Value::str(action)),
@@ -86,7 +92,7 @@ fn context(history: &[Record], candidate: &Record) -> LastEditor {
 fn a_non_lock_policy_reuses_the_kernel_loop() {
     let candidate = document("bob", "read");
 
-    let store = Arc::new(Store::new(3).unwrap());
+    let store = Arc::new(Store::new(&DOCUMENT).unwrap());
     let mut policy = CompiledPolicy::new(Arc::clone(&store), rules()).unwrap();
     let history = History::new(Arc::clone(&store)).unwrap();
     assert_eq!(
@@ -139,10 +145,10 @@ fn counted_rule(
 
 #[test]
 fn empty_tables_check_owner_before_context() {
-    let store = Arc::new(Store::new(3).unwrap());
+    let store = Arc::new(Store::new(&DOCUMENT).unwrap());
     let mut policy = CompiledPolicy::<()>::new(Arc::clone(&store), vec![]).unwrap();
     let history = History::new(store).unwrap();
-    let foreign = History::new(Arc::new(Store::new(3).unwrap())).unwrap();
+    let foreign = History::new(Arc::new(Store::new(&DOCUMENT).unwrap())).unwrap();
     let probe = candidate("read");
     assert_eq!(
         policy.decide(&history, &probe, || panic!("grant has no context")),
@@ -161,7 +167,7 @@ fn empty_tables_check_owner_before_context() {
 #[test]
 fn callbacks_run_once_for_the_first_actual_violation_only() {
     use history_syntax::{RegexExpr, RuleMode};
-    let store = Arc::new(Store::new(3).unwrap());
+    let store = Arc::new(Store::new(&DOCUMENT).unwrap());
     let history = History::from_events(Arc::clone(&store), [candidate("edit")]).unwrap();
     let original = history.as_slice().to_vec();
     let first = Rc::new(Cell::new(0));
@@ -250,7 +256,7 @@ impl junco_core::limits::Limits for FailPublication {
 fn runtime_errors_never_render_denials_or_change_history() {
     use history_syntax::{RegexExpr, RuleMode};
     use junco_core::HistoryError;
-    let store = Arc::new(Store::new(3).unwrap());
+    let store = Arc::new(Store::new(&DOCUMENT).unwrap());
     let mut history = History::new(Arc::clone(&store)).unwrap();
     let calls = Rc::new(Cell::new(0));
     let mut policy = CompiledPolicy::new(
@@ -336,7 +342,7 @@ fn invalid_rule() -> history_syntax::Rule {
 #[test]
 fn failed_constructors_drain_deep_remaining_source_rules() {
     use super::{TracePolicy, TraceRule};
-    let store = Arc::new(Store::new(3).unwrap());
+    let store = Arc::new(Store::new(&DOCUMENT).unwrap());
     let rules = vec![deep_rule(), deep_rule()]
         .into_iter()
         .map(|rule| PolicyRule {
@@ -388,7 +394,7 @@ fn failed_constructors_drain_deep_remaining_source_rules() {
 #[test]
 fn trace_policy_uses_the_same_store_without_mutating_external_history() {
     use super::{TracePolicy, TraceRule};
-    let store = Arc::new(Store::new(3).unwrap());
+    let store = Arc::new(Store::new(&DOCUMENT).unwrap());
     let history = History::new(Arc::clone(&store)).unwrap();
     let rule = forbid(
         Value::str("read"),
@@ -426,7 +432,7 @@ fn trace_policy_uses_the_same_store_without_mutating_external_history() {
         })
     );
     assert_eq!(calls.load(core::sync::atomic::Ordering::SeqCst), 1);
-    let foreign = History::new(Arc::new(Store::new(3).unwrap())).unwrap();
+    let foreign = History::new(Arc::new(Store::new(&DOCUMENT).unwrap())).unwrap();
     assert_eq!(
         policy.decide(&foreign, &candidate("read")),
         Err(junco_core::HistoryError::WrongHistoryOwner)
@@ -439,7 +445,7 @@ fn trace_policy_uses_the_same_store_without_mutating_external_history() {
 fn empty_trace_policy_checks_inputs_without_appending() {
     use super::TracePolicy;
     use junco_core::HistoryError;
-    let store = Arc::new(Store::new(1).unwrap());
+    let store = Arc::new(Store::new(&[("size", Ty::Int)]).unwrap());
     let history = History::new(Arc::clone(&store)).unwrap();
     let mut policy = TracePolicy::new(store, []).unwrap();
     assert_eq!(
@@ -463,9 +469,8 @@ fn empty_trace_policy_checks_inputs_without_appending() {
         ),
         (
             Record::new([("other", Value::int(1))]),
-            HistoryError::FieldCapacity {
-                field: "other".into(),
-                capacity: 1,
+            HistoryError::MissingField {
+                field: "size".into(),
             },
         ),
     ] {

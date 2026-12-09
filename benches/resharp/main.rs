@@ -121,7 +121,7 @@ struct Scenario {
 }
 
 fn seed(junco: RegexExpr, haystack: &[u8]) -> Scenario {
-    let mut builder = Validator::builder(Arc::new(Store::new(1).unwrap()));
+    let mut builder = Validator::builder(Arc::new(Store::new(&[("c", junco_policy::Ty::Int)]).unwrap()));
     builder
         .add_rule(Rule::new(
             RuleMode::Require,

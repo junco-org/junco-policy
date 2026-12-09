@@ -430,8 +430,8 @@ impl<C> CompiledPolicy<C> {
     ) -> Result<Self, CompileError> {
         proof_decl! { let ghost original_iterator = iterator; }
         proof_decl! { let ghost mut yielded: Seq<PolicyRule<C>> = Seq::empty(); }
-        proof_decl! { let ghost mut compilation = books::empty_snapshot(store.capacity_spec()); }
-        proof! { books::lemma_empty_snapshot(&*store); }
+        proof_decl! { let ghost mut compilation = books::base_snapshot(&*store); }
+        proof! { books::lemma_base_snapshot(&*store); }
         let mut compiled = Vec::new();
         let mut remaining = iterator;
         let mut limits = store.limiter();

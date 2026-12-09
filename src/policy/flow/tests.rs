@@ -1,7 +1,8 @@
 use std::{slice::from_ref, sync::Arc};
 
 use history_store::{History, Store};
-use history_syntax::{Record, RegexExpr};
+use history_syntax::{Record, RegexExpr, Ty};
+use junco_core::HistoryError;
 
 use super::*;
 
@@ -14,9 +15,15 @@ fn event(principal: &str, handle: &str, action: FlowAction, label: &str) -> Reco
     ])
 }
 
+fn store(handle: Ty) -> Arc<Store> {
+    Arc::new(
+        Store::new(&[(PRINCIPAL, Ty::Str), (HANDLE, handle), (ACTION, Ty::Str), (LABEL, Ty::Str)])
+            .unwrap(),
+    )
+}
+
 fn history(events: &[Record]) -> History {
-    let store = Arc::new(Store::new(4).unwrap());
-    History::from_events(store, events.iter().cloned()).unwrap()
+    History::from_events(store(Ty::Str), events.iter().cloned()).unwrap()
 }
 
 fn policy() -> FlowPolicy {
@@ -198,7 +205,7 @@ fn trace_rules_keep_the_callers_custom_diagnostic() {
 
 #[test]
 fn custom_flow_rules_report_the_violated_mode_and_candidate() {
-    let history = history(&[]);
+    let history = History::new(Arc::new(Store::new(&[(ACTION, Ty::Str)]).unwrap())).unwrap();
     let candidate = Record::new([(ACTION, FlowAction::Contact.into())]);
     for (mode, tail) in [
         (RuleMode::Forbid, RegexExpr::all()),
@@ -245,7 +252,7 @@ fn principal_scoped_taint_covers_every_handle_until_declassified() {
 }
 
 #[test]
-fn sparse_history_cannot_clear_taint_and_a_missing_head_field_cannot_bind() {
+fn sparse_records_are_rejected() {
     let policy = policy();
     let observation = |action: FlowAction, label: &str| {
         Record::new([
@@ -255,13 +262,19 @@ fn sparse_history_cannot_clear_taint_and_a_missing_head_field_cannot_bind() {
             (LABEL, label.into()),
         ])
     };
-    let history = history(&[
-        observation(FlowAction::Read, "untrusted"),
-        Record::new([
-            (ACTION, FlowAction::Declassify.into()),
-            (LABEL, "untrusted".into()),
-        ]),
+    let mut history = History::from_events(
+        store(Ty::Int),
+        [observation(FlowAction::Read, "untrusted")],
+    )
+    .unwrap();
+    let declassify = Record::new([
+        (ACTION, FlowAction::Declassify.into()),
+        (LABEL, "untrusted".into()),
     ]);
+    assert_eq!(
+        history.push(declassify).unwrap_err(),
+        HistoryError::MissingField { field: PRINCIPAL.into() }
+    );
     let denied = policy
         .decide(&history, &observation(FlowAction::Contact, "sink"))
         .unwrap();
@@ -274,7 +287,10 @@ fn sparse_history_cannot_clear_taint_and_a_missing_head_field_cannot_bind() {
         (ACTION, FlowAction::Contact.into()),
         (LABEL, "sink".into()),
     ]);
-    assert_eq!(policy.decide(&history, &no_handle), None);
+    assert_eq!(
+        policy.decide(&history, &no_handle).unwrap().failed_precondition,
+        "policy failed: field handle is missing from the record"
+    );
 }
 
 #[test]

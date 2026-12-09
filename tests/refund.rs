@@ -8,7 +8,8 @@ use std::sync::Arc;
 use history_semantics::TraceRule;
 use history_store::{History, Store};
 use history_syntax::{
-    AtomPattern, Comparison, Head, Pattern, Record, RegexExpr, Rule, RuleMode, TestExpr, Value,
+    AtomPattern, Comparison, Head, Pattern, Record, RegexExpr, Rule, RuleMode, TestExpr, Ty,
+    Value,
 };
 use junco_policy::{RulePolicy, RuleSet};
 
@@ -59,6 +60,8 @@ fn authorize(customer: &str, account: &str) -> Record {
         ("action", Value::str("authorize")),
         ("customer_id", Value::str(customer)),
         ("account_id", Value::str(account)),
+        ("refund_id", Value::str("")),
+        ("approved_amount", Value::int(0)),
     ])
 }
 
@@ -68,6 +71,7 @@ fn approve(refund: &str, customer: &str, amount: i64) -> Record {
         ("refund_id", Value::str(refund)),
         ("customer_id", Value::str(customer)),
         ("approved_amount", Value::int(amount)),
+        ("account_id", Value::str("")),
     ])
 }
 
@@ -80,7 +84,15 @@ fn allow(
     customer: &str,
     approved: i64,
 ) -> bool {
-    let mut log = History::new(Arc::new(Store::new(6).unwrap())).unwrap();
+    let store = Store::new(&[
+        ("action", Ty::Str),
+        ("refund_id", Ty::Str),
+        ("account_id", Ty::Str),
+        ("customer_id", Ty::Str),
+        ("approved_amount", Ty::Int),
+    ])
+    .unwrap();
+    let mut log = History::new(Arc::new(store)).unwrap();
     for event in history {
         log.push(event.clone()).unwrap();
     }

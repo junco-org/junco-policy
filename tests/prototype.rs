@@ -3,13 +3,19 @@ mod common;
 use common::lock;
 use history_semantics::{Decision, Validator};
 use history_store::Store;
-use history_syntax::{AtomPattern, Comparison, Head, Pattern, RegexExpr, Rule, RuleMode, TestExpr};
+use history_syntax::{
+    AtomPattern, Comparison, Head, Pattern, RegexExpr, Rule, RuleMode, TestExpr, Ty,
+};
 use junco_core::{CompileError, Request};
 use junco_policy::{
     Action,
     fields::{ACTION, PRINCIPAL, RESOURCE},
 };
 use std::sync::Arc;
+
+fn store() -> Arc<Store> {
+    Arc::new(Store::new(&[(PRINCIPAL, Ty::Str), (ACTION, Ty::Str), (RESOURCE, Ty::Str)]).unwrap())
+}
 
 fn request<M>(actor: &str, action: Action, path: &str, metadata: M) -> Request<M> {
     Request::new(lock(actor, action, path), metadata)
@@ -43,7 +49,7 @@ fn same_actor_edit_before_release() -> Rule {
 
 #[test]
 fn require_rule_uses_only_committed_pre_candidate_history() {
-    let mut builder = Validator::builder(Arc::new(Store::new(3).unwrap()));
+    let mut builder = Validator::builder(store());
     builder.add_rule(same_actor_edit_before_release()).unwrap();
     let mut validator = builder.finish().unwrap();
 
@@ -87,7 +93,7 @@ fn forbid_rule_denies_duplicate_remove_without_mutating_history() {
         tail,
     );
 
-    let mut builder = Validator::builder(Arc::new(Store::new(3).unwrap()));
+    let mut builder = Validator::builder(store());
     builder.add_rule(rule).unwrap();
     let mut validator = builder.finish().unwrap();
 
@@ -132,7 +138,7 @@ fn complement_is_exact_over_complete_history() {
         RegexExpr::complement(contains_edit),
     );
 
-    let mut builder = Validator::builder(Arc::new(Store::new(3).unwrap()));
+    let mut builder = Validator::builder(store());
     builder.add_rule(rule).unwrap();
     let mut validator = builder.finish().unwrap();
 
@@ -158,8 +164,8 @@ fn complement_is_exact_over_complete_history() {
 
 #[test]
 fn construction_rejects_unbound_and_cross_field_variables() {
-    let store = Arc::new(Store::new(3).unwrap());
-    let mut builder = Validator::builder(Arc::clone(&store));
+    let shared = store();
+    let mut builder = Validator::builder(Arc::clone(&shared));
     let missing = builder.add_rule(Rule::new(
         RuleMode::Require,
         Head::new([
@@ -177,7 +183,7 @@ fn construction_rejects_unbound_and_cross_field_variables() {
         Err(CompileError::UnboundVariable { name }) if name == "missing"
     ));
 
-    let mut builder = Validator::builder(store);
+    let mut builder = Validator::builder(shared);
     let conflict = builder.add_rule(Rule::new(
         RuleMode::Require,
         Head::new([
@@ -193,7 +199,7 @@ fn construction_rejects_unbound_and_cross_field_variables() {
     ));
 
     // Sharing a value type does not let a variable bind on two different fields.
-    let mut builder = Validator::builder(Arc::new(Store::new(3).unwrap()));
+    let mut builder = Validator::builder(store());
     let head_conflict = builder.add_rule(Rule::new(
         RuleMode::Require,
         Head::new([
@@ -208,7 +214,7 @@ fn construction_rejects_unbound_and_cross_field_variables() {
         Err(CompileError::VariableFieldConflict { name }) if name == "same"
     ));
 
-    let mut builder = Validator::builder(Arc::new(Store::new(3).unwrap()));
+    let mut builder = Validator::builder(store());
     let tail_conflict = builder.add_rule(Rule::new(
         RuleMode::Require,
         Head::new([
@@ -229,7 +235,7 @@ fn construction_rejects_unbound_and_cross_field_variables() {
 
 #[test]
 fn checkpoint_restores_append_only_history() {
-    let mut validator = Validator::builder(Arc::new(Store::new(3).unwrap()))
+    let mut validator = Validator::builder(store())
         .finish()
         .unwrap();
     assert!(

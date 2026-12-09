@@ -5,19 +5,25 @@ mod scenario;
 
 use history_semantics::Validator;
 use history_store::{History, Store, StoreLimits, graph::GRAPH_ARENA_BYTES};
-use history_syntax::{Head, Pattern, Record, RegexExpr, Rule, RuleMode, Value};
+use history_syntax::{Head, Pattern, Record, RegexExpr, Rule, RuleMode, Ty, Value};
 use junco_core::{
     CompileError, HistoryError, Request,
     limits::{LimitError, Limits},
 };
-use junco_policy::Action;
+use junco_policy::{
+    Action,
+    fields::{ACTION, PRINCIPAL, RESOURCE},
+};
 use scenario::{prior_edit_rule, record};
 use std::sync::Arc;
 
-fn limited(capacity: usize, mlimit: usize) -> Arc<Store> {
+const LOCK: [(&str, Ty); 3] = [(PRINCIPAL, Ty::Int), (ACTION, Ty::Str), (RESOURCE, Ty::Int)];
+const PROBE: [(&str, Ty); 1] = [("value", Ty::Str)];
+
+fn limited(fields: &[(&str, Ty)], mlimit: usize) -> Arc<Store> {
     Arc::new(
         Store::with_limits(
-            capacity,
+            fields,
             StoreLimits {
                 mlimit: Some(mlimit),
                 rlimit: None,
@@ -54,7 +60,7 @@ fn over(usage: usize, limit: usize) -> HistoryError {
 #[test]
 fn history_ok_growth_past_the_budget_never_fails() {
     let budget = 32 * 1024;
-    let store = limited(3, 2 * budget);
+    let store = limited(&LOCK, 2 * budget);
     let mut history = History::new(store.clone()).unwrap();
     let read = |i: usize| record((i % 17) as i64, Action::Read, 0);
     history.push(read(0)).unwrap();
@@ -84,7 +90,7 @@ fn history_ok_growth_past_the_budget_never_fails() {
     drop((history, sibling));
     assert_eq!(store.history_bytes(), 0);
 
-    let control = Arc::new(Store::new(3).unwrap());
+    let control = Arc::new(Store::new(&LOCK).unwrap());
     let mut history = History::new(control.clone()).unwrap();
     for i in 0..1000 {
         history.push(read(i)).unwrap();
@@ -96,7 +102,7 @@ fn history_ok_growth_past_the_budget_never_fails() {
 #[test]
 fn history_err_rollback_to_an_evicted_checkpoint() {
     let budget = 32 * 1024;
-    let store = limited(3, 2 * budget);
+    let store = limited(&LOCK, 2 * budget);
     let mut history = History::new(store.clone()).unwrap();
     let read = |i: usize| record((i % 17) as i64, Action::Read, 0);
     history.push(read(0)).unwrap();
@@ -143,7 +149,7 @@ fn history_ok_validator_grants_keep_flowing_past_the_budget() {
     let memory = 2 * history_store::graph::GRAPH_ARENA_BYTES + 64 * 1024;
     let store = Arc::new(
         Store::with_limits(
-            3,
+            &LOCK,
             StoreLimits {
                 mlimit: Some(memory),
                 rlimit: None,
@@ -200,7 +206,7 @@ fn history_err_failed_append_does_not_evict() {
 
     let store = Arc::new(
         Store::with_limits(
-            3,
+            &LOCK,
             StoreLimits {
                 mlimit: Some(600),
                 rlimit: None,
@@ -228,20 +234,12 @@ fn history_err_failed_append_does_not_evict() {
 
 #[test]
 fn history_ok_oversized_row_is_retained() {
-    let store = Arc::new(
-        Store::with_limits(
-            1,
-            StoreLimits {
-                mlimit: Some(1),
-                rlimit: None,
-            },
-        )
-        .unwrap(),
-    );
-    let empty = Record::new([] as [(&str, Value); 0]);
-    let history = History::from_events(store.clone(), [empty.clone(), empty.clone()]).unwrap();
-    assert_eq!(history.as_slice(), &[empty]);
-    assert!(store.history_bytes() > 1);
+    let charge = Value::int(0).to_bytes().len() + 24;
+    let store = limited(&[("x", Ty::Int)], 4 * charge);
+    let row = Record::new([("x", Value::int(0))]);
+    let history = History::from_events(store.clone(), [row.clone(), row.clone()]).unwrap();
+    assert_eq!(history.as_slice(), &[row]);
+    assert!(store.history_bytes() > 2 * charge);
     drop(history);
     assert_eq!(store.history_bytes(), 0);
 }
@@ -250,7 +248,7 @@ fn history_ok_oversized_row_is_retained() {
 fn interner_ok_values_within_the_graph_budget() {
     let charge = interned_bytes(&Value::str("mlimit-fits-000"));
     let n = 8;
-    let store = limited(1, 2 * n * charge);
+    let store = limited(&PROBE, 2 * n * charge);
     let mut validator = Validator::builder(store.clone()).finish().unwrap();
     for i in 0..n {
         assert_eq!(validator.permits(&unique("mlimit-fits", i)), Ok(true));
@@ -265,7 +263,7 @@ fn interner_ok_values_within_the_graph_budget() {
 fn interner_err_values_past_the_graph_budget() {
     let charge = interned_bytes(&Value::str("mlimit-full-000"));
     let n = 8;
-    let store = limited(1, 2 * n * charge);
+    let store = limited(&PROBE, 2 * n * charge);
     let mut validator = Validator::builder(store.clone()).finish().unwrap();
     for i in 0..n {
         assert_eq!(validator.permits(&unique("mlimit-full", i)), Ok(true));
@@ -297,7 +295,7 @@ fn interner_err_values_past_the_graph_budget() {
 #[test]
 fn arena_ok_one_rule_fits_the_graph_budget() {
     let charge = interned_bytes(&Value::str("mlimit-arena-000"));
-    let store = limited(1, 2 * (GRAPH_ARENA_BYTES + charge));
+    let store = limited(&PROBE, 2 * (GRAPH_ARENA_BYTES + charge));
     let mut builder = Validator::builder(store.clone());
     builder.add_rule(any_rule()).unwrap();
     assert_eq!(store.graph_bytes(), GRAPH_ARENA_BYTES);
@@ -317,7 +315,7 @@ fn arena_ok_one_rule_fits_the_graph_budget() {
 
 #[test]
 fn arena_err_rules_past_the_graph_budget() {
-    let store = limited(1, 2 * GRAPH_ARENA_BYTES);
+    let store = limited(&PROBE, 2 * GRAPH_ARENA_BYTES);
     let mut builder = Validator::builder(store.clone());
     builder.add_rule(any_rule()).unwrap();
     assert_eq!(
@@ -328,11 +326,9 @@ fn arena_err_rules_past_the_graph_budget() {
         )))
     );
     assert_eq!(store.graph_bytes(), GRAPH_ARENA_BYTES);
-    let mut validator = builder.finish().unwrap();
-    let empty = Record::new([] as [(&str, Value); 0]);
-    assert_eq!(validator.permits(&empty), Ok(true));
+    builder.finish().unwrap();
 
-    let store = limited(1, GRAPH_ARENA_BYTES);
+    let store = limited(&PROBE, GRAPH_ARENA_BYTES);
     assert_eq!(
         Validator::builder(store.clone()).add_rule(any_rule()).err(),
         Some(CompileError::Runtime(over(
@@ -347,7 +343,7 @@ fn arena_err_rules_past_the_graph_budget() {
 fn shared_err_rules_and_values_past_the_graph_budget() {
     let charge = interned_bytes(&Value::str("mlimit-shared-000"));
     let budget = GRAPH_ARENA_BYTES + 2 * charge;
-    let store = limited(1, 2 * budget);
+    let store = limited(&PROBE, 2 * budget);
     let mut builder = Validator::builder(store.clone());
     builder.add_rule(any_rule()).unwrap();
     let mut validator = builder.finish().unwrap();

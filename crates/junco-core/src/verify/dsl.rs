@@ -366,41 +366,6 @@ pub proof fn lemma_rule_types(rule: RuleView, g: TyMap)
     }
 }
 
-/// A shared store can impose more types than the history and its rules alone.
-/// Compatibility is also necessary precisely when the supplied environment is their LUB.
-pub proof fn lemma_well_typed_extension(rules: Seq<RuleView>, h: Seq<RecordView>, q: RecordView, g: TyMap)
-    requires upper_bound(retained_types(rules, h), g),
-        forall|i: int| 0 <= i < rules.len() ==> rule_consistently_typed(#[trigger] rules[i]),
-    ensures
-        compatible(g, record_ty(q)) ==> well_typed(rules, h, q),
-        (forall|b: TyMap| #[trigger] upper_bound(retained_types(rules, h), b) ==> ty_le(g,b))
-            ==> (well_typed(rules,h,q) ==> compatible(g,record_ty(q))),
-{
-    broadcast use {vstd::map::group_map_lemmas, vstd::set::group_set_lemmas};
-    let ts = retained_types(rules, h);
-    let qt = record_ty(q);
-    let all = ts + seq![qt];
-    if compatible(g, qt) {
-        let b = join(g, qt);
-        assert forall|i: int| 0 <= i < all.len() implies ty_le(#[trigger] all[i], b) by {
-            if i < ts.len() {
-                assert(all[i] == ts[i]);
-                assert(ty_le(ts[i],g));
-            } else { assert(all[i] == qt); }
-        }
-        assert(upper_bound(all, b));
-    }
-    if well_typed(rules,h,q) && (forall|b: TyMap| #[trigger] upper_bound(ts,b) ==> ty_le(g,b)) {
-        let b = choose|b: TyMap| upper_bound(all,b);
-        assert forall|i: int| 0 <= i < ts.len() implies ty_le(#[trigger] ts[i], b) by {
-            assert(all[i] == ts[i]);
-        }
-        assert(upper_bound(ts,b));
-        assert(all[ts.len() as int] == qt);
-        assert(ty_le(qt,b));
-    }
-}
-
 /// The real scope bodies preserve declarations and reject a cross-coordinate use.
 pub fn scope_client<'a>(name: &'a str, arity: usize, first: Component, second: Component)
     -> (result: Result<Component, crate::errors::CompileError>)

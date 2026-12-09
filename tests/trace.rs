@@ -6,7 +6,8 @@ use std::sync::Arc;
 use history_semantics::{PolicyDecision, TracePolicy, TraceRule};
 use history_store::{History, Store};
 use history_syntax::{
-    AtomPattern, Comparison, Head, Pattern, Record, RegexExpr, Rule, RuleMode, TestExpr, Value,
+    AtomPattern, Comparison, Head, Pattern, Record, RegexExpr, Rule, RuleMode, TestExpr, Ty,
+    Value,
 };
 use junco_policy::{
     Action, AgentAction, AgentPolicy, AgentRule,
@@ -54,7 +55,9 @@ fn taint() -> TraceRule {
 
 #[test]
 fn decides_against_external_history_without_appending() {
-    let store = Arc::new(Store::new(3).unwrap());
+    let store = Arc::new(
+        Store::new(&[(PRINCIPAL, Ty::Str), (ACTION, Ty::Str), (RESOURCE, Ty::Str)]).unwrap(),
+    );
     let mut policy = TracePolicy::new(Arc::clone(&store), [taint()]).unwrap();
     let edit = lock("a", Action::Edit, "out");
     let empty = History::new(Arc::clone(&store)).unwrap();
@@ -110,7 +113,8 @@ fn audit_appends_in_order_and_reports_the_first_firing_rule() {
             ],
         },
     ];
-    let mut history = History::new(Arc::new(Store::new(3).unwrap())).unwrap();
+    let store = Store::new(&[(PRINCIPAL, Ty::Str), (ACTION, Ty::Str), (CLASS, Ty::Str)]).unwrap();
+    let mut history = History::new(Arc::new(store)).unwrap();
     let mut observed = 0;
     policy
         .check(&mut history, &events, |event, decision| {

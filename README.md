@@ -21,10 +21,10 @@ Names and paths below are ordinary string values. Neither `::` nor `/` is interp
 use std::sync::Arc;
 use history_store::{History, Store};
 use history_semantics::PolicyDecision;
-use junco_policy::{Action, LockPolicy, Record, Value, fields::{PRINCIPAL, ACTION, RESOURCE}};
+use junco_policy::{Action, LockPolicy, Record, Ty, Value, fields::{PRINCIPAL, ACTION, RESOURCE}};
 
 fn example() -> Result<(), Box<dyn std::error::Error>> {
-    let store = Arc::new(Store::new(3)?);
+    let store = Arc::new(Store::new(&[(PRINCIPAL, Ty::Str), (ACTION, Ty::Str), (RESOURCE, Ty::Str)])?);
     let mut history = History::new(store.clone())?;
     let policy = LockPolicy::new(store)?;
     let event = Record::new([
@@ -94,26 +94,28 @@ a sink must be declassified for that principal after the latest tainted read or 
 `RuleSet::new` accepts ordered `TraceRule`s for custom fields. Both facades share the
 batch, audit and failure behavior above.
 
-## Named records and missing fields
+## Named records and declared types
 
 Every event is a `Record` of `(field name, Value)` pairs. Values are strings or signed
 64-bit integers. `Record::new` sorts fields stably; the store rejects duplicate names.
-`Store::new(n)` supports up to `n` distinct field names across all policies and histories
-sharing that store (`1..=8`). A field's first value or policy constant fixes its type.
-Conflicting constants fail compilation; conflicting requests or appends return `FieldType`
-without appending. Rollback removes records, not field names or type registrations.
+`Store::new(&[(field, Ty)])` declares the record type shared by every policy and history
+on that store: 1 to 8 distinct fields, each `Ty::Str` or `Ty::Int`. A record is accepted
+when every declared field is present with its declared type; it may carry extra fields,
+which are kept but invisible to rules. Requests and appends that violate the type return
+`DuplicateField`, `FieldType` or `MissingField` without appending.
+A rule may only name declared fields, with constants of the declared type: a wrong-typed
+constant fails compilation with `FieldType`, an undeclared field with `FieldCapacity`.
 
 A sparse head such as `Head::new([("action", Pattern::constant("send"))])` ignores
-unmentioned fields. A mentioned field must be present, even when its pattern is a variable.
-Both `label == "public"` and `label != "public"` are false on a record with no `label`.
-Tail variables refer to the head binding at the same named field.
+unmentioned fields. Tail variables refer to the head binding at the same named field.
 Portable heads are vectors in the version-10 format. Numeric events and bindings keep
-up to eight coordinates inline; a slot containing zero denotes an absent field.
+up to eight coordinates inline; a slot containing zero denotes an absent field, which a
+typed store never produces.
 
 ## Store limits
 
-`Store::with_limits(n, StoreLimits { rlimit, mlimit })` fixes the limits for that
-store. `Store::new(n)` leaves both unset.
+`Store::with_limits(fields, StoreLimits { rlimit, mlimit })` fixes the limits for that
+store. `Store::new(fields)` leaves both unset.
 
 - `rlimit: Option<u64>` caps each compilation stage separately: flattening and lowering
   count source regex constructors; graph construction charges one credit per call to a
@@ -254,9 +256,9 @@ checkpoint returns `WrongCheckpointOwner` without changing the target.
 Stale-frontier failures consume an ID; exhaustion does not. Later consumer failures
 do not remove issued IDs.
 
-Records retain every input field, including fields no rule mentions. The verified encoder
-maps a present integer or string to a positive byte-interner ID at the field's coordinate;
-an absent field gets zero. Native callbacks, synchronization, cache containers and fallible
+Records retain every input field, including undeclared fields. The verified encoder
+maps each declared field's integer or string to a positive byte-interner ID at the field's
+coordinate; undeclared fields get no coordinate. Native callbacks, synchronization, cache containers and fallible
 allocation are still trust boundaries. Callbacks may panic or diverge. See [`TRUST.md`](TRUST.md)
 for the inventory; the root policy facades call the verified engine but are not themselves verified.
 

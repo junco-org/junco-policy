@@ -87,16 +87,17 @@ pub(crate) fn shared_store_owner_decision_client(
 /// Distinct constructor receipts contradict successful native pointer comparison.
 pub(crate) fn independent_store_owner_decision_client(
     rule: Rule, candidate: &Record,
+    left_fields: &[(&str, history_syntax::Ty)], right_fields: &[(&str, history_syntax::Ty)],
 ) -> (result: Result<(CompiledRule, History, Result<Option<bool>, HistoryError>), CompileError>)
     ensures result matches Ok((compiled, history, answer)) ==>
         compiled::decision_requires(compiled, history)
             && !books::same_store_owner(compiled.store, raw::store_of(history))
             && answer == Err(HistoryError::WrongHistoryOwner),
 {
-    let mut left = match Store::new(history_syntax::MAX_ARITY) {
+    let mut left = match Store::new(left_fields) {
         Ok(store) => store, Err(e) => { rule.dispose(); return Err(CompileError::Runtime(e)); }
     };
-    let right = match Store::new(history_syntax::MAX_ARITY) {
+    let right = match Store::new(right_fields) {
         Ok(store) => store, Err(e) => { rule.dispose(); return Err(CompileError::Runtime(e)); }
     };
     proof { books::lemma_distinct_stores(&mut left, &right); }

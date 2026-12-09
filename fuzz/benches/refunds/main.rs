@@ -173,7 +173,7 @@ fn junco_decision(policy: &mut Junco, history: &History, candidate: &Record, exp
 }
 
 fn preflight(dogwood: &Dogwood) {
-    let store = Arc::new(Store::new(2).expect("store"));
+    let store = Arc::new(Store::new(PAYMENTS_TYPE).expect("store"));
     let mut history = History::new(Arc::clone(&store)).expect("history");
     let mut policy = junco(store);
     let mut authorizer = dogwood.authorizer();
@@ -305,7 +305,7 @@ fn refund_benchmarks(criterion: &mut Criterion) {
     group.measurement_time(Duration::from_secs(1));
     group.throughput(Throughput::Elements(REFUNDS_PER_STREAM as u64));
     for length in LENGTHS {
-        let store = Arc::new(Store::new(2).expect("store"));
+        let store = Arc::new(Store::new(PAYMENTS_TYPE).expect("store"));
         let events: Vec<_> = (0..length)
             .map(|refund| payment("approve", refund as i64))
             .collect();
@@ -366,3 +366,5 @@ criterion_group! {
     targets = refund_benchmarks
 }
 criterion_main!(benches);
+
+const PAYMENTS_TYPE: &[(&str, junco_policy::Ty)] = &[(ACTION, junco_policy::Ty::Str), ("refund", junco_policy::Ty::Int)];

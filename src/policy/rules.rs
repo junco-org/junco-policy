@@ -209,7 +209,7 @@ fn could_fire(head: &Head, event: &Record) -> bool {
 mod tests {
     use super::*;
     use history_store::Store;
-    use history_syntax::{RegexExpr, Rule, RuleMode, Value};
+    use history_syntax::{RegexExpr, Rule, RuleMode, Ty, Value};
     use std::sync::Arc;
 
     #[test]
@@ -222,7 +222,8 @@ mod tests {
         let policy = RulePolicy::new().rule(RuleSet::new(vec![TraceRule::new(rule, |_| {
             panic!("a type conflict must not invoke a diagnostic")
         })]));
-        let mut history = History::new(Arc::new(Store::new(1).unwrap())).unwrap();
+        let mut history =
+            History::new(Arc::new(Store::new(&[("action", Ty::Str)]).unwrap())).unwrap();
         let candidate = Record::new([("action", Value::int(1))]);
         assert_eq!(
             policy
@@ -238,7 +239,7 @@ mod tests {
     #[test]
     fn an_empty_policy_still_checks_records_in_audit_mode() {
         let policy = RulePolicy::new().audit();
-        let mut history = History::new(Arc::new(Store::new(1).unwrap())).unwrap();
+        let mut history = History::new(Arc::new(Store::new(&[("x", Ty::Int)]).unwrap())).unwrap();
         let duplicate = Record::new([("x", Value::int(1)), ("x", Value::int(2))]);
         let error = policy.decide(&history, &duplicate).unwrap();
         let denied = policy

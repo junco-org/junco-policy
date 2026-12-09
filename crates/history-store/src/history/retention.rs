@@ -168,7 +168,7 @@ mod tests {
             size_of::<Event>() + size_of::<Record>() + size_of::<(String, Value)>() + 2 + 6;
         let store = Arc::new(
             Store::with_limits(
-                1,
+                &[("é", history_syntax::Ty::Str)],
                 StoreLimits {
                     mlimit: Some(2 * expected),
                     rlimit: None,

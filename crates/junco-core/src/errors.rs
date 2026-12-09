@@ -19,10 +19,12 @@ pub enum HistoryError {
         expected: Ty,
         found: Ty,
     },
-    #[error("field {field} exceeds the store capacity of {capacity} fields")]
+    #[error("unknown field {field}: all {capacity} fields are in use")]
     FieldCapacity { field: String, capacity: usize },
     #[error("field {field} occurs twice in one record")]
     DuplicateField { field: String },
+    #[error("field {field} is missing from the record")]
+    MissingField { field: String },
     #[error("history variable {name:?} is not bound by request pattern")]
     UnboundVariable { name: String },
     #[error("history symbolic graph payload exceeds {limit} bytes")]
@@ -155,7 +157,7 @@ pub enum CompileError {
         expected: Ty,
         found: Ty,
     },
-    #[error("field {field} exceeds the store capacity of {capacity} fields")]
+    #[error("unknown field {field}: all {capacity} fields are in use")]
     FieldCapacity { field: String, capacity: usize },
     #[error("field {field} occurs twice in one head")]
     DuplicateHeadField { field: String },

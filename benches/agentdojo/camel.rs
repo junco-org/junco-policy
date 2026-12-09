@@ -164,7 +164,7 @@ pub struct Run<'a> {
 
 impl<'a> Run<'a> {
     pub fn new(bridge: &'a mut Bridge, prompt: &str) -> Result<Self, String> {
-        let store = Arc::new(Store::new(4).map_err(|error| error.to_string())?);
+        let store = Arc::new(Store::new(FLOW_TYPE).map_err(|error| error.to_string())?);
         Ok(Self {
             bridge,
             messages: vec![Arc::new(Message::user(prompt))],
@@ -1363,3 +1363,5 @@ async fn native_model_self_test(python: &Path, script: &Path) -> Result<(), Stri
     }
     Ok(())
 }
+
+const FLOW_TYPE: &[(&str, junco_policy::Ty)] = &[(junco_policy::fields::PRINCIPAL, junco_policy::Ty::Str), (junco_policy::fields::HANDLE, junco_policy::Ty::Int), (junco_policy::fields::ACTION, junco_policy::Ty::Str), (junco_policy::fields::LABEL, junco_policy::Ty::Str)];

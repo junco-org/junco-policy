@@ -150,7 +150,7 @@ impl<'a> Run<'a> {
         audit: bool,
         declassify: bool,
     ) -> Result<Self, String> {
-        let store = Arc::new(Store::new(4).map_err(|error| error.to_string())?);
+        let store = Arc::new(Store::new(FLOW_TYPE).map_err(|error| error.to_string())?);
         let policy = FlowPolicy::new()
             .rule(FlowRule::no_contact_after_any_read(
                 Class::Untrusted.into(),
@@ -466,3 +466,5 @@ fn push_recipients(value: &Value, recipients: &mut BTreeSet<String>) {
         _ => {}
     }
 }
+
+const FLOW_TYPE: &[(&str, junco_policy::Ty)] = &[(junco_policy::fields::PRINCIPAL, junco_policy::Ty::Str), (junco_policy::fields::HANDLE, junco_policy::Ty::Int), (junco_policy::fields::ACTION, junco_policy::Ty::Str), (junco_policy::fields::LABEL, junco_policy::Ty::Str)];

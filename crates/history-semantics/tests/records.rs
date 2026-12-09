@@ -18,8 +18,8 @@ fn atom(field: &str, cmp: Comparison, pattern: Pattern) -> T {
 fn prior(test: T) -> R {
     R::concat([R::all(), R::test(test), R::all()])
 }
-fn check_rule(rule: Rule, history: &[Record], candidate: &Record) -> Decision<()> {
-    let mut builder = Validator::builder(Arc::new(Store::new(4).unwrap()));
+fn check_rule(fields: &[(&str, Ty)], rule: Rule, history: &[Record], candidate: &Record) -> Decision<()> {
+    let mut builder = Validator::builder(Arc::new(Store::new(fields).unwrap()));
     builder.add_rule(rule).unwrap();
     let mut v = builder.finish().unwrap();
     for r in history {
@@ -39,35 +39,59 @@ fn forbid_send(test: T) -> Rule {
         prior(test),
     )
 }
-#[test]
-fn untrusted_read_blocks_send_but_an_unlabelled_read_does_not() {
-    let rule = forbid_send(T::and([
+const LABELLED: [(&str, Ty); 2] = [("action", Ty::Str), ("label", Ty::Str)];
+fn untrusted_read() -> Rule {
+    forbid_send(T::and([
         atom("action", Comparison::Eq, Pattern::constant("read")),
         atom("label", Comparison::Eq, Pattern::constant("untrusted")),
-    ]));
-    let send = text(&[("action", "send"), ("to", "bob")]);
-    let labelled = text(&[("action", "read"), ("label", "untrusted"), ("path", "/x")]);
-    assert!(
-        matches!(check_rule(rule.clone(), &[labelled], &send), Decision::Denied(d) if d.index == 0)
-    );
-    assert!(check_rule(rule, &[text(&[("action", "read"), ("path", "/x")])], &send).is_grant());
+    ]))
 }
 #[test]
-fn disequality_requires_a_present_label() {
-    let rule = forbid_send(atom("label", Comparison::Neq, Pattern::constant("public")));
-    let send = text(&[("action", "send")]);
-    assert!(check_rule(rule.clone(), &[text(&[("action", "read")])], &send).is_grant());
+fn untrusted_read_blocks_send() {
+    let send = text(&[("action", "send"), ("label", "public"), ("to", "bob")]);
+    let untrusted = text(&[("action", "read"), ("label", "untrusted"), ("path", "/x")]);
     assert!(matches!(
-        check_rule(
-            rule,
-            &[text(&[("action", "read"), ("label", "secret")])],
-            &send
-        ),
+        check_rule(&LABELLED, untrusted_read(), &[untrusted], &send),
+        Decision::Denied(d) if d.index == 0
+    ));
+    let trusted = text(&[("action", "read"), ("label", "trusted"), ("path", "/x")]);
+    assert!(check_rule(&LABELLED, untrusted_read(), &[trusted], &send).is_grant());
+}
+#[test]
+fn a_record_missing_a_declared_field_is_rejected() {
+    let store = Arc::new(Store::new(&LABELLED).unwrap());
+    let mut builder = Validator::builder(store.clone());
+    builder.add_rule(untrusted_read()).unwrap();
+    let mut validator = builder.finish().unwrap();
+    let partial = text(&[("action", "read"), ("path", "/x")]);
+    let missing = HistoryError::MissingField {
+        field: "label".into(),
+    };
+    assert_eq!(validator.permits(&partial), Err(missing.clone()));
+    assert_eq!(
+        validator.check(Request::new(partial.clone(), ())),
+        Err(missing.clone())
+    );
+    assert!(validator.history().is_empty());
+    let mut history = History::new(store).unwrap();
+    assert_eq!(history.push(partial), Err(missing));
+    assert!(history.is_empty());
+}
+#[test]
+fn disequality_compares_present_labels() {
+    let rule = forbid_send(atom("label", Comparison::Neq, Pattern::constant("public")));
+    let send = text(&[("action", "send"), ("label", "public")]);
+    let public = text(&[("action", "read"), ("label", "public")]);
+    assert!(check_rule(&LABELLED, rule.clone(), &[public], &send).is_grant());
+    let secret = text(&[("action", "read"), ("label", "secret")]);
+    assert!(matches!(
+        check_rule(&LABELLED, rule, &[secret], &send),
         Decision::Denied(_)
     ));
 }
 #[test]
-fn absent_principal_does_not_bind_or_activate_a_requirement() {
+fn head_variable_binds_the_declared_principal() {
+    let fields = [("action", Ty::Str), ("principal", Ty::Str)];
     let rule = Rule::new(
         RuleMode::Require,
         Head::new([
@@ -79,19 +103,24 @@ fn absent_principal_does_not_bind_or_activate_a_requirement() {
             atom("principal", Comparison::Eq, Pattern::variable("p")),
         ])),
     );
-    assert!(check_rule(rule.clone(), &[], &text(&[("action", "release")])).is_grant());
+    let release = text(&[("action", "release"), ("principal", "alice")]);
     assert!(matches!(
-        check_rule(
-            rule,
-            &[],
-            &text(&[("action", "release"), ("principal", "alice")])
-        ),
+        check_rule(&fields, rule.clone(), &[], &release),
         Decision::Denied(_)
     ));
+    let mut builder = Validator::builder(Arc::new(Store::new(&fields).unwrap()));
+    builder.add_rule(rule).unwrap();
+    let mut validator = builder.finish().unwrap();
+    assert_eq!(
+        validator.check(Request::new(text(&[("action", "release")]), ())),
+        Err(HistoryError::MissingField {
+            field: "principal".into()
+        })
+    );
 }
 #[test]
-fn a_compiled_constant_fixes_the_type_for_push_and_decide() {
-    let store = Arc::new(Store::new(4).unwrap());
+fn declared_type_rejects_a_wrong_typed_field() {
+    let store = Arc::new(Store::new(&[("action", Ty::Str)]).unwrap());
     let mut builder = Validator::builder(store.clone());
     builder
         .add_rule(forbid_send(atom(
@@ -116,44 +145,76 @@ fn a_compiled_constant_fixes_the_type_for_push_and_decide() {
     assert_eq!(store.fields(), [("action".into(), Some(Ty::Str))]);
 }
 #[test]
-fn record_input_errors_leave_history_unchanged() {
-    let mut history = History::new(Arc::new(Store::new(2).unwrap())).unwrap();
+fn extra_fields_are_kept_but_not_registered() {
+    let store = Arc::new(Store::new(&[("a", Ty::Int), ("b", Ty::Int)]).unwrap());
+    let mut history = History::new(store.clone()).unwrap();
+    history
+        .push(Record::new([
+            ("a", Value::int(1)),
+            ("b", Value::int(2)),
+            ("c", Value::int(3)),
+        ]))
+        .unwrap();
+    assert_eq!(history.as_slice()[0].get("c"), Some(&Value::int(3)));
+    history
+        .push(Record::new([
+            ("a", Value::int(1)),
+            ("b", Value::int(2)),
+            ("c", Value::str("x")),
+        ]))
+        .unwrap();
+    assert_eq!(
+        store.fields(),
+        [("a".into(), Some(Ty::Int)), ("b".into(), Some(Ty::Int))]
+    );
     assert_eq!(
         history.push(Record::new([
             ("a", Value::int(1)),
-            ("b", Value::int(2)),
-            ("c", Value::int(3))
+            ("a", Value::int(2)),
+            ("b", Value::int(3))
         ])),
-        Err(HistoryError::FieldCapacity {
-            field: "c".into(),
-            capacity: 2
-        })
-    );
-    assert_eq!(
-        history.push(Record::new([("a", Value::int(1)), ("a", Value::int(2))])),
         Err(HistoryError::DuplicateField { field: "a".into() })
     );
-    assert!(history.is_empty());
+    assert_eq!(history.len(), 2);
 }
 #[test]
-fn ill_typed_constants_fail_compilation_in_source_order() {
-    let mut builder = Validator::builder(Arc::new(Store::new(4).unwrap()));
-    let rule = forbid_send(T::and([
-        atom("size", Comparison::Eq, Pattern::constant(3)),
-        atom("size", Comparison::Eq, Pattern::constant("big")),
-    ]));
+fn rules_typecheck_against_the_declared_type() {
+    let fields = [("action", Ty::Str), ("size", Ty::Int)];
+    let compile = |rule| {
+        Validator::builder(Arc::new(Store::new(&fields).unwrap()))
+            .add_rule(rule)
+            .err()
+    };
     assert_eq!(
-        builder.add_rule(rule).err(),
+        compile(forbid_send(atom("size", Comparison::Eq, Pattern::constant("big")))),
         Some(CompileError::FieldType {
             field: "size".into(),
             expected: Ty::Int,
             found: Ty::Str
         })
     );
+    assert_eq!(
+        compile(forbid_send(atom("color", Comparison::Eq, Pattern::constant("red")))),
+        Some(CompileError::FieldCapacity {
+            field: "color".into(),
+            capacity: 2
+        })
+    );
+    assert_eq!(
+        compile(Rule::new(
+            RuleMode::Forbid,
+            Head::new([("owner", Pattern::variable("o"))]),
+            R::all()
+        )),
+        Some(CompileError::FieldCapacity {
+            field: "owner".into(),
+            capacity: 2
+        })
+    );
 }
 #[test]
-fn empty_policy_still_checks_retained_types_after_rollback() {
-    let mut validator = Validator::builder(Arc::new(Store::new(4).unwrap()))
+fn types_survive_rollback() {
+    let mut validator = Validator::builder(Arc::new(Store::new(&[("x", Ty::Int)]).unwrap()))
         .finish()
         .unwrap();
     let empty = validator.checkpoint();

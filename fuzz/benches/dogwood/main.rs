@@ -252,7 +252,7 @@ struct Junco {
 
 impl Junco {
     fn lock_policy() -> Self {
-        let store = Arc::new(Store::new(3).expect("store"));
+        let store = Arc::new(Store::new(LOCK_TYPE).expect("store"));
         Self {
             policy: LockPolicy::new(Arc::clone(&store)).expect("lock policy compiles"),
             store,
@@ -769,3 +769,5 @@ criterion_group! {
     targets = replay, fuzz, examples, deny, deny_cold
 }
 criterion_main!(benches);
+
+const LOCK_TYPE: &[(&str, junco_policy::Ty)] = &[(junco_policy::fields::PRINCIPAL, junco_policy::Ty::Int), (junco_policy::fields::ACTION, junco_policy::Ty::Str), (junco_policy::fields::RESOURCE, junco_policy::Ty::Int)];

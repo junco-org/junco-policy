@@ -144,7 +144,7 @@ pub fn entropy(seed: u64, length: usize) -> Vec<u8> {
 /// Panics if `data` is exhausted before `length` events are granted; supply more bytes.
 pub fn granted_history(data: &[u8], length: usize) -> Result<History, PolicyError> {
     let mut generator = TraceGenerator::new(data);
-    let store = Arc::new(Store::new(3)?);
+    let store = Arc::new(Store::new(LOCK_TYPE)?);
     let policy = LockPolicy::new(Arc::clone(&store))?;
     let mut history = History::new(store)?;
     while history.len() < length {
@@ -181,7 +181,7 @@ pub fn probe_candidates() -> [(&'static str, Record); 4] {
 /// Construction, evaluation and append failures are returned, never recorded as denials.
 pub fn validate_trace(data: &[u8]) -> Result<ValidatedTrace, PolicyError> {
     let mut generator = TraceGenerator::new(data);
-    let store = Arc::new(Store::new(3)?);
+    let store = Arc::new(Store::new(LOCK_TYPE)?);
     let policy = LockPolicy::new(Arc::clone(&store))?;
     let mut trace = ValidatedTrace::new(store)?;
     for _ in 0..generator.step_budget() {
@@ -419,3 +419,5 @@ impl<'data> TraceGenerator<'data> {
             .collect()
     }
 }
+
+const LOCK_TYPE: &[(&str, junco_policy::Ty)] = &[(junco_policy::fields::PRINCIPAL, junco_policy::Ty::Int), (junco_policy::fields::ACTION, junco_policy::Ty::Str), (junco_policy::fields::RESOURCE, junco_policy::Ty::Int)];

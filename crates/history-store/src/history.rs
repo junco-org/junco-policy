@@ -359,7 +359,7 @@ impl History {
             result matches Err(e) ==> e == (HistoryError::IdExhausted { domain: "history" }),
     )]
     pub fn new(store: Arc<Store>) -> Result<Self, HistoryError> {
-        proof! { store_spec::lemma_empty_snapshot(&*store); }
+        proof! { store_spec::lemma_base_snapshot(&*store); }
         proof_decl! {
             let ghost empty = junco_core::verify::history_specs::HistoryStateView {
                 events: Seq::empty(), revision: 0,
@@ -380,7 +380,7 @@ impl History {
             assert(crate::store::verify::events_view(numeric.events@) =~= Seq::empty());
             assert(numeric@ == empty);
         }
-        proof_decl! { let ghost snapshot = store_spec::empty_snapshot(store.capacity_spec()); }
+        proof_decl! { let ghost snapshot = store_spec::base_snapshot(&*store); }
         Ok(Self {
             events: Vec::new(),
             bytes: 0,
@@ -779,9 +779,9 @@ impl Eq for History {}
 #[cfg(verus_keep_ghost)]
 pub mod verify {
     use super::*;
-    use history_syntax::spec::records::{RecordView, record_ty, record_wf, ty_le, upper_bound};
-    use junco_core::compile::{lemma_registry_monotone, registry_ty};
-    use junco_core::spec::semantics::{history_view, history_well_typed};
+    use history_syntax::spec::records::{RecordView, record_wf};
+    use junco_core::compile::{lemma_registry_closed, record_typed};
+    use junco_core::spec::semantics::history_view;
     use junco_core::verify::history_specs::{
         HistoryStateView, history_mutation, lemma_revision_chain_preserves_prefix,
     };
@@ -1038,7 +1038,7 @@ pub mod verify {
     }
 
     pub open spec fn committed_row(snapshot: store_spec::Snapshot, record: Record, numeric: Event) -> bool {
-        record_wf(record) && ty_le(record_ty(record@), registry_ty(snapshot.fields))
+        record_wf(record) && record_typed(snapshot.fields, record@)
             && store_spec::record_encoded(snapshot, record@, numeric)
     }
 
@@ -1083,16 +1083,16 @@ pub mod verify {
         history_view(raw_events(history))
     }
 
-    pub proof fn lemma_history_well_typed(history: History)
+    /// Every retained record inhabits the store's declared record type.
+    pub proof fn lemma_history_typed(history: History)
         requires history_wf(history),
-        ensures history_well_typed(raw_word(history)),
+        ensures forall|i: int| 0 <= i < raw_word(history).len()
+            ==> record_typed(history_snapshot(history).fields, #[trigger] raw_word(history)[i]),
     {
-        let types = raw_word(history).map_values(|r: RecordView| record_ty(r));
-        let gamma = registry_ty(history_snapshot(history).fields);
-        assert forall|i: int| 0 <= i < types.len() implies ty_le(#[trigger] types[i], gamma) by {
+        assert forall|i: int| 0 <= i < raw_word(history).len()
+            implies record_typed(history_snapshot(history).fields, #[trigger] raw_word(history)[i]) by {
             assert(committed_row(history_snapshot(history), history.events@[i], history.numeric.events@[i]));
         }
-        assert(upper_bound(types, gamma));
     }
 
     pub open(super) spec fn owner_frame(before: History, after: History) -> bool {
@@ -1214,9 +1214,7 @@ pub mod verify {
 
     pub proof fn lemma_push_input_complete(before: History, after: History, event: Record, result: Result<(), HistoryError>)
         requires push_result(before, after, event, result), record_wf(event),
-            history_syntax::spec::records::compatible(registry_ty(history_transaction(after).before.fields), record_ty(event@)),
-            (junco_core::compile::registry_names(history_transaction(after).before.fields) + event@.dom()).len()
-                <= store_of(before).capacity_spec(),
+            record_typed(history_transaction(after).before.fields, event@),
         ensures !(result matches Err(e) && junco_core::spec::semantics::input_error(e)),
     {}
 
@@ -1355,14 +1353,15 @@ pub mod verify {
         );
     }
 
-    pub(crate) fn independently_constructed_foreign_rollback_client()
-        -> (result: Result<(History, Ghost<History>, Result<(), HistoryError>), HistoryError>)
+    pub(crate) fn independently_constructed_foreign_rollback_client(
+        source_fields: &[(&str, history_syntax::Ty)], target_fields: &[(&str, history_syntax::Ty)],
+    ) -> (result: Result<(History, Ghost<History>, Result<(), HistoryError>), HistoryError>)
         ensures result matches Ok((target, before, rollback)) ==> history_wf(target)
             && state_frame(before@, target)
             && rollback == Err(HistoryError::WrongCheckpointOwner),
     {
-        let mut source_store = Store::new(1)?;
-        let target_store = Store::new(1)?;
+        let mut source_store = Store::new(source_fields)?;
+        let target_store = Store::new(target_fields)?;
         let ghost initial = source_store;
         proof {
             store_spec::lemma_registry_births_distinct(
@@ -1444,7 +1443,7 @@ pub mod verify {
             store_spec::snapshot_wf(before, before.book.len()), store_spec::snapshot_wf(after, before.book.len()),
         ensures correspondence(raw, numeric, after),
     {
-        lemma_registry_monotone(before.fields, after.fields, before.book.len());
+        lemma_registry_closed(before.fields, after.fields, before.book.len());
         assert forall|i: int| 0 <= i < raw.len() implies committed_row(after, raw[i], numeric[i]) by {
             assert(committed_row(before, raw[i], numeric[i]));
             record_language::lemma_record_extends(before.fields, after.fields, before.book, after.book, raw[i]@, store_spec::numeric_values(numeric[i]));
@@ -1592,12 +1591,26 @@ mod record_tests {
 
     use history_syntax::{Ty, Value};
 
+    const READ: [(&str, Ty); 3] = [("actor", Ty::Int), ("mode", Ty::Str), ("path", Ty::Str)];
+
     fn read(actor: i64) -> Record {
-        Record::new([("actor", Value::int(actor)), ("path", Value::str("/doc"))])
+        Record::new([
+            ("actor", Value::int(actor)),
+            ("mode", Value::str("read")),
+            ("path", Value::str("/doc")),
+        ])
+    }
+
+    fn typed(fields: &[(&str, Ty)]) -> Arc<Store> {
+        Arc::new(Store::new(fields).unwrap())
     }
 
     fn store() -> Arc<Store> {
-        Arc::new(Store::new(3).unwrap())
+        typed(&READ)
+    }
+
+    fn declared(fields: &[(&str, Ty)]) -> Vec<(alloc::string::String, Option<Ty>)> {
+        fields.iter().map(|(name, ty)| ((*name).into(), Some(*ty))).collect()
     }
 
     fn assert_unchanged(history: &History, raw: &[Record], numeric: &[Event], revision: u64) {
@@ -1670,8 +1683,7 @@ mod record_tests {
         let from_events = History::from_events(view.clone(), [read(1)]).unwrap();
         let fork = from_events.try_clone().unwrap();
         let other_view = History::new(store()).unwrap();
-        let other_event =
-            History::from_events(store(), [Record::new([("another", Value::int(1))])]).unwrap();
+        let other_event = History::from_events(store(), [read(1)]).unwrap();
         assert!(Arc::ptr_eq(view.numeric_store(), &bytes));
         assert!(Arc::ptr_eq(other_event.store().numeric_store(), &bytes));
         assert_eq!(
@@ -1798,7 +1810,7 @@ mod record_tests {
     fn history_mutations_need_no_node_budget() {
         let store = Arc::new(
             Store::with_limits(
-                3,
+                &READ,
                 crate::StoreLimits {
                     rlimit: Some(0),
                     mlimit: None,
@@ -1869,43 +1881,42 @@ mod record_tests {
     }
 
     #[test]
-    fn fork_retains_sparse_rows_after_rollback_and_registry_growth() {
+    fn fork_retains_rows_after_rollback() {
         let store = store();
         let mut history = History::from_events(store.clone(), [read(1)]).unwrap();
         let fork = history.try_clone().unwrap();
         let original = fork.numeric().as_slice().to_vec();
-        assert_eq!(original[0].component(2), 0);
         history.truncate(0).unwrap();
-        history
-            .push(Record::new([("extra", Value::int(9))]))
-            .unwrap();
+        let extended = Record::new([
+            ("actor", Value::int(2)),
+            ("extra", Value::int(9)),
+            ("mode", Value::str("read")),
+            ("path", Value::str("/doc")),
+        ]);
+        history.push(extended.clone()).unwrap();
+        assert_eq!(history.as_slice(), [extended]);
         assert_eq!(fork.as_slice(), [read(1)]);
         assert_eq!(fork.numeric().as_slice(), original);
         let row = history.numeric().as_slice()[0];
-        assert_eq!((row.component(0), row.component(1)), (0, 0));
-        assert_ne!(row.component(2), 0);
+        assert!((0..store.capacity()).all(|c| row.component(c) != 0));
         assert_eq!(
             history.rollback(fork.checkpoint()),
             Err(HistoryError::WrongCheckpointOwner)
         );
         assert_eq!(history.len(), 1);
         assert_eq!(history.numeric().revision(), 1);
-        assert_eq!(store.fields().len(), 3);
+        assert_eq!(store.fields(), declared(&READ));
     }
 
     #[test]
-    fn shared_store_reports_first_conflict_and_keeps_rejected_prefix() {
-        let store = store();
+    fn shared_store_reports_the_first_type_conflict() {
+        let abc = [("a", Ty::Int), ("b", Ty::Int), ("c", Ty::Int)];
+        let store = typed(&abc);
         let mut history = History::new(store.clone()).unwrap();
-        let marker = history.checkpoint();
-        let mut other =
-            History::from_events(store.clone(), [Record::new([("b", Value::int(1))])]).unwrap();
-        other.truncate(0).unwrap();
         let conflict = Record::new([
             ("a", Value::int(1)),
             ("b", Value::str("two")),
             ("c", Value::int(3)),
-            ("c", Value::int(4)),
         ]);
         assert_eq!(
             history.push(conflict),
@@ -1916,18 +1927,17 @@ mod record_tests {
             })
         );
         assert_unchanged(&history, &[], &[], 0);
-        history.rollback(marker).unwrap();
-        assert_eq!(
-            store.fields(),
-            [("b".into(), Some(Ty::Int)), ("a".into(), Some(Ty::Int))]
-        );
+        assert_eq!(store.fields(), declared(&abc));
     }
 
     #[test]
     fn prepared_rows_reject_foreign_coordinate_mappings() {
-        let source = History::from_events(store(), [Record::new([("x", Value::int(0))])]).unwrap();
+        let source =
+            History::from_events(typed(&[("x", Ty::Int)]), [Record::new([("x", Value::int(0))])])
+                .unwrap();
         let mut target =
-            History::from_events(store(), [Record::new([("y", Value::int(0))])]).unwrap();
+            History::from_events(typed(&[("y", Ty::Int)]), [Record::new([("y", Value::int(0))])])
+                .unwrap();
         let candidate = Record::new([("x", Value::int(7))]);
         let prepared = source
             .prepare_observed(
@@ -1950,17 +1960,19 @@ mod record_tests {
 
     #[test]
     fn eviction_counter_boundaries_fail_before_committing() {
+        // The graph half pays the one-time interning charge; one row exceeds the history half.
+        let charge = Value::int(0).to_bytes().len() + 24;
         let store = Arc::new(
             Store::with_limits(
-                1,
+                &[("x", Ty::Int)],
                 crate::StoreLimits {
-                    mlimit: Some(1),
+                    mlimit: Some(4 * charge),
                     rlimit: None,
                 },
             )
             .unwrap(),
         );
-        let row = Record::new([] as [(&str, Value); 0]);
+        let row = Record::new([("x", Value::int(0))]);
         let mut history = History::from_events(store.clone(), [row.clone()]).unwrap();
         let bytes = store.history_bytes();
         for (start, revision) in [(usize::MAX, 0), (0, u64::MAX)] {
@@ -2038,9 +2050,17 @@ mod arity_tests {
                 .unwrap();
             assert!(keys.insert(history.index()));
         }
-        let row = Record::new([("a", history_syntax::Value::int(1))]);
-        let pair = History::from_events(Arc::new(Store::new(2).unwrap()), [row.clone()]).unwrap();
-        let quartet = History::from_events(Arc::new(Store::new(4).unwrap()), [row]).unwrap();
+        let row = Record::new([
+            ("a", history_syntax::Value::int(1)),
+            ("b", history_syntax::Value::int(2)),
+            ("c", history_syntax::Value::int(3)),
+            ("d", history_syntax::Value::int(4)),
+        ]);
+        let t = history_syntax::Ty::Int;
+        let pair = Store::new(&[("a", t), ("b", t)]).unwrap();
+        let quartet = Store::new(&[("a", t), ("b", t), ("c", t), ("d", t)]).unwrap();
+        let pair = History::from_events(Arc::new(pair), [row.clone()]).unwrap();
+        let quartet = History::from_events(Arc::new(quartet), [row]).unwrap();
         assert!(keys.insert(pair.id()));
         assert!(keys.insert(quartet.id()));
         assert_eq!(pair.numeric.events[0].arity(), 2);

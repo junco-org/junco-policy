@@ -74,7 +74,7 @@ fn benchmark_regexlib_subset(criterion: &mut Criterion) {
                     );
                     let (history, left_matcher, right_matcher) = concrete_matchers
                         .get_or_insert_with(|| {
-                            let store = Arc::new(Store::new(1).expect("concrete validation store"));
+                            let store = Arc::new(Store::new(&[("c", junco_policy::Ty::Int)]).expect("concrete validation store"));
                             let history =
                                 History::new(store.clone()).expect("concrete validation history");
                             let left_matcher = CompiledRule::new(

@@ -2642,7 +2642,18 @@ mod tests {
 
     #[test]
     fn interner_charges_each_new_value_once_and_rejects_oversized_paths() {
-        let store = crate::Store::new(MAX_ARITY).unwrap();
+        let t = history_syntax::Ty::Int;
+        let store = crate::Store::new(&[
+            ("c0", t),
+            ("c1", t),
+            ("c2", t),
+            ("c3", t),
+            ("c4", t),
+            ("c5", t),
+            ("c6", t),
+            ("c7", t),
+        ])
+        .unwrap();
         let mut limits = store.limiter();
         let mut intern = |bytes: &[u8]| {
             store.numeric_store().intern(

@@ -1,4 +1,4 @@
-//! Records store named values; their type environment exists only in proofs.
+//! Records store named values; a store declares the record type they must inhabit.
 
 use alloc::{string::String, vec::Vec};
 use core::fmt;

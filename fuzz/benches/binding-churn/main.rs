@@ -156,7 +156,7 @@ fn agrees(
 }
 
 fn preflight(parsed: &ParsedPolicySet, schema: &PolicySchema) {
-    let store = Arc::new(Store::new(3).expect("store"));
+    let store = Arc::new(Store::new(LOCK_TYPE).expect("store"));
     let mut history = History::new(Arc::clone(&store)).expect("history");
     let mut policy = junco(store);
     let mut authorizer = dogwood(parsed, schema);
@@ -214,7 +214,7 @@ fn binding_churn(criterion: &mut Criterion) {
     group.measurement_time(Duration::from_secs(1));
     for length in [1025, 16385, 65537] {
         for width in [16, 17, 32] {
-            let store = Arc::new(Store::new(3).expect("store"));
+            let store = Arc::new(Store::new(LOCK_TYPE).expect("store"));
             let events: Vec<_> = (0..length)
                 .map(|index| lock_record(index % width, Action::Read, 0))
                 .collect();
@@ -295,3 +295,5 @@ criterion_group! {
     targets = binding_churn
 }
 criterion_main!(benches);
+
+const LOCK_TYPE: &[(&str, junco_policy::Ty)] = &[(junco_policy::fields::PRINCIPAL, junco_policy::Ty::Int), (junco_policy::fields::ACTION, junco_policy::Ty::Str), (junco_policy::fields::RESOURCE, junco_policy::Ty::Int)];

@@ -212,7 +212,7 @@ fn benchmark_million_event_nested_scan(criterion: &mut Criterion) {
     const HISTORY_LEN: usize = 1_000_000;
     const REGEX_DEPTH: usize = 32;
 
-    let store = Arc::new(Store::new(3).unwrap());
+    let store = Arc::new(Store::new(LOCK_TYPE).unwrap());
     let mut builder = Validator::builder(Arc::clone(&store));
     builder
         .add_rule(deeply_nested_allow_all_rule(REGEX_DEPTH))
@@ -250,7 +250,7 @@ fn benchmark_high_cardinality_scan(criterion: &mut Criterion) {
     const HISTORY_LEN: usize = 100_000;
     const REGEX_DEPTH: usize = 32;
 
-    let store = Arc::new(Store::new(3).unwrap());
+    let store = Arc::new(Store::new(LOCK_TYPE).unwrap());
     let mut builder = Validator::builder(Arc::clone(&store));
     builder
         .add_rule(deeply_nested_resource_allow_all_rule(REGEX_DEPTH))
@@ -287,7 +287,7 @@ fn benchmark_high_cardinality_scan(criterion: &mut Criterion) {
 fn benchmark_advancing_derivatives(criterion: &mut Criterion) {
     const STEPS: usize = 16;
 
-    let store = Arc::new(Store::new(3).unwrap());
+    let store = Arc::new(Store::new(LOCK_TYPE).unwrap());
     let mut builder = Validator::builder(Arc::clone(&store));
     builder
         .add_rule(advancing_optional_rule(STEPS))
@@ -335,7 +335,7 @@ fn benchmark_growing_residual_stress(criterion: &mut Criterion) {
                     let mut elapsed = Duration::ZERO;
                     for _ in 0..iterations {
                         let source = growing_residual_rule(window);
-                        let store = Arc::new(Store::new(3).unwrap());
+                        let store = Arc::new(Store::new(LOCK_TYPE).unwrap());
                         let start = Instant::now();
                         let mut builder = Validator::builder(Arc::clone(&store));
                         builder.add_rule(source).expect("stress rule is valid");
@@ -356,7 +356,7 @@ fn benchmark_growing_residual_stress(criterion: &mut Criterion) {
         .measurement_time(Duration::from_secs(3))
         .sample_size(10);
     for window in [8_usize, 16, 32, 64] {
-        let store = Arc::new(Store::new(3).unwrap());
+        let store = Arc::new(Store::new(LOCK_TYPE).unwrap());
         let mut builder = Validator::builder(Arc::clone(&store));
         builder
             .add_rule(growing_residual_rule(window))
@@ -412,7 +412,7 @@ fn benchmark_many_rules_stress(criterion: &mut Criterion) {
                     let mut elapsed = Duration::ZERO;
                     for _ in 0..iterations {
                         let rules = (0..rule_count).map(absent_witness_rule).collect::<Vec<_>>();
-                        let store = Arc::new(Store::new(3).unwrap());
+                        let store = Arc::new(Store::new(LOCK_TYPE).unwrap());
                         let start = Instant::now();
                         let mut builder = Validator::builder(Arc::clone(&store));
                         for rule in rules {
@@ -435,7 +435,7 @@ fn benchmark_many_rules_stress(criterion: &mut Criterion) {
         .measurement_time(Duration::from_secs(3))
         .sample_size(10);
     for rule_count in RULE_COUNTS {
-        let store = Arc::new(Store::new(3).unwrap());
+        let store = Arc::new(Store::new(LOCK_TYPE).unwrap());
         let mut builder = Validator::builder(Arc::clone(&store));
         for index in 0..rule_count {
             builder
@@ -490,7 +490,7 @@ fn benchmark_compilation(criterion: &mut Criterion) {
                     let mut elapsed = Duration::ZERO;
                     for _ in 0..iterations {
                         let rules: Vec<_> = (0..count).map(prior_edit_rule).collect();
-                        let store = Arc::new(Store::new(3).unwrap());
+                        let store = Arc::new(Store::new(LOCK_TYPE).unwrap());
                         let start = Instant::now();
                         let mut builder = Validator::builder(Arc::clone(&store));
                         for rule in rules {
@@ -527,7 +527,7 @@ fn validator_with_edit_history(store: Arc<Store>, history_len: usize) -> Validat
 fn benchmark_history_scan(criterion: &mut Criterion) {
     let mut group = criterion.benchmark_group("history_scan");
     for history_len in [1_usize, 32, 256] {
-        let store = Arc::new(Store::new(3).unwrap());
+        let store = Arc::new(Store::new(LOCK_TYPE).unwrap());
         let mut validator = validator_with_edit_history(Arc::clone(&store), history_len);
         let checkpoint = validator.checkpoint();
         group.bench_with_input(
@@ -553,7 +553,7 @@ fn benchmark_history_scan(criterion: &mut Criterion) {
 }
 
 fn benchmark_denial(criterion: &mut Criterion) {
-    let store = Arc::new(Store::new(3).unwrap());
+    let store = Arc::new(Store::new(LOCK_TYPE).unwrap());
     let mut builder = Validator::builder(Arc::clone(&store));
     builder
         .add_rule(duplicate_remove_rule())
@@ -580,7 +580,7 @@ fn benchmark_denial(criterion: &mut Criterion) {
 fn benchmark_rollback(criterion: &mut Criterion) {
     let mut group = criterion.benchmark_group("rollback");
     for removed_events in [1_usize, 64, 1024] {
-        let store = Arc::new(Store::new(3).unwrap());
+        let store = Arc::new(Store::new(LOCK_TYPE).unwrap());
         group.bench_with_input(
             BenchmarkId::from_parameter(removed_events),
             &removed_events,
@@ -622,3 +622,5 @@ criterion_group!(
     benchmark_rollback,
 );
 criterion_main!(benches);
+
+const LOCK_TYPE: &[(&str, junco_policy::Ty)] = &[(junco_policy::fields::PRINCIPAL, junco_policy::Ty::Int), (junco_policy::fields::ACTION, junco_policy::Ty::Str), (junco_policy::fields::RESOURCE, junco_policy::Ty::Int)];

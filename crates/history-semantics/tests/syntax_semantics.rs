@@ -5,8 +5,14 @@ use std::sync::Arc;
 use history_semantics::CompiledRule;
 use history_store::{History, Store};
 use history_syntax::{
-    AtomPattern, Comparison, Head, Pattern, Record, RegexExpr, Rule, RuleMode, TestExpr, Value,
+    AtomPattern, Comparison, Head, Pattern, Record, RegexExpr, Rule, RuleMode, TestExpr, Ty, Value,
 };
+
+const LOCK: [(&str, Ty); 3] = [
+    ("principal", Ty::Int),
+    ("action", Ty::Str),
+    ("resource", Ty::Int),
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Action {
@@ -74,7 +80,7 @@ fn resource(value: u32) -> TestExpr {
 
 // Compare languages, not the removed arena's canonical handles or minterm layout.
 fn equivalent(left: RegexExpr, right: RegexExpr) {
-    let store = Arc::new(Store::new(3).unwrap());
+    let store = Arc::new(Store::new(&LOCK).unwrap());
     let mut left = CompiledRule::new(store.clone(), rule(left)).unwrap();
     let mut right = CompiledRule::new(store.clone(), rule(right)).unwrap();
     let alphabet = [
@@ -293,7 +299,7 @@ fn mixed_regex_operands_and_absorption_keep_their_languages() {
 
 #[test]
 fn every_regex_form_has_the_expected_complete_word_language() {
-    let store = Arc::new(Store::new(3).unwrap());
+    let store = Arc::new(Store::new(&LOCK).unwrap());
     let read = action(Action::Read);
     let edit = action(Action::Edit);
     let sources = [
@@ -362,7 +368,7 @@ fn every_regex_form_has_the_expected_complete_word_language() {
 
 #[test]
 fn candidate_bindings_and_wide_constant_alphabets_remain_exact() {
-    let store = Arc::new(Store::new(3).unwrap());
+    let store = Arc::new(Store::new(&LOCK).unwrap());
     let mut bound_action = CompiledRule::new(
         store.clone(),
         rule(RegexExpr::test(TestExpr::atom(
@@ -398,7 +404,7 @@ fn candidate_bindings_and_wide_constant_alphabets_remain_exact() {
 
 #[test]
 fn appended_suffixes_replacements_and_forks_keep_exact_residual_answers() {
-    let store = Arc::new(Store::new(3).unwrap());
+    let store = Arc::new(Store::new(&LOCK).unwrap());
     let tail = RegexExpr::concat([action(Action::Read), RegexExpr::all(), action(Action::Edit)]);
     let mut compiled = CompiledRule::new(store.clone(), rule(tail)).unwrap();
     let candidate = event(100, Action::Release, 0);

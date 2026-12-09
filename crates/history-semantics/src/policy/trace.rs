@@ -155,10 +155,7 @@ pub mod verify {
         candidate: Record, result: Result<PolicyDecision, HistoryError>)
         requires trace_decision_result(before, after, history, candidate, result),
             trace_input(after) matches Some(tx) ==> history_syntax::spec::records::record_wf(candidate)
-                && history_syntax::spec::records::compatible(junco_core::compile::registry_ty(tx.before.fields),
-                    history_syntax::spec::records::record_ty(candidate@))
-                && (junco_core::compile::registry_names(tx.before.fields) + candidate@.dom()).len()
-                    <= trace_store(before).capacity_spec(),
+                && junco_core::compile::record_typed(tx.before.fields, candidate@),
         ensures !(result matches Err(e) && sem::input_error(e)),
     {
         super::super::evaluate::verify::lemma_policy_decision_result_facts(
