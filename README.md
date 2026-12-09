@@ -798,7 +798,8 @@ Semantics `cache` enables optional precompilation. Neither feature implies `runt
 Core `serde` enables portable source serialization. The root `junco-policy` package selects
 core/Syntax `std`, Store `runtime,std` and Semantics `runtime,std,cache`.
 `test-util` is a root feature for the integration probes and counters (`cargo test --features
-junco-policy/test-util`, as CI runs it).
+junco-policy/test-util`, as CI runs it). `agentgateway` builds the `junco-extmcp` server
+(see [agentgateway integration](#agentgateway-integration)); the library does not use it.
 Analysis has no features beyond `runtime`/`std`; it is no_std + alloc and verified in its own
 configurations. It uses Semantics `runtime` through `SymbolicLanguage`, a native facade like
 `TracePolicy` that owns a compiled pair and calls only verified graph operations.
@@ -855,6 +856,22 @@ proved. `scripts/spec-check.sh` tests each of them against the real implementati
 [verus-spec-check](https://github.com/verus-lang/verus-spec-check) (the `spec-check` CI job).
 The ordering and equality specifications require vstd's `obeys_cmp` and `obeys_eq` laws of
 their element type.
+
+## agentgateway integration
+
+`integration/agentgateway/` is an [agentgateway](https://agentgateway.dev) `mcpGuardrails`
+remote processor: a gRPC `ExtMcp` server (`ext_mcp.proto`, vendored from agentgateway) that
+classifies each `execute_sql` tool call and judges it with `flow_any.junco`, `lock.junco` and
+its own `refund.junco`, plus a live page on `:8080`. It is behind the `agentgateway` feature:
+
+```sh
+cargo run --features agentgateway --bin junco-extmcp   # gRPC :9000, live page :8080
+cargo test --features agentgateway --bin junco-extmcp
+```
+
+`integration/agentgateway/demo.sh up` builds it into an image and deploys it on kind next to
+MySQL, DBHub and the released agentgateway image; `demo.sh` without arguments prints the
+scenarios.
 
 ## Regorus integration
 

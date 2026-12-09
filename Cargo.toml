@@ -22,12 +22,38 @@ history-semantics = { path = "crates/history-semantics", default-features = fals
 history-syntax = { path = "crates/history-syntax", default-features = false, features = ["std"] }
 chumsky = { version = "0.14", default-features = false, features = ["std"] }
 junco-derive = { path = "derive" }
+# `agentgateway` feature: the `junco-extmcp` guardrail server in `integration/agentgateway`.
+tonic = { version = "0.14", optional = true, features = ["codegen", "transport"] }
+tonic-prost = { version = "0.14", optional = true }
+prost = { version = "0.14", optional = true }
+prost-types = { version = "0.14", optional = true }
+axum = { version = "0.8", optional = true }
+tokio = { version = "1", optional = true, features = ["rt-multi-thread", "macros", "sync", "net", "process"] }
+tokio-stream = { version = "0.1", optional = true, features = ["sync"] }
+serde_json = { version = "1", optional = true }
+sqlparser = { version = "0.64.0", optional = true, features = ["visitor"] }
+regex = { version = "1.13.2", optional = true }
+
+[build-dependencies]
+tonic-prost-build = { version = "0.14", optional = true }
+protox = { version = "0.10", optional = true }
 
 [features]
 # Work counters and fault injection for `tests/progress.rs`; off for benchmarks so they build the
 # verified `runtime,std,cache` configuration (`cargo test --features test-util` runs those tests).
 test-util = ["history-semantics/test-util"]
 bench-cursor-cache = ["history-semantics/bench-cursor-cache"]
+# The agentgateway `mcpGuardrails` server: `cargo run --features agentgateway --bin junco-extmcp`.
+agentgateway = [
+    "dep:tonic", "dep:tonic-prost", "dep:prost", "dep:prost-types", "dep:axum", "dep:tokio",
+    "dep:tokio-stream", "dep:serde_json", "dep:sqlparser", "dep:regex",
+    "dep:tonic-prost-build", "dep:protox",
+]
+
+[[bin]]
+name = "junco-extmcp"
+path = "integration/agentgateway/main.rs"
+required-features = ["agentgateway"]
 
 [dev-dependencies]
 criterion = "0.5"

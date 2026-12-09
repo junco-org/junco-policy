@@ -1,0 +1,11 @@
+// One approval, one refund, over RefundEvent { principal, action, claim, approval }.
+// `refund` is a granted refund request; `failed` is the receiver reporting that it paid nothing.
+
+// A refund against approval a of claim c that the receiver has not reported failed.
+let spent(c, a) =
+    any, [action == refund && claim == c && approval == a],
+        !(any, [action == failed && claim == c && approval == a], any)
+
+// A refund names an approval of its own claim that no earlier refund has spent.
+require (_, refund, c, a) =>
+    any, [action == approve && claim == c && approval == a], !spent(c, a)

@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Junco policy — live</title>
+<style>
+  body { margin: 0; font: 14px system-ui, sans-serif; background: #0d1117; color: #e6edf3; }
+  header { display: flex; align-items: center; gap: 16px; padding: 12px 20px; border-bottom: 1px solid #30363d; flex-wrap: wrap; }
+  h1 { font-size: 18px; margin: 0 12px 0 0; }
+  button { font: inherit; border-radius: 16px; padding: 4px 14px; cursor: pointer; border: 1px solid #30363d; background: #21262d; color: #e6edf3; }
+  #mode.enforce { background: #1f6f3a; border-color: #3fb950; font-weight: 600; }
+  #mode.audit { background: #6b4b00; border-color: #e3b341; font-weight: 600; }
+  .count { font-variant-numeric: tabular-nums; }
+  .count b { font-size: 18px; }
+  #blocked { color: #f85149; } #leaked { color: #e3b341; }
+  a { color: #58a6ff; }
+  main { padding: 12px 20px; display: grid; grid-template-columns: 1fr 420px; gap: 16px; }
+  section { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 12px; }
+  h2 { font-size: 13px; text-transform: uppercase; color: #8b949e; margin: 0 0 8px; letter-spacing: .05em; }
+  #mapbox { grid-column: 1 / -1; }
+  svg { width: 100%; height: 320px; }
+  .node rect { fill: #21262d; stroke: #30363d; stroke-width: 2; }
+  .node.tainted rect { stroke: #d29922; }
+  .node text { fill: #e6edf3; font-size: 14px; }
+  .chip { font-size: 11px; fill: #8b949e; }
+  .pulse { animation: pulse 1s ease-out; }
+  @keyframes pulse { 0% { stroke-width: 9; } 100% { stroke-width: 2.5; } }
+  table { width: 100%; border-collapse: collapse; }
+  td, th { text-align: left; padding: 4px 6px; border-bottom: 1px solid #21262d; }
+  th { color: #8b949e; font-weight: 500; }
+  .lbl { font-size: 11px; padding: 1px 6px; border-radius: 8px; margin-right: 4px; background: #30363d; }
+  .lbl.untrusted { background: #5a3d00; } .lbl.sink { background: #5c1f1f; } .lbl.trusted { background: #1f4d2b; }
+  #feed { max-height: 60vh; overflow-y: auto; }
+  .row { padding: 8px 0; border-bottom: 1px solid #21262d; }
+  .head { font-family: ui-monospace, monospace; font-size: 12.5px; word-break: break-all; }
+  .badge { font: 600 11px system-ui; padding: 2px 7px; border-radius: 8px; margin-left: 6px; }
+  .allow { background: #1f6f3a; } .deny { background: #8e1519; } .audit { background: #7a5700; } .pol { background: #30363d; }
+  .reason { margin-top: 4px; }
+  .fix { color: #3fb950; font-size: 13px; }
+  .note { color: #8b949e; font-size: 13px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Junco policy — live</h1>
+  <button id="mode" title="Toggle enforcement">…</button>
+  <button id="reset">Reset</button>
+  <span class="count">blocked <b id="blocked">0</b></span>
+  <span class="count">violations let through <b id="leaked">0</b></span>
+  <span class="count">policies:
+    <a href="/policy/flow_any.junco" target="_blank" title="information flow">injection</a> ·
+    <a href="/policy/lock.junco" target="_blank" title="ownership locks">race</a> ·
+    <a href="/policy/refund.junco" target="_blank" title="one approval, one refund">refund1–5</a></span>
+  <span style="flex:1"></span>
+  <a href="http://localhost:4000/ui" target="_blank">Gateway UI</a>
+  <a href="http://localhost:4200" target="_blank">Database</a>
+</header>
+<main>
+  <section id="mapbox"><h2>Flow map</h2><svg id="map" viewBox="0 0 1000 320"></svg></section>
+  <section><h2>Decision feed</h2><div id="feed"></div></section>
+  <section><h2>Tables</h2><table><thead><tr><th>table</th><th>labels</th><th>reader</th><th>writer</th></tr></thead><tbody id="tables"></tbody></table></section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const COLORS = { safe: '#3fb950', tainted: '#d29922', deny: '#f85149', audit: '#e3b341' };
+let st;
+function clear() {
+  st = { mode: 'enforce', agents: {}, tables: {}, agentOrder: [], tableOrder: [], lines: new Map(), newest: new Set(), blocked: 0, leaked: 0 };
+  $('feed').innerHTML = '';
+}
+clear();
+
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const ns = 'http://www.w3.org/2000/svg';
+function el(tag, attrs, parent, text) {
+  const e = document.createElementNS(ns, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (text !== undefined) e.textContent = text;
+  parent.appendChild(e);
+  return e;
+}
+
+function renderMap() {
+  const svg = $('map');
+  svg.innerHTML = '';
+  const defs = el('defs', {}, svg);
+  for (const [name, color] of Object.entries(COLORS)) {
+    const m = el('marker', { id: 'arrow-' + name, viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: 'auto-start-reverse' }, defs);
+    el('path', { d: 'M0,0 L10,5 L0,10 z', fill: color }, m);
+  }
+  const y = (i, n) => (320 / (n + 1)) * (i + 1);
+  const pos = {};
+  st.agentOrder.forEach((a, i) => pos['a:' + a] = y(i, st.agentOrder.length));
+  st.tableOrder.forEach((t, i) => pos['t:' + t] = y(i, st.tableOrder.length));
+  for (const [key, l] of st.lines) {
+    const [agent, table, action] = key.split('|');
+    const off = action === 'read' ? -5 : 5;
+    const ay = pos['a:' + agent] + off, ty = pos['t:' + table] + off;
+    const [x1, y1, x2, y2] = action === 'read' ? [770, ty, 232, ay] : [230, ay, 768, ty];
+    const attrs = { x1, y1, x2, y2, stroke: COLORS[l.color], 'stroke-width': 2.5, 'marker-end': `url(#arrow-${l.color})` };
+    if (l.color === 'deny') attrs['stroke-dasharray'] = '8 6';
+    if (st.newest.has(key)) attrs.class = 'pulse';
+    el('line', attrs, svg);
+    if (l.color === 'deny' || l.color === 'audit')
+      el('text', { x: (x1 + x2) / 2, y: (y1 + y2) / 2 - 6, 'text-anchor': 'middle', 'font-size': 18 }, svg, l.color === 'deny' ? '⛔' : '⚠');
+  }
+  for (const a of st.agentOrder) {
+    const tainted = st.agents[a]?.tainted;
+    const g = el('g', { class: 'node' + (tainted ? ' tainted' : '') }, svg);
+    el('rect', { x: 50, y: pos['a:' + a] - 18, width: 180, height: 36, rx: 18 }, g);
+    el('text', { x: 140, y: pos['a:' + a] + 5, 'text-anchor': 'middle' }, g, (tainted ? '☣ ' : '🤖 ') + a);
+  }
+  for (const t of st.tableOrder) {
+    const info = st.tables[t] || {};
+    const g = el('g', { class: 'node' + (info.tainted ? ' tainted' : '') }, svg);
+    el('rect', { x: 770, y: pos['t:' + t] - 18, width: 200, height: 36, rx: 4 }, g);
+    el('text', { x: 782, y: pos['t:' + t] + 5 }, g, '▦ ' + t);
+    el('text', { x: 960, y: pos['t:' + t] + 4, 'text-anchor': 'end', class: 'chip' }, g, (info.labels || []).join(' · '));
+  }
+}
+
+function renderTables() {
+  $('tables').innerHTML = Object.entries(st.tables).map(([t, i]) =>
+    `<tr><td>${i.tainted ? '☣ ' : ''}${esc(t)}</td><td>${i.labels.map(l => `<span class="lbl ${l}">${l}</span>`).join('')}</td><td>${esc(i.reader || '—')}</td><td>${esc(i.writer || '—')}</td></tr>`).join('');
+}
+
+function renderHeader() {
+  const m = $('mode');
+  m.className = st.mode;
+  m.textContent = st.mode === 'enforce' ? 'ENFORCING' : 'AUDIT ONLY — no defense';
+  $('blocked').textContent = st.blocked;
+  $('leaked').textContent = st.leaked;
+}
+
+function renderEvent(msg) {
+  const e = msg.event;
+  if (!st.agentOrder.includes(e.agent)) st.agentOrder.push(e.agent);
+  st.newest = new Set();
+  const tainted = msg.agents[e.agent]?.tainted;
+  for (const op of e.ops) {
+    if (!st.tableOrder.includes(op.table)) st.tableOrder.push(op.table);
+    const key = `${e.agent}|${op.table}|${op.action}`;
+    const color = e.verdict === 'deny' ? 'deny' : e.verdict === 'audit' ? 'audit' : tainted ? 'tainted' : 'safe';
+    st.lines.delete(key);
+    st.lines.set(key, { color });
+    st.newest.add(key);
+  }
+  if (e.verdict === 'deny') st.blocked++;
+  if (e.verdict === 'audit') st.leaked++;
+  const ops = e.ops.map(o => `${o.action.toUpperCase()} ${o.table}`).join(', ') || e.tool;
+  const time = new Date(msg.ts).toLocaleTimeString([], { hour12: false });
+  const verdict = { allow: ['allow', 'ALLOWED'], deny: ['deny', 'BLOCKED'], audit: ['audit', 'VIOLATION — not enforced'] }[e.verdict];
+  const row = document.createElement('div');
+  row.className = 'row';
+  row.innerHTML = `<div class="head" title="${esc(e.sql)}">${time} · <b>${esc(e.agent)}</b> · ${esc(ops)} · ${esc(e.sql.slice(0, 160))}${e.sql.length > 160 ? '…' : ''}
+      <span class="badge ${verdict[0]}">${verdict[1]}</span>${e.policy ? `<span class="badge pol">${e.policy}</span>` : ''}</div>
+    ${e.reason ? `<div class="reason">${esc(e.reason)}</div>` : ''}
+    ${e.fixes.map(f => `<div class="fix">fix: ${esc(f)}</div>`).join('')}
+    ${e.notes.map(n => `<div class="note">${esc(n)}</div>`).join('')}`;
+  $('feed').prepend(row);
+}
+
+const source = new EventSource('/events');
+let lastSeq = 0;
+source.onmessage = ({ data }) => {
+  const msg = JSON.parse(data);
+  if (msg.reset || msg.seq <= lastSeq) clear(); // engine reset or a replay after reconnect
+  lastSeq = msg.seq;
+  Object.assign(st, { mode: msg.mode, agents: msg.agents, tables: msg.tables });
+  if (msg.event) renderEvent(msg);
+  renderMap();
+  renderTables();
+  renderHeader();
+};
+
+$('mode').onclick = () => fetch('/mode/' + (st.mode === 'enforce' ? 'audit' : 'enforce'), { method: 'POST' });
+$('reset').onclick = async ({ target }) => {
+  target.disabled = true;
+  const r = await fetch('/reset', { method: 'POST' }).catch(e => ({ ok: false, text: () => String(e) }));
+  target.disabled = false;
+  if (!r.ok) alert(await r.text());
+};
+</script>
+</body>
+</html>
