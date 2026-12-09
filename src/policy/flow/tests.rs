@@ -161,7 +161,7 @@ fn receiving_tainted_data_again_restores_taint_for_each_sink() {
         event("B", "$2", FlowAction::Receive, "untrusted"),
     ]);
     let policy = flow(&format!(
-        "{}forbid (p, v, contact, \"peer\") => tainted\n",
+        "{}forbid (p, v, contact, \"peer\") => tainted(p, v)\n",
         include_str!("../../../policies/flow.junco")
     ));
     for sink in ["sink", "peer"] {

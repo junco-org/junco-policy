@@ -81,7 +81,7 @@ struct Payment {
 
 fn junco(store: Arc<Store>) -> Junco {
     let rule = JuncoParser::from_str::<Payment>(
-        "require (refund, id) => any . [action == approve && refund == id] . any",
+        "require (refund, id) => any, [action == approve && refund == id], any",
     )
     .expect("Junco policy parses")
     .remove(0);

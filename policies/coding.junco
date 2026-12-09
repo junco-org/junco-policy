@@ -2,37 +2,37 @@
 
 // No external or unknown peer once the same principal has read or received secret data,
 // until an operator declassifies secret for that principal.
-let holds_secret =
-    any . [principal == p && (action == read || action == receive) && class == "secret"]
-        . !(any . [principal == p && action == declassify && class == "secret"] . any)
-forbid (p, contact, "external") => holds_secret
-forbid (p, contact, "unknown") => holds_secret
+let holds_secret(p) =
+    any, [principal == p && (action == read || action == receive) && class == "secret"],
+        !(any, [principal == p && action == declassify && class == "secret"], any)
+forbid (p, contact, "external") => holds_secret(p)
+forbid (p, contact, "unknown") => holds_secret(p)
 
 // Changing a ci resource requires an earlier operator approval of ci.
-let ci_unapproved = !(any . [action == approve && class == "ci"] . any)
+let ci_unapproved = !(any, [action == approve && class == "ci"], any)
 forbid (_, create, "ci") => ci_unapproved
 forbid (_, edit, "ci") => ci_unapproved
 forbid (_, remove, "ci") => ci_unapproved
 
 // Once a principal has changed src, it may not change tests until an operator approves tests.
-let changed_src =
-    any . [principal == p && class == "src" && (action == create || action == edit || action == remove)]
-        . !(any . [action == approve && class == "tests"] . any)
-forbid (p, create, "tests") => changed_src
-forbid (p, edit, "tests") => changed_src
-forbid (p, remove, "tests") => changed_src
+let changed_src(p) =
+    any, [principal == p && class == "src" && (action == create || action == edit || action == remove)],
+        !(any, [action == approve && class == "tests"], any)
+forbid (p, create, "tests") => changed_src(p)
+forbid (p, edit, "tests") => changed_src(p)
+forbid (p, remove, "tests") => changed_src(p)
 
 // Once a principal ran curl or wget, it may not change ci or lockfile until an operator
 // approves that class.
-let downloaded_ci =
-    any . [principal == p && action == run && (class == "curl" || class == "wget")]
-        . !(any . [action == approve && class == "ci"] . any)
-let downloaded_lockfile =
-    any . [principal == p && action == run && (class == "curl" || class == "wget")]
-        . !(any . [action == approve && class == "lockfile"] . any)
-forbid (p, create, "ci") => downloaded_ci
-forbid (p, edit, "ci") => downloaded_ci
-forbid (p, remove, "ci") => downloaded_ci
-forbid (p, create, "lockfile") => downloaded_lockfile
-forbid (p, edit, "lockfile") => downloaded_lockfile
-forbid (p, remove, "lockfile") => downloaded_lockfile
+let downloaded_ci(p) =
+    any, [principal == p && action == run && (class == "curl" || class == "wget")],
+        !(any, [action == approve && class == "ci"], any)
+let downloaded_lockfile(p) =
+    any, [principal == p && action == run && (class == "curl" || class == "wget")],
+        !(any, [action == approve && class == "lockfile"], any)
+forbid (p, create, "ci") => downloaded_ci(p)
+forbid (p, edit, "ci") => downloaded_ci(p)
+forbid (p, remove, "ci") => downloaded_ci(p)
+forbid (p, create, "lockfile") => downloaded_lockfile(p)
+forbid (p, edit, "lockfile") => downloaded_lockfile(p)
+forbid (p, remove, "lockfile") => downloaded_lockfile(p)

@@ -24,7 +24,7 @@ fn principal(event: &Record) -> &str {
 fn taint() -> TraceRule {
     TraceRule::new(
         JuncoParser::from_str::<LockEvent>(
-            "forbid (p, edit, _r) => any . [principal == p && action == read && resource == \"secret\"] . any",
+            "forbid (p, edit, _r) => any, [principal == p && action == read && resource == \"secret\"], any",
         )
         .unwrap()
         .remove(0),
@@ -66,8 +66,8 @@ fn audit_appends_in_order_and_reports_the_first_firing_rule() {
     let rules = JuncoParser::from_str::<AgentEvent>(
         r#"
 forbid (p, contact, "external") =>
-    any . [principal == p && (action == read || action == receive) && class == "secret"]
-        . !(any . [principal == p && action == declassify && class == "secret"] . any)
+    any, [principal == p && (action == read || action == receive) && class == "secret"],
+        !(any, [principal == p && action == declassify && class == "secret"], any)
 forbid (_, contact, "external") => any
 "#,
     )

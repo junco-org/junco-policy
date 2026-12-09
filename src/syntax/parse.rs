@@ -44,6 +44,16 @@ trait Syntax<'src, T>: Parser<'src, &'src str, T, Extra<'src>> + Clone {
                 }
             })
     }
+
+    /// `"(" self ("," self)* ")"`, or nothing.
+    fn listed(self) -> impl Syntax<'src, Vec<T>> {
+        self.separated_by(tok(","))
+            .at_least(1)
+            .collect::<Vec<_>>()
+            .delimited_by(tok("("), tok(")"))
+            .or_not()
+            .map(Option::unwrap_or_default)
+    }
 }
 
 impl<'src, T, P> Syntax<'src, T> for P where P: Parser<'src, &'src str, T, Extra<'src>> + Clone {}
@@ -163,7 +173,11 @@ pub(super) enum Regex<'src> {
     Empty,
     Epsilon,
     Test(Test<'src>),
-    Ref(Name<'src>),
+    /// A definition applied to its arguments; none for a definition without parameters.
+    Call {
+        name: Name<'src>,
+        args: Vec<Term<'src>>,
+    },
     Union(Vec<Regex<'src>>),
     Intersect(Vec<Regex<'src>>),
     Concat(Vec<Regex<'src>>),
@@ -192,12 +206,14 @@ impl<'src> Regex<'src> {
                     .delimited_by(tok("["), tok("]"))
                     .map(Regex::Test),
                 bare_test,
-                Name::parser().map(Regex::Ref),
+                Name::parser()
+                    .then(Term::parser().listed())
+                    .map(|(name, args)| Regex::Call { name, args }),
                 regex.delimited_by(tok("("), tok(")")),
             ))
             .suffixed("*", Regex::Star)
             .prefixed("!", Regex::Not)
-            .chain(".", Regex::Concat)
+            .chain(",", Regex::Concat)
             .chain("&&", Regex::Intersect)
             .chain("||", Regex::Union)
         })
@@ -209,6 +225,7 @@ impl<'src> Regex<'src> {
 pub(super) enum Item<'src> {
     Let {
         name: Name<'src>,
+        params: Vec<Name<'src>>,
         body: Regex<'src>,
     },
     Rule {
@@ -226,9 +243,10 @@ impl<'src> Item<'src> {
         let regex = Regex::parser();
         let definition = kw("let")
             .ignore_then(Name::parser())
+            .then(Name::parser().listed())
             .then_ignore(tok("="))
             .then(regex.clone())
-            .map(|(name, body)| Item::Let { name, body });
+            .map(|((name, params), body)| Item::Let { name, params, body });
         let wildcard = text::ascii::ident()
             .filter(|text: &&str| *text == "_")
             .then_ignore(ws())

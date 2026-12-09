@@ -80,7 +80,7 @@ fn prior_edit_rule(suffix: usize) -> Rule {
 
 fn duplicate_remove_rule() -> Rule {
     JuncoParser::from_str::<LockEvent<i64, i64>>(
-        "forbid (_actor, remove, target) => any . [action == remove && resource == target] . any",
+        "forbid (_actor, remove, target) => any, [action == remove && resource == target], any",
     )
     .unwrap()
     .remove(0)

@@ -55,10 +55,10 @@ fn prior_edit_rule() -> Rule {
 /// `All · Edit(r) · NonEdit(r)* · Approval(r, principal ≠ actor) · NonEdit(r)*`.
 fn release_approval_rule() -> Rule {
     rule(
-        "let non_edit = [resource != doc || action != edit]
+        "let non_edit(doc) = [resource != doc || action != edit]
 require (actor, release, doc) =>
-    any . [resource == doc && action == edit] . non_edit*
-        . [resource == doc && action == remove && principal != actor] . non_edit*",
+    any, [resource == doc && action == edit], non_edit(doc)*,
+        [resource == doc && action == remove && principal != actor], non_edit(doc)*",
     )
 }
 

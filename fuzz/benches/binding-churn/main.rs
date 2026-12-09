@@ -71,8 +71,8 @@ when temporal {
 fn junco(store: Arc<Store>) -> Junco {
     let rule = JuncoParser::from_str::<LockEvent<i64, i64>>(
         "require (p, release, r) =>
-    any . [principal == p && action == read && resource == r]
-        . [principal != p || action != edit || resource != r]*",
+    any, [principal == p && action == read && resource == r],
+        [principal != p || action != edit || resource != r]*",
     )
     .expect("Junco policy parses")
     .remove(0);

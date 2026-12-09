@@ -1,8 +1,8 @@
 //! The `.junco` policy language: rules over a typed record, parsed into [`Rule`]s.
 //!
 //! ```text
-//! let held = [resource != r || (action != release && action != remove)]
-//! forbid (p, edit, r) => any . [principal != p && action == edit && resource == r] . held*
+//! let held(x) = [resource != x || (action != release && action != remove)]
+//! forbid (p, edit, r) => any, [principal != p && action == edit && resource == r], held(r)*
 //! ```
 //!
 //! [`JuncoParser::from_str`] checks a policy against a record type that implements [`Junco`],

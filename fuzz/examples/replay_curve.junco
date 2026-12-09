@@ -1,20 +1,20 @@
 // The ownership-lock table of policies/lock.junco in its last-state-change form:
 // a foreign setter on r followed only by events that keep its claim.
-let owned_by_other =
-    any . [resource == r && action == edit && principal != p]
-        . [resource != r || (action != edit && action != release && action != remove)]*
-let stale_view =
-    any . [resource == r && action == edit && principal != p]
-        . [(resource != r || (action != edit && action != remove))
-           && (resource != r || action != read || principal != p)]*
-let read_by_other =
-    any . [resource == r && action == read && principal != p]
-        . [resource != r || (action != read && action != remove)]*
+let owned_by_other(p, r) =
+    any, [resource == r && action == edit && principal != p],
+        [resource != r || (action != edit && action != release && action != remove)]*
+let stale_view(p, r) =
+    any, [resource == r && action == edit && principal != p],
+        [(resource != r || (action != edit && action != remove))
+         && (resource != r || action != read || principal != p)]*
+let read_by_other(p, r) =
+    any, [resource == r && action == read && principal != p],
+        [resource != r || (action != read && action != remove)]*
 
-forbid (p, edit, r) => owned_by_other
-forbid (p, release, r) => owned_by_other
-forbid (p, remove, r) => owned_by_other
-forbid (p, edit, r) => stale_view
-forbid (p, remove, r) => stale_view
-forbid (p, edit, r) => read_by_other
-forbid (p, remove, r) => read_by_other
+forbid (p, edit, r) => owned_by_other(p, r)
+forbid (p, release, r) => owned_by_other(p, r)
+forbid (p, remove, r) => owned_by_other(p, r)
+forbid (p, edit, r) => stale_view(p, r)
+forbid (p, remove, r) => stale_view(p, r)
+forbid (p, edit, r) => read_by_other(p, r)
+forbid (p, remove, r) => read_by_other(p, r)

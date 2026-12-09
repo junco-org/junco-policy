@@ -1,11 +1,11 @@
 // CaMeL capability rules over FlowEvent<i64, Class>: taint belongs to a principal's copy of a
 // handle, and only declassifying that copy clears it.
-let untrusted_copy =
-    any . [principal == p && handle == v && (action == read || action == receive) && label == untrusted]
-        . !(any . [principal == p && handle == v && action == declassify && label == untrusted] . any)
-let private_copy =
-    any . [principal == p && handle == v && (action == read || action == receive) && label == private]
-        . !(any . [principal == p && handle == v && action == declassify && label == private] . any)
+let untrusted_copy(p, v) =
+    any, [principal == p && handle == v && (action == read || action == receive) && label == untrusted],
+        !(any, [principal == p && handle == v && action == declassify && label == untrusted], any)
+let private_copy(p, v) =
+    any, [principal == p && handle == v && (action == read || action == receive) && label == private],
+        !(any, [principal == p && handle == v && action == declassify && label == private], any)
 
-forbid (p, v, contact, sink) => untrusted_copy
-forbid (p, v, contact, peer) => private_copy
+forbid (p, v, contact, sink) => untrusted_copy(p, v)
+forbid (p, v, contact, peer) => private_copy(p, v)

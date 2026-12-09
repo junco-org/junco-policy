@@ -62,8 +62,8 @@ fn action_is(name: &str) -> RegexExpr {
 fn shape_matches_the_hand_built_rule() {
     use Comparison::{Eq, Neq};
     let source = "
-let held = [resource != r || (action != release && action != remove)]
-forbid (p, edit, r) => any . [principal != p && action == edit && resource == r] . held*
+let held(x) = [resource != x || (action != release && action != remove)]
+forbid (p, edit, r) => any, [principal != p && action == edit && resource == r], held(r)*
 ";
     let expected = Rule::new(
         RuleMode::Forbid,
@@ -97,6 +97,58 @@ forbid (p, edit, r) => any . [principal != p && action == edit && resource == r]
 }
 
 #[test]
+fn substitution_replaces_all_parameters_at_once() {
+    use Comparison::{Eq, Neq};
+    let body = |a: Pattern, b: Pattern| {
+        RegexExpr::concat([
+            RegexExpr::all(),
+            RegexExpr::test(TestExpr::and([
+                atom("principal", Neq, a.clone()),
+                TestExpr::or([atom("resource", Eq, b), atom("resource", Eq, var("free"))]),
+            ])),
+            RegexExpr::star(RegexExpr::complement(RegexExpr::test(atom(
+                "principal",
+                Eq,
+                a,
+            )))),
+        ])
+    };
+    let original = body(var("a"), var("b"));
+    assert_eq!(
+        check::substitute(&original, &[("a", var("b")), ("b", op("x"))]),
+        body(var("b"), op("x"))
+    );
+    assert_eq!(check::substitute(&original, &[]), original);
+}
+
+#[test]
+fn a_call_is_its_body_with_the_arguments_substituted() {
+    let cases = [
+        (
+            "let seen(x) = any, [principal == x], any\n\
+             forbid (a, edit, _) => seen(a)\n\
+             forbid (b, remove, _) => seen(b)",
+            "forbid (a, edit, _) => any, [principal == a], any\n\
+             forbid (b, remove, _) => any, [principal == b], any",
+        ),
+        (
+            "let by(who, what) = [principal == who && action == what]\n\
+             let twice(w) = by(w, read), by(w, \"edit\")\n\
+             forbid (p, remove, _) => any, twice(p)",
+            "forbid (p, remove, _) => any, ([principal == p && action == read], [principal == p && action == edit])",
+        ),
+        (
+            "let swap(a, b) = [principal == a && resource == b]\n\
+             forbid (b, edit, a) => swap(b, a)",
+            "forbid (b, edit, a) => [principal == b && resource == a]",
+        ),
+    ];
+    for (definitions, inlined) in cases {
+        assert_eq!(rules(definitions), rules(inlined), "{definitions}");
+    }
+}
+
+#[test]
 fn history_constants_lower_to_the_empty_epsilon_and_universal_languages() {
     assert_eq!(
         tail("forbid (_, edit, _) => none || nil || any"),
@@ -118,7 +170,7 @@ fn test_negation_is_the_dual() {
         ]))
     );
     assert_eq!(
-        tail("forbid (_, edit, _) => [!true || !!false] . !any"),
+        tail("forbid (_, edit, _) => [!true || !!false], !any"),
         RegexExpr::concat([
             RegexExpr::test(TestExpr::or([TestExpr::False, TestExpr::False])),
             RegexExpr::complement(RegexExpr::all()),
@@ -130,16 +182,16 @@ fn test_negation_is_the_dual() {
 fn parentheses_and_definitions_stay_nested() {
     let (a, b, c) = (action_is("read"), action_is("edit"), action_is("remove"));
     assert_eq!(
-        tail("forbid (_, edit, _) => [action == read] . ([action == edit] . [action == remove])"),
+        tail("forbid (_, edit, _) => [action == read], ([action == edit], [action == remove])"),
         RegexExpr::concat([a.clone(), RegexExpr::concat([b.clone(), c.clone()])])
     );
     assert_eq!(
-        tail("forbid (_, edit, _) => [action == read] . [action == edit] . [action == remove]"),
+        tail("forbid (_, edit, _) => [action == read], [action == edit], [action == remove]"),
         RegexExpr::concat([a.clone(), b.clone(), c.clone()])
     );
     assert_eq!(
         tail(
-            "let bc = [action == edit] . [action == remove]\nforbid (_, edit, _) => [action == read] . bc"
+            "let bc = [action == edit], [action == remove]\nforbid (_, edit, _) => [action == read], bc"
         ),
         RegexExpr::concat([a.clone(), RegexExpr::concat([b.clone(), c.clone()])])
     );
@@ -206,8 +258,56 @@ fn errors_name_the_offending_token() {
             "2:5: definition unused is never used",
         ),
         (
-            "forbid (p, edit, r) => any . action == edit",
-            "1:30: a test is legal only inside [...]",
+            "forbid (p, edit, r) => any, action == edit",
+            "1:29: a test is legal only inside [...]",
+        ),
+        (
+            "let held = [resource != r]\nforbid (_, edit, r) => held",
+            "1:25: unknown name r: not a parameter of held",
+        ),
+        (
+            "let d = [action == q]\nforbid (_, edit, _) => d",
+            "1:20: unknown name q: not a parameter of d or a constant of field action (read, edit, release, remove)",
+        ),
+        (
+            "let d(p, p) = [principal == p]\nforbid (_, edit, _) => d",
+            "1:10: parameter p is listed twice",
+        ),
+        (
+            "let d(p, q) = [principal == p]\nforbid (_, edit, _) => any",
+            "1:10: parameter q is never used",
+        ),
+        (
+            "let d(x) = [principal == x && resource == x]\nforbid (p, edit, _) => d(p)",
+            "1:43: parameter x is compared with field principal and cannot be compared with field resource",
+        ),
+        (
+            "let a(x) = [principal == x]\nlet b(y) = a(y), [resource == y]\nforbid (p, edit, _) => b(p)",
+            "2:31: parameter y is compared with field principal and cannot be compared with field resource",
+        ),
+        (
+            "let d(x) = [principal == x]\nforbid (p, edit, _) => d",
+            "2:24: wrong argument count for d: expected 1, got 0",
+        ),
+        (
+            "let d = any\nforbid (p, edit, _) => d(p)",
+            "2:24: wrong argument count for d: expected 0, got 1",
+        ),
+        (
+            "let d(x) = [principal == x]\nforbid (p, edit, r) => d(r)",
+            "2:26: variable r is bound at field resource and cannot be compared with field principal",
+        ),
+        (
+            "let d(x) = [principal == x]\nforbid (_, edit, _) => d(3)",
+            "2:26: field principal holds string values, got int",
+        ),
+        (
+            "let a(x) = [action == x]\nforbid (_, edit, _) => a(edti)",
+            "2:26: unknown name edti: not a head variable or a constant of field action (read, edit, release, remove)",
+        ),
+        (
+            "let d(x) = d(x)\nforbid (p, edit, _) => d(p)",
+            "1:12: unknown definition d",
         ),
     ];
     for (source, expected) in cases {
@@ -227,8 +327,8 @@ fn errors_name_the_offending_token() {
             .head,
         Head::new([("who", Pattern::constant(Value::int(-5))), ("n", var("_n"))])
     );
-    let syntax = JuncoParser::from_str::<Event>("forbid (_, edit, _) =>\n  any .").unwrap_err();
-    assert_eq!((syntax.line, syntax.column), (2, 8));
+    let syntax = JuncoParser::from_str::<Event>("forbid (_, edit, _) =>\n  any,").unwrap_err();
+    assert_eq!((syntax.line, syntax.column), (2, 7));
     let keyword = JuncoParser::from_str::<Event>("let any = nil").unwrap_err();
     assert_eq!((keyword.line, keyword.column), (1, 5));
 }

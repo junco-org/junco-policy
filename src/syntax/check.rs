@@ -36,11 +36,12 @@ impl Schema {
             schema: self,
             definitions: HashMap::new(),
             bindings: Vec::new(),
+            owner: None,
         };
         let mut rules = Vec::new();
         for item in items {
             match item {
-                Item::Let { name, body } => checker.define(*name, body)?,
+                Item::Let { name, params, body } => checker.define(*name, params, body)?,
                 Item::Rule {
                     mode,
                     at,
@@ -119,54 +120,81 @@ impl Schema {
     }
 }
 
-/// A `let`: where it is named, its body, and whether a rule reached it.
-struct Definition<'a, 'src> {
+/// A `let`: where it is named, each parameter with the field it is compared with, its lowered
+/// body (whose only variables are the parameters), and whether anything called it.
+struct Definition<'src> {
     at: usize,
-    body: &'a Regex<'src>,
+    params: Vec<(&'src str, usize)>,
+    body: RegexExpr,
     used: bool,
 }
 
-/// A head variable: the field it is bound at, and whether the tail used it.
+/// A head variable or a definition parameter.
 struct Binding<'src> {
     name: Name<'src>,
-    field: usize,
+    /// A head variable is bound at its field; a parameter takes the field of its first use.
+    field: Option<usize>,
     used: bool,
 }
 
 struct Checker<'a, 'src> {
     schema: &'a Schema,
-    definitions: HashMap<&'src str, Definition<'a, 'src>>,
-    /// Head variables of the rule being lowered.
+    definitions: HashMap<&'src str, Definition<'src>>,
+    /// Variables in scope: the head variables of a rule, or the parameters of a definition.
     bindings: Vec<Binding<'src>>,
+    /// The definition whose body is being lowered; `None` in a rule.
+    owner: Option<&'src str>,
 }
 
 impl<'a, 'src> Checker<'a, 'src> {
-    fn define(&mut self, name: Name<'src>, body: &'a Regex<'src>) -> Result<(), Error> {
+    fn define(
+        &mut self,
+        name: Name<'src>,
+        params: &[Name<'src>],
+        body: &Regex<'src>,
+    ) -> Result<(), Error> {
         if self.definitions.contains_key(name.text) {
             return Err((name.at, format!("{} is defined twice", name.text)));
         }
-        self.resolve(body)?;
+        self.bindings.clear();
+        for param in params {
+            if self
+                .bindings
+                .iter()
+                .any(|bound| bound.name.text == param.text)
+            {
+                return Err((
+                    param.at,
+                    format!("parameter {} is listed twice", param.text),
+                ));
+            }
+            self.bindings.push(Binding {
+                name: *param,
+                field: None,
+                used: false,
+            });
+        }
+        self.owner = Some(name.text);
+        let body = self.regex(body)?;
+        let params = self
+            .bindings
+            .iter()
+            .map(|binding| match binding.field {
+                Some(field) => Ok((binding.name.text, field)),
+                None => Err((
+                    binding.name.at,
+                    format!("parameter {} is never used", binding.name.text),
+                )),
+            })
+            .collect::<Result<_, _>>()?;
         let definition = Definition {
             at: name.at,
+            params,
             body,
             used: false,
         };
         self.definitions.insert(name.text, definition);
         Ok(())
-    }
-
-    /// Every name a regex refers to must be an earlier definition.
-    fn resolve(&self, regex: &Regex<'src>) -> Result<(), Error> {
-        match regex {
-            Regex::Ref(name) if !self.definitions.contains_key(name.text) => {
-                Err((name.at, format!("unknown definition {}", name.text)))
-            }
-            Regex::Union(items) | Regex::Intersect(items) | Regex::Concat(items) => {
-                items.iter().try_for_each(|item| self.resolve(item))
-            }
-            Regex::Not(item) | Regex::Star(item) => self.resolve(item),
-            _ => Ok(()),
-        }
     }
 
     fn rule(
@@ -176,7 +204,7 @@ impl<'a, 'src> Checker<'a, 'src> {
         head: &[Option<Term<'src>>],
         tail: &Regex<'src>,
     ) -> Result<Rule, Error> {
-        self.resolve(tail)?;
+        self.owner = None;
         let head = self.head(at, head)?;
         let tail = self.regex(tail)?;
         let unused = |binding: &&Binding<'_>| !binding.used && !binding.name.text.starts_with('_');
@@ -222,7 +250,7 @@ impl<'a, 'src> Checker<'a, 'src> {
                     }
                     self.bindings.push(Binding {
                         name,
-                        field,
+                        field: Some(field),
                         used: false,
                     });
                     Pattern::variable(name.text)
@@ -239,14 +267,28 @@ impl<'a, 'src> Checker<'a, 'src> {
             Regex::Empty => RegexExpr::Empty,
             Regex::Epsilon => RegexExpr::Epsilon,
             Regex::Test(test) => RegexExpr::Test(self.test(test, false)?),
-            Regex::Ref(name) => {
-                let definition = self
-                    .definitions
-                    .get_mut(name.text)
-                    .expect("resolve checked every reference");
+            Regex::Call { name, args } => {
+                let Some(definition) = self.definitions.get_mut(name.text) else {
+                    return Err((name.at, format!("unknown definition {}", name.text)));
+                };
                 definition.used = true;
-                let body = definition.body;
-                self.regex(body)?
+                let expected = definition.params.len();
+                if args.len() != expected {
+                    return Err((
+                        name.at,
+                        format!(
+                            "wrong argument count for {}: expected {expected}, got {}",
+                            name.text,
+                            args.len()
+                        ),
+                    ));
+                }
+                let mut arguments = Vec::with_capacity(expected);
+                for (index, arg) in args.iter().enumerate() {
+                    let (param, field) = self.definitions[name.text].params[index];
+                    arguments.push((param, self.pattern(field, arg)?));
+                }
+                substitute(&self.definitions[name.text].body, &arguments)
             }
             Regex::Union(items) => RegexExpr::Union(self.regexes(items)?),
             Regex::Intersect(items) => RegexExpr::Intersect(self.regexes(items)?),
@@ -292,7 +334,8 @@ impl<'a, 'src> Checker<'a, 'src> {
         items.iter().map(|item| self.test(item, negate)).collect()
     }
 
-    /// The pattern `term` compares field `field` with: a constant or a head variable bound there.
+    /// The pattern `term` compares field `field` with: a constant or a variable in scope, which
+    /// a parameter's first use binds to `field`.
     fn pattern(&mut self, field: usize, term: &Term<'src>) -> Result<Pattern, Error> {
         let name = match self.schema.operand(field, term)? {
             Operand::Constant(value) => return Ok(Pattern::Constant(value)),
@@ -304,7 +347,10 @@ impl<'a, 'src> Checker<'a, 'src> {
             .iter_mut()
             .find(|bound| bound.name.text == name.text)
         else {
-            let mut message = format!("unknown name {}: not a head variable", name.text);
+            let mut message = match self.owner {
+                None => format!("unknown name {}: not a head variable", name.text),
+                Some(owner) => format!("unknown name {}: not a parameter of {owner}", name.text),
+            };
             if let Some(constants) = self.schema.constants[field] {
                 message += &format!(
                     " or a constant of field {field_name} ({})",
@@ -313,16 +359,72 @@ impl<'a, 'src> Checker<'a, 'src> {
             }
             return Err((name.at, message));
         };
-        if binding.field != field {
+        let bound = *binding.field.get_or_insert(field);
+        if bound != field {
+            let bound = self.schema.fields[bound].0;
+            let (kind, verb) = match self.owner {
+                None => ("variable", "is bound at"),
+                Some(_) => ("parameter", "is compared with"),
+            };
             return Err((
                 name.at,
                 format!(
-                    "variable {} is bound at field {} and cannot be compared with field {field_name}",
-                    name.text, self.schema.fields[binding.field].0
+                    "{kind} {} {verb} field {bound} and cannot be compared with field {field_name}",
+                    name.text
                 ),
             ));
         }
         binding.used = true;
         Ok(Pattern::variable(name.text))
+    }
+}
+
+/// `regex` with each variable named in `arguments` replaced by its pattern. Each variable is
+/// looked up once, in the original, so all parameters are replaced at the same time.
+pub(super) fn substitute(regex: &RegexExpr, arguments: &[(&str, Pattern)]) -> RegexExpr {
+    let each = |items: &[RegexExpr]| {
+        items
+            .iter()
+            .map(|item| substitute(item, arguments))
+            .collect()
+    };
+    match regex {
+        RegexExpr::Empty | RegexExpr::All | RegexExpr::Epsilon => regex.clone(),
+        RegexExpr::Test(test) => RegexExpr::Test(substitute_test(test, arguments)),
+        RegexExpr::Union(items) => RegexExpr::Union(each(items)),
+        RegexExpr::Concat(items) => RegexExpr::Concat(each(items)),
+        RegexExpr::Intersect(items) => RegexExpr::Intersect(each(items)),
+        RegexExpr::Star(item) => RegexExpr::star(substitute(item, arguments)),
+        RegexExpr::Not(item) => RegexExpr::complement(substitute(item, arguments)),
+    }
+}
+
+fn substitute_test(test: &TestExpr, arguments: &[(&str, Pattern)]) -> TestExpr {
+    let each = |items: &[TestExpr]| {
+        items
+            .iter()
+            .map(|item| substitute_test(item, arguments))
+            .collect()
+    };
+    match test {
+        TestExpr::True | TestExpr::False => test.clone(),
+        TestExpr::Atom {
+            comparison,
+            pattern: AtomPattern { field, pattern },
+        } => {
+            let argument = match pattern {
+                Pattern::Variable(name) => arguments
+                    .iter()
+                    .find(|(param, _)| *param == name.as_str())
+                    .map(|(_, argument)| argument),
+                Pattern::Constant(_) => None,
+            };
+            TestExpr::atom(
+                *comparison,
+                AtomPattern::new(field.clone(), argument.unwrap_or(pattern).clone()),
+            )
+        }
+        TestExpr::And(items) => TestExpr::And(each(items)),
+        TestExpr::Or(items) => TestExpr::Or(each(items)),
     }
 }

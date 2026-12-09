@@ -52,12 +52,12 @@ fn coding() -> AgentPolicy {
 /// A principal may remove at most `limit` resources between operator approvals of `delete`.
 fn deletion_budget(limit: usize) -> AgentPolicy {
     let mut source = String::from(
-        "let removal = [principal == p && action == remove]\n\
-         let quiet = !(any . [action == approve && class == \"delete\"] . any)\n\
+        "let removal(p) = [principal == p && action == remove]\n\
+         let quiet = !(any, [action == approve && class == \"delete\"], any)\n\
          forbid (p, remove, _) => any",
     );
     for _ in 0..limit {
-        source += " . removal . quiet";
+        source += ", removal(p), quiet";
     }
     agent(&source)
 }

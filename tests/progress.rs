@@ -130,7 +130,7 @@ fn cached_residual_advances_at_every_appended_event() {
     // Probe-only head; `a · All · b` with a = Read, b = Edit, x = Remove.
     let probe_actor = 99i64;
     let probe_doc = 99i64;
-    let rules = parse("require (99, release, 99) => [action == read] . any . [action == edit]");
+    let rules = parse("require (99, release, 99) => [action == read], any, [action == edit]");
     let candidate = lock(probe_actor, Action::Release, probe_doc);
     let word = [
         Action::Read,
@@ -348,7 +348,7 @@ fn alternating_bindings_and_owners_change_work_never_verdicts() {
     // action and resource is a distinct cursor key.
     let rules = parse(
         "forbid (actor, operation, doc) => \
-         any . [principal == actor && action == operation && resource == doc] . any",
+         any, [principal == actor && action == operation && resource == doc], any",
     );
     let store = Arc::new(Store::new(&LOCK).unwrap());
     let mut validator = validator_with(Arc::clone(&store), &rules);
@@ -389,8 +389,8 @@ fn alternating_bindings_and_owners_change_work_never_verdicts() {
 #[test]
 fn lagging_rules_resume_independently_after_rollback() {
     let rules = parse(
-        "require (_actor, release, _doc) => any . [action == edit] . any\n\
-         forbid (_actor, release, _doc) => any . [action == remove] . any",
+        "require (_actor, release, _doc) => any, [action == edit], any\n\
+         forbid (_actor, release, _doc) => any, [action == remove], any",
     );
     let release = lock(ALICE, Action::Release, A);
     let mut validator = validator_with(Arc::new(Store::new(&LOCK).unwrap()), &rules);

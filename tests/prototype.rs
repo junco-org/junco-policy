@@ -30,7 +30,7 @@ fn rule(source: &str) -> Rule {
 fn same_actor_edit_before_release() -> Rule {
     rule(
         "require (actor, release, target) => \
-         any . [principal == actor && action == edit && resource == target]",
+         any, [principal == actor && action == edit && resource == target]",
     )
 }
 
@@ -61,7 +61,7 @@ fn require_rule_uses_only_committed_pre_candidate_history() {
 #[test]
 fn forbid_rule_denies_duplicate_remove_without_mutating_history() {
     let rule = rule(
-        "forbid (_actor, remove, target) => any . [action == remove && resource == target] . any",
+        "forbid (_actor, remove, target) => any, [action == remove && resource == target], any",
     );
 
     let mut builder = Validator::builder(store());
@@ -94,7 +94,7 @@ fn forbid_rule_denies_duplicate_remove_without_mutating_history() {
 
 #[test]
 fn complement_is_exact_over_complete_history() {
-    let rule = rule("require (_actor, release, _target) => !(any . [action == edit] . any)");
+    let rule = rule("require (_actor, release, _target) => !(any, [action == edit], any)");
 
     let mut builder = Validator::builder(store());
     builder.add_rule(rule).unwrap();

@@ -79,11 +79,11 @@ remain committed when a later candidate is denied.
 contacts by principals that previously read or received the secret class:
 
 ```text
-let holds_secret =
-    any . [principal == p && (action == read || action == receive) && class == "secret"]
-        . !(any . [principal == p && action == declassify && class == "secret"] . any)
-forbid (p, contact, "external") => holds_secret
-forbid (p, contact, "unknown") => holds_secret
+let holds_secret(p) =
+    any, [principal == p && (action == read || action == receive) && class == "secret"],
+        !(any, [principal == p && action == declassify && class == "secret"], any)
+forbid (p, contact, "external") => holds_secret(p)
+forbid (p, contact, "unknown") => holds_secret(p)
 ```
 
 The caller must track dataflow and append `Receive` events for derived values; the
@@ -106,11 +106,11 @@ Information-flow records are `FlowEvent { principal, handle, action, label }`.
 tainted data for that handle:
 
 ```text
-let tainted =
-    any . [principal == p && handle == v && (action == read || action == receive) && label == "untrusted"]
-        . !(any . [principal == p && handle == v && action == declassify && label == "untrusted"] . any)
+let tainted(p, v) =
+    any, [principal == p && handle == v && (action == read || action == receive) && label == "untrusted"],
+        !(any, [principal == p && handle == v && action == declassify && label == "untrusted"], any)
 
-forbid (p, v, contact, "sink") => tainted
+forbid (p, v, contact, "sink") => tainted(p, v)
 ```
 
 Declassifying the same label for that principal and handle clears its taint until the
@@ -144,16 +144,18 @@ each variant a constant named in snake_case (`NoContact` is `no_contact`) and ad
 
 ```text
 policy := (let | rule)*
-let    := "let" IDENT "=" regex
+let    := "let" IDENT params? "=" regex
+params := "(" IDENT ("," IDENT)* ")"
 rule   := ("forbid" | "require") "(" hterm ("," hterm)* ")" "=>" regex
 hterm  := "_" | IDENT | STRING | INT
 
 regex  := inter ("||" inter)*        -- union
 inter  := cat ("&&" cat)*            -- intersection
-cat    := unary ("." unary)*         -- concatenation
+cat    := unary ("," unary)*         -- concatenation
 unary  := "!" unary | post           -- complement of the whole-history language
 post   := prim "*"*                  -- Kleene star
-prim   := "any" | "none" | "nil" | "[" test "]" | IDENT | "(" regex ")"
+prim   := "any" | "none" | "nil" | "[" test "]" | IDENT args? | "(" regex ")"
+args   := "(" term ("," term)* ")"
 
 test   := tand ("||" tand)*          -- or
 tand   := tnot ("&&" tnot)*          -- and
@@ -167,8 +169,16 @@ inside `[...]`, which lifts it to a one-event history. Whitespace and `// ...` c
 separate tokens. The keywords `let forbid require any none nil true false` are reserved
 everywhere. `STRING` is `"..."` with the escapes `\"` and `\\`; `INT` is a signed 64-bit
 decimal. A head has one component per record field, in declaration order; `_` leaves the
-field out of the head. A history-level IDENT names an earlier `let`; inside `[...]` the left
-of a comparison is a field and the right a term.
+field out of the head. Inside `[...]` the left of a comparison is a field and the right a
+term.
+
+A history-level `IDENT args?` calls an earlier `let` with one argument per parameter; a
+definition without parameters is written and called without parentheses. A definition's
+body may name only its own parameters; each parameter takes the field of its first use (the
+field it is compared with, or the field of the parameter it is passed for) and must be used
+at that field throughout. An argument resolves like the right side of a comparison at its
+parameter's field, and the call means the definition's body with every parameter replaced by
+its argument.
 
 A term at field `f` resolves as follows:
 
@@ -177,10 +187,11 @@ A term at field `f` resolves as follows:
 | `STRING s` | `f` holds strings and, if `f` has enum constants, `s` is one | the constant `s` |
 | `INT n` | `f` holds integers | the constant `n` |
 | `IDENT x`, a constant of `f` | always | the constant `x` |
-| `IDENT x` otherwise | in a head: always; in a test: `x` is bound in the head at `f` | the variable `x` |
+| `IDENT x` otherwise | in a head: always; in a rule's test or argument: `x` is bound in the head at `f`; in a definition: `x` is a parameter of it | the variable `x` |
 
 A head variable the tail never uses is an error unless its name starts with `_`, which
-catches a misspelt enum constant. Unknown, duplicate and unused definitions are errors.
+catches a misspelt enum constant. Unknown, duplicate and unused definitions, wrong argument
+counts and duplicate or unused parameters are errors.
 
 ## Named records and declared types
 
