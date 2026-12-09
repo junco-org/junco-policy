@@ -9,12 +9,12 @@ use crate::store::{Event as NumericEvent, HistoryStore};
 use alloc::{string::String, sync::Arc, vec::Vec};
 use bytes::{BorrowedEncoder, ByteBook};
 pub use fields::FieldRegistry;
-use history_syntax::{Record, Rule, RuleMode, Ty};
 #[cfg(verus_keep_ghost)]
 use history_syntax::MAX_ARITY;
-use junco_core::compile::{FieldResolver, lower_flat};
+use history_syntax::{Record, Rule, RuleMode, Ty};
 #[cfg(verus_keep_ghost)]
 use junco_core::compile::FlatEncoder;
+use junco_core::compile::{FieldResolver, lower_flat};
 use junco_core::errors::{CompileError, HistoryError};
 use junco_core::flat::FlatPair;
 use junco_core::limits::Limits;
@@ -984,15 +984,23 @@ mod tests {
 
     #[test]
     fn invalid_record_types_do_not_create_stores() {
-        let too_many: Vec<(String, Ty)> = (0..=MAX_ARITY).map(|i| (alloc::format!("f{i}"), Ty::Int)).collect();
-        let too_many: Vec<(&str, Ty)> = too_many.iter().map(|(name, ty)| (name.as_str(), *ty)).collect();
+        let too_many: Vec<(String, Ty)> = (0..=MAX_ARITY)
+            .map(|i| (alloc::format!("f{i}"), Ty::Int))
+            .collect();
+        let too_many: Vec<(&str, Ty)> = too_many
+            .iter()
+            .map(|(name, ty)| (name.as_str(), *ty))
+            .collect();
         for fields in [&[][..], &too_many[..]] {
             assert!(
                 matches!(Store::new(fields), Err(HistoryError::InvalidPolicy { path, message })
                 if path == "store" && message == "record type must declare between 1 and MAX_ARITY fields")
             );
         }
-        for fields in [[("a", Ty::Int), ("a", Ty::Str)], [("a", Ty::Int), ("a", Ty::Int)]] {
+        for fields in [
+            [("a", Ty::Int), ("a", Ty::Str)],
+            [("a", Ty::Int), ("a", Ty::Int)],
+        ] {
             assert_eq!(
                 Store::new(&fields).unwrap_err(),
                 HistoryError::DuplicateField { field: "a".into() }
@@ -1001,7 +1009,10 @@ mod tests {
         for n in 1..=MAX_ARITY {
             let store = Store::new(&too_many[..n]).unwrap();
             assert_eq!(store.capacity(), n);
-            let declared: Vec<_> = too_many[..n].iter().map(|(name, ty)| (String::from(*name), Some(*ty))).collect();
+            let declared: Vec<_> = too_many[..n]
+                .iter()
+                .map(|(name, ty)| (String::from(*name), Some(*ty)))
+                .collect();
             assert_eq!(store.fields(), declared);
         }
     }

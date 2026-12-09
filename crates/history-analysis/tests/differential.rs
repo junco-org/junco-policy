@@ -14,8 +14,7 @@ use history_analysis::{
 use history_semantics::{PolicyDecision, TracePolicy, TraceRule};
 use history_store::{History, Store};
 use history_syntax::{
-    AtomPattern, Comparison, Head, Pattern, Record, RegexExpr, Rule, RuleMode, TestExpr, Ty,
-    Value,
+    AtomPattern, Comparison, Head, Pattern, Record, RegexExpr, Rule, RuleMode, TestExpr, Ty, Value,
 };
 
 const ACTIONS: [&str; 3] = ["read", "edit", "stage"];

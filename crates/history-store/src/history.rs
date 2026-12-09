@@ -1610,7 +1610,10 @@ mod record_tests {
     }
 
     fn declared(fields: &[(&str, Ty)]) -> Vec<(alloc::string::String, Option<Ty>)> {
-        fields.iter().map(|(name, ty)| ((*name).into(), Some(*ty))).collect()
+        fields
+            .iter()
+            .map(|(name, ty)| ((*name).into(), Some(*ty)))
+            .collect()
     }
 
     fn assert_unchanged(history: &History, raw: &[Record], numeric: &[Event], revision: u64) {
@@ -1932,12 +1935,16 @@ mod record_tests {
 
     #[test]
     fn prepared_rows_reject_foreign_coordinate_mappings() {
-        let source =
-            History::from_events(typed(&[("x", Ty::Int)]), [Record::new([("x", Value::int(0))])])
-                .unwrap();
-        let mut target =
-            History::from_events(typed(&[("y", Ty::Int)]), [Record::new([("y", Value::int(0))])])
-                .unwrap();
+        let source = History::from_events(
+            typed(&[("x", Ty::Int)]),
+            [Record::new([("x", Value::int(0))])],
+        )
+        .unwrap();
+        let mut target = History::from_events(
+            typed(&[("y", Ty::Int)]),
+            [Record::new([("y", Value::int(0))])],
+        )
+        .unwrap();
         let candidate = Record::new([("x", Value::int(7))]);
         let prepared = source
             .prepare_observed(

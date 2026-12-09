@@ -15,7 +15,6 @@ const LOCK: [(&str, Ty); 3] = [
     ("resource", Ty::Int),
 ];
 
-
 fn record(actor: i64, action: &str, resource: i64, payload: i64) -> Record {
     Record::new([
         ("principal", Value::int(actor)),

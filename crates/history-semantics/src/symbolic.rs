@@ -1532,15 +1532,7 @@ impl TestEvaluate for TestId {
             state = match tasks.pop() {
                 Some((id, finish)) => {
                     proof! { assert(pending =~= tasks.view().push((id, finish))); }
-                    TestId::evaluate_step(
-                        id,
-                        store,
-                        finish,
-                        atoms,
-                        words,
-                        &mut tasks,
-                        &mut values,
-                    )
+                    TestId::evaluate_step(id, store, finish, atoms, words, &mut tasks, &mut values)
                 }
                 None => Err(HistoryError::symbolic_invariant()),
             };

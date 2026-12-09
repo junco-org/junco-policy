@@ -37,7 +37,9 @@ use verify::*;
 #[verus_verify(external_body)]
 fn warn_match_cost(tail: &RegexExpr) {
     #[cfg(feature = "std")]
-    std::eprintln!("warning: Given rlimit is less than the potential cost of checking regex {tail:?}, this could fail at runtime");
+    std::eprintln!(
+        "warning: Given rlimit is less than the potential cost of checking regex {tail:?}, this could fail at runtime"
+    );
     #[cfg(not(feature = "std"))]
     let _ = tail;
 }
@@ -501,7 +503,12 @@ impl CompiledRule {
         }
         rule.dispose();
         let runtime = match RuleRuntime::new_for_rule(
-            owner, &template, precompile, MatchBudget::Fixed(match_limit), limits, world,
+            owner,
+            &template,
+            precompile,
+            MatchBudget::Fixed(match_limit),
+            limits,
+            world,
         ) {
             Ok(runtime) => runtime,
             Err(e) => return (Err(CompileError::Runtime(e)), tx),
@@ -745,8 +752,8 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
-    use history_syntax::{Ty, Value};
     use history_syntax::syntax::{AtomPattern, Comparison, Head, Pattern, TestExpr};
+    use history_syntax::{Ty, Value};
     use junco_core::limits::{LimitError, Unmetered};
 
     #[test]

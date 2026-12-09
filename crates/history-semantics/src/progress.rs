@@ -687,12 +687,7 @@ impl CompiledPair {
                     limits,
                     world,
                 };
-                TransitionId::interpret(
-                    transition,
-                    &mut kernel,
-                    atoms,
-                    words.as_slice(),
-                )
+                TransitionId::interpret(transition, &mut kernel, atoms, words.as_slice())
             };
             proof! {
                 symbolic::verify::derivative_extends(before.store.graph(), self.store.graph());
@@ -852,7 +847,8 @@ impl CompiledPair {
                     }
                 };
                 let primitive = loop_try!(primitive, failure);
-                let classified = Self::classify::<METER, L>(primitive, event, bindings, limits, nodes);
+                let classified =
+                    Self::classify::<METER, L>(primitive, event, bindings, limits, nodes);
                 if !loop_try!(classified, failure) {
                     proof! {
                         let g = self.store.graph();
@@ -3084,7 +3080,14 @@ mod tests {
         bindings: &Bindings,
         limit: u64,
     ) -> KernelResult<RegexId> {
-        pair.fold::<true, _>(pair.root, word, bindings, Some(limit), &mut Unmetered, &mut ObservationWorld)
+        pair.fold::<true, _>(
+            pair.root,
+            word,
+            bindings,
+            Some(limit),
+            &mut Unmetered,
+            &mut ObservationWorld,
+        )
     }
 
     fn exhausted(limit: u64) -> HistoryError {
@@ -3104,7 +3107,8 @@ mod tests {
         pair.work.skip_guards = true;
         let (alice, _) = events();
         let bindings = crate::runtime::RuleRuntime::bindings(&source, &alice).unwrap();
-        let fold = |pair: &mut CompiledPair, limit| fold_with_limit(pair, &[alice], &bindings, limit);
+        let fold =
+            |pair: &mut CompiledPair, limit| fold_with_limit(pair, &[alice], &bindings, limit);
         assert_eq!(fold(&mut pair, 0), Err(exhausted(0)));
         let cold = fold(&mut pair, 1).unwrap();
         assert!(

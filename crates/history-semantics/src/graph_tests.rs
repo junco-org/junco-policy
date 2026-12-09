@@ -95,7 +95,10 @@ fn interned_nodes_keep_ids_bytes_and_derivative_semantics() -> KernelResult<()> 
     assert!(RegexId::nullable(accepted, &kernel)?);
 
     let compound = kernel.intern_transition(branch(and))?;
-    assert_eq!(TransitionId::interpret(compound, &mut kernel, &atoms, &[1])?, constants.epsilon);
+    assert_eq!(
+        TransitionId::interpret(compound, &mut kernel, &atoms, &[1])?,
+        constants.epsilon
+    );
     Ok(())
 }
 

@@ -171,7 +171,10 @@ fn one_pass_preserves_equality_domains_and_exact_topology() {
     let mut encoder = Encoder::default();
     assert_eq!(
         lower_flat(&source, &mut encoder, &mut Cap(6), &mut ObservationWorld),
-        Err(HistoryError::Limit(LimitError::ResourceLimitExceeded { used: 6, limit: 6 })),
+        Err(HistoryError::Limit(LimitError::ResourceLimitExceeded {
+            used: 6,
+            limit: 6
+        })),
     );
     assert!(encoder.calls.is_empty());
     let numeric = lower_flat(&source, &mut encoder, &mut Cap(7), &mut ObservationWorld).unwrap();

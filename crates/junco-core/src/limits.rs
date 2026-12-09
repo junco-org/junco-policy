@@ -153,14 +153,21 @@ impl NodeBudget {
         Self { limit, used: 0 }
     }
 
-    #[expect(clippy::collapsible_if, reason = "Pinned Verus does not support let chains.")]
+    #[expect(
+        clippy::collapsible_if,
+        reason = "Pinned Verus does not support let chains."
+    )]
     #[verus_spec(result => ensures
         final(self).limit() == old(self).limit(),
         final(self).used() == if old(self).used() + units > u64::MAX { u64::MAX }
             else { (old(self).used() + units) as u64 },
         result is Ok <==> final(self).within())]
     pub fn spend(&mut self, units: u64) -> Result<(), LimitError> {
-        self.used = if units > u64::MAX - self.used { u64::MAX } else { self.used + units };
+        self.used = if units > u64::MAX - self.used {
+            u64::MAX
+        } else {
+            self.used + units
+        };
         if let Some(limit) = self.limit {
             if self.used > limit {
                 return Err(resource_limit_exceeded(limit));

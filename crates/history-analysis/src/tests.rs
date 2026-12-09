@@ -9,8 +9,8 @@ use alloc::vec::Vec;
 use history_semantics::{PolicyDecision, TracePolicy, TraceRule};
 use history_store::{History, Store};
 use history_syntax::{
-    AtomPattern, Comparison, Component, Head, Pattern, Record, RegexExpr, Rule, RuleMode,
-    TestExpr, Ty, Value,
+    AtomPattern, Comparison, Component, Head, Pattern, Record, RegexExpr, Rule, RuleMode, TestExpr,
+    Ty, Value,
 };
 use junco_core::{CompileError, HistoryError};
 
@@ -126,12 +126,22 @@ fn included(left: &RegexExpr, right: &RegexExpr) -> bool {
         Inclusion::Holds => true,
         Inclusion::Counterexample(counterexample) => {
             assert_ne!(
-                denied(&LOCK, &[forbid(head(), left.clone())], &counterexample, concrete),
+                denied(
+                    &LOCK,
+                    &[forbid(head(), left.clone())],
+                    &counterexample,
+                    concrete
+                ),
                 Some(false),
                 "{counterexample:?} is not in the left tail"
             );
             assert_ne!(
-                denied(&LOCK, &[forbid(head(), right.clone())], &counterexample, concrete),
+                denied(
+                    &LOCK,
+                    &[forbid(head(), right.clone())],
+                    &counterexample,
+                    concrete
+                ),
                 Some(true),
                 "{counterexample:?} is in the right tail"
             );
@@ -330,8 +340,14 @@ fn counterexample_replays_read_then_edit_in_chronological_order() {
     };
     assert_eq!(concrete(first).get("action"), Some(&Value::str("read")));
     assert_eq!(concrete(second).get("action"), Some(&Value::str("edit")));
-    assert_ne!(denied(&LOCK, &[forbid(head(), left)], &witness, concrete), Some(false));
-    assert_ne!(denied(&LOCK, &[forbid(head(), right)], &witness, concrete), Some(true));
+    assert_ne!(
+        denied(&LOCK, &[forbid(head(), left)], &witness, concrete),
+        Some(false)
+    );
+    assert_ne!(
+        denied(&LOCK, &[forbid(head(), right)], &witness, concrete),
+        Some(true)
+    );
 }
 
 #[test]
@@ -535,11 +551,21 @@ fn check_field_count(n: usize) {
         );
         let ty: Vec<_> = fields.iter().map(|&f| (f, Ty::Int)).collect();
         assert_eq!(
-            denied(&ty, &[forbid(head.clone(), different_axis)], &counterexample, decode),
+            denied(
+                &ty,
+                &[forbid(head.clone(), different_axis)],
+                &counterexample,
+                decode
+            ),
             Some(true)
         );
         assert_eq!(
-            denied(&ty, &[forbid(head.clone(), same.clone())], &counterexample, decode),
+            denied(
+                &ty,
+                &[forbid(head.clone(), same.clone())],
+                &counterexample,
+                decode
+            ),
             Some(false)
         );
     }
@@ -625,7 +651,12 @@ fn equal_constants_on_distinct_fields_reconstruct_at_both_names() {
         Some(true)
     );
     assert_eq!(
-        denied(&ty, &[forbid(head, RegexExpr::empty())], &counterexample, decode),
+        denied(
+            &ty,
+            &[forbid(head, RegexExpr::empty())],
+            &counterexample,
+            decode
+        ),
         Some(false)
     );
 }

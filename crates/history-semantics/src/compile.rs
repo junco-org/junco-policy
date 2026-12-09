@@ -137,12 +137,24 @@ struct ConstructionMeter<'a, L: Limits> {
 
 #[verus_verify]
 impl<L: Limits> Limits for ConstructionMeter<'_, L> {
-    fn rlimit(&self) -> Option<u64> { self.host.rlimit() }
-    fn checkpoint(&mut self) -> Result<(), LimitError> { self.host.checkpoint() }
-    fn publication_checkpoint(&mut self) -> Result<(), LimitError> { self.host.publication_checkpoint() }
-    fn enforce_memory(&mut self) -> Result<(), LimitError> { self.host.enforce_memory() }
-    fn charge(&mut self, bytes: usize) -> Result<(), LimitError> { self.host.charge(bytes) }
-    fn spend_constructor(&mut self) -> Result<(), LimitError> { self.credits.spend(1) }
+    fn rlimit(&self) -> Option<u64> {
+        self.host.rlimit()
+    }
+    fn checkpoint(&mut self) -> Result<(), LimitError> {
+        self.host.checkpoint()
+    }
+    fn publication_checkpoint(&mut self) -> Result<(), LimitError> {
+        self.host.publication_checkpoint()
+    }
+    fn enforce_memory(&mut self) -> Result<(), LimitError> {
+        self.host.enforce_memory()
+    }
+    fn charge(&mut self, bytes: usize) -> Result<(), LimitError> {
+        self.host.charge(bytes)
+    }
+    fn spend_constructor(&mut self) -> Result<(), LimitError> {
+        self.credits.spend(1)
+    }
 }
 
 #[verus_verify]
@@ -277,7 +289,10 @@ impl CompiledPair {
         allocation(world.try_reserve_vec_exact(&mut regexes, template.regexes.len()))?;
         {
             let credits = NodeBudget::new(limits.rlimit());
-            let mut meter = ConstructionMeter { host: limits, credits };
+            let mut meter = ConstructionMeter {
+                host: limits,
+                credits,
+            };
             let mut kernel = RuntimeKernel {
                 store: &mut store,
                 limits: &mut meter,
@@ -690,7 +705,11 @@ pub(crate) fn match_cost(template: &FlatPair<u64>) -> u64 {
     ))]
     while index < template.tests.len() {
         if let Some(FlatTest::Atom { .. }) = template.tests.get(index) {
-            cost = if cost > u64::MAX - 2 { u64::MAX } else { cost + 2 };
+            cost = if cost > u64::MAX - 2 {
+                u64::MAX
+            } else {
+                cost + 2
+            };
         }
         index += 1;
     }
@@ -1473,8 +1492,17 @@ mod tests {
     fn match_cost_counts_two_credits_per_atomic_test() {
         let mut source = template(vec![]);
         assert_eq!(match_cost(&source), 0);
-        let atom = FlatTest::Atom { field: Component(0), term: FlatTerm::Absent, positive: true };
-        source.tests = vec![atom.clone(), atom, FlatTest::Bool(true), FlatTest::And(vec![0, 1])];
+        let atom = FlatTest::Atom {
+            field: Component(0),
+            term: FlatTerm::Absent,
+            positive: true,
+        };
+        source.tests = vec![
+            atom.clone(),
+            atom,
+            FlatTest::Bool(true),
+            FlatTest::And(vec![0, 1]),
+        ];
         assert_eq!(match_cost(&source), 4);
     }
 

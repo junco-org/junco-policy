@@ -580,7 +580,14 @@ impl RuleRuntime {
         world: &mut ObservationWorld,
     ) -> Result<Self, HistoryError> {
         let reservation = owner.reserve_graph_arena()?;
-        let mut runtime = Self::build(owner.numeric_store(), template, precompile, match_budget, limits, world)?;
+        let mut runtime = Self::build(
+            owner.numeric_store(),
+            template,
+            precompile,
+            match_budget,
+            limits,
+            world,
+        )?;
         runtime._graph_reservation = Some(reservation);
         Ok(runtime)
     }
@@ -600,7 +607,9 @@ impl RuleRuntime {
     ) -> Result<Self, HistoryError> {
         proof! { reveal(constructor_result); }
         NodeBudget::new(limits.rlimit()).spend(template.regexes.len() as u64)?;
-        let budget = MatchBudget::PerCall { cost: crate::compile::match_cost(template) };
+        let budget = MatchBudget::PerCall {
+            cost: crate::compile::match_cost(template),
+        };
         Self::build(store, template, precompile, budget, limits, world)
     }
 
@@ -933,11 +942,27 @@ impl RuleRuntime {
         let events = stored.as_slice();
         let result = if rlimit.is_some() {
             staged.advance::<true, L>(
-                &mut self.pair, events, bindings, target_len, batch_size, prior, rlimit, limits, world,
+                &mut self.pair,
+                events,
+                bindings,
+                target_len,
+                batch_size,
+                prior,
+                rlimit,
+                limits,
+                world,
             )
         } else {
             staged.advance::<false, L>(
-                &mut self.pair, events, bindings, target_len, batch_size, prior, None, limits, world,
+                &mut self.pair,
+                events,
+                bindings,
+                target_len,
+                batch_size,
+                prior,
+                None,
+                limits,
+                world,
             )
         };
         proof! {
@@ -1148,7 +1173,8 @@ impl BatchCursor {
         proof! {
             assert(history_store::store::verify::events_view(recent@) =~= history.subrange(split as int, hi as int));
         }
-        let middle = pair.fold::<METER, L>(self.residual, recent, bindings, rlimit, limits, world)?;
+        let middle =
+            pair.fold::<METER, L>(self.residual, recent, bindings, rlimit, limits, world)?;
         let residual = if let Some((p, cached)) = prior {
             proof_decl! { let ghost after_recent = *pair; }
             let out = if middle == pair.root {
@@ -1291,12 +1317,21 @@ mod tests {
             root: 1,
         };
         let build = |limit| {
-            RuleRuntime::new(&store, &template, true, &mut Cap(limit), &mut ObservationWorld)
+            RuleRuntime::new(
+                &store,
+                &template,
+                true,
+                &mut Cap(limit),
+                &mut ObservationWorld,
+            )
         };
         build(2).unwrap();
         assert!(matches!(
             build(1),
-            Err(HistoryError::Limit(LimitError::ResourceLimitExceeded { used: 1, limit: 1 }))
+            Err(HistoryError::Limit(LimitError::ResourceLimitExceeded {
+                used: 1,
+                limit: 1
+            }))
         ));
     }
 
@@ -1672,9 +1707,19 @@ mod tests {
         let mut cursor = runtime.root_cursor();
         // The numeric API must honor a lower evaluation limit than the construction limit.
         assert_eq!(
-            runtime.advance_cursor(&mut cursor, &Bindings::new(&[0; 3]), &stored, 2, 1,
-                &mut Cap(0), &mut ObservationWorld),
-            Err(HistoryError::Limit(LimitError::ResourceLimitExceeded { used: 0, limit: 0 }))
+            runtime.advance_cursor(
+                &mut cursor,
+                &Bindings::new(&[0; 3]),
+                &stored,
+                2,
+                1,
+                &mut Cap(0),
+                &mut ObservationWorld
+            ),
+            Err(HistoryError::Limit(LimitError::ResourceLimitExceeded {
+                used: 0,
+                limit: 0
+            }))
         );
         assert_eq!(cursor.consumed(), 0);
         assert_eq!(batch(&mut runtime, &mut cursor, &stored, 2, 1), None);

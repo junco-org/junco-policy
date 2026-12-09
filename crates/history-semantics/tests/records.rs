@@ -18,7 +18,12 @@ fn atom(field: &str, cmp: Comparison, pattern: Pattern) -> T {
 fn prior(test: T) -> R {
     R::concat([R::all(), R::test(test), R::all()])
 }
-fn check_rule(fields: &[(&str, Ty)], rule: Rule, history: &[Record], candidate: &Record) -> Decision<()> {
+fn check_rule(
+    fields: &[(&str, Ty)],
+    rule: Rule,
+    history: &[Record],
+    candidate: &Record,
+) -> Decision<()> {
     let mut builder = Validator::builder(Arc::new(Store::new(fields).unwrap()));
     builder.add_rule(rule).unwrap();
     let mut v = builder.finish().unwrap();
@@ -186,7 +191,11 @@ fn rules_typecheck_against_the_declared_type() {
             .err()
     };
     assert_eq!(
-        compile(forbid_send(atom("size", Comparison::Eq, Pattern::constant("big")))),
+        compile(forbid_send(atom(
+            "size",
+            Comparison::Eq,
+            Pattern::constant("big")
+        ))),
         Some(CompileError::FieldType {
             field: "size".into(),
             expected: Ty::Int,
@@ -194,7 +203,11 @@ fn rules_typecheck_against_the_declared_type() {
         })
     );
     assert_eq!(
-        compile(forbid_send(atom("color", Comparison::Eq, Pattern::constant("red")))),
+        compile(forbid_send(atom(
+            "color",
+            Comparison::Eq,
+            Pattern::constant("red")
+        ))),
         Some(CompileError::FieldCapacity {
             field: "color".into(),
             capacity: 2
