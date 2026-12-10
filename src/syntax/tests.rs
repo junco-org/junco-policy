@@ -360,6 +360,23 @@ fn order_comparisons_lower_to_gt() {
         tail("forbid (_, _) => [!(n < 3)]"),
         test(TestExpr::or([gt(), atom("n", Comparison::Eq, three())]))
     );
+    let eq = || atom("n", Comparison::Eq, three());
+    let lt = || TestExpr::and([TestExpr::not(gt()), atom("n", Comparison::Neq, three())]);
+    assert_eq!(
+        tail("forbid (_, _) => [n >= 3]"),
+        test(TestExpr::or([gt(), eq()]))
+    );
+    assert_eq!(
+        tail("forbid (_, _) => [n <= 3]"),
+        test(TestExpr::or([lt(), eq()]))
+    );
+    assert_eq!(
+        tail("forbid (_, _) => [n>=3 && n<=3]"),
+        test(TestExpr::and([
+            TestExpr::or([gt(), eq()]),
+            TestExpr::or([lt(), eq()])
+        ]))
+    );
     assert_eq!(
         tail("forbid (_, k) => [n > k]"),
         test(atom("n", Comparison::Gt, var("k")))
@@ -371,7 +388,11 @@ fn order_comparisons_lower_to_gt() {
     };
     assert_eq!(
         error("forbid (_, _) => [who > \"a\"]"),
-        "1:19: field who holds string values; < and > compare int fields"
+        "1:19: field who holds string values; <, <=, > and >= compare int fields"
+    );
+    assert_eq!(
+        error("forbid (_, _) => [who <= \"a\"]"),
+        "1:19: field who holds string values; <, <=, > and >= compare int fields"
     );
     assert!(
         error("forbid (_, _) => n > 3").ends_with("a test is legal only inside [...]"),

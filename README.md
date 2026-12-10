@@ -145,7 +145,7 @@ args   := "(" term ("," term)* ")"
 test   := tand ("||" tand)*
 tand   := tnot ("&&" tnot)*
 tnot   := "!" tnot | tprim
-tprim  := "true" | "false" | IDENT ("==" | "!=" | ">" | "<") term | "(" test ")"
+tprim  := "true" | "false" | IDENT ("==" | "!=" | ">" | "<" | ">=" | "<=") term | "(" test ")"
 term   := IDENT | STRING | INT
 ```
 

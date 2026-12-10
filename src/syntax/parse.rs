@@ -145,34 +145,50 @@ pub(super) enum Test<'src> {
 impl<'src> Test<'src> {
     fn parser() -> impl Syntax<'src, Self> {
         recursive(|test| {
-            // `x < t` is `!(x > t) && x != t`: the AST has one ordering comparison.
+            // The AST has one ordering comparison: `x < t` is `!(x > t) && x != t`, `x >= t` is
+            // `x > t || x == t` and `x <= t` is `x < t || x == t`.
+            #[derive(Clone, Copy)]
+            enum Op {
+                Is(Comparison),
+                Lt,
+                Ge,
+                Le,
+            }
+            // `>=` and `<=` come first so `>` and `<` do not take their first character.
             let comparison = choice((
-                tok("==").to(Some(Comparison::Eq)),
-                tok("!=").to(Some(Comparison::Neq)),
-                tok(">").to(Some(Comparison::Gt)),
-                tok("<").to(None),
+                tok("==").to(Op::Is(Comparison::Eq)),
+                tok("!=").to(Op::Is(Comparison::Neq)),
+                tok(">=").to(Op::Ge),
+                tok("<=").to(Op::Le),
+                tok(">").to(Op::Is(Comparison::Gt)),
+                tok("<").to(Op::Lt),
             ));
-            let atom = Name::parser().then(comparison).then(Term::parser()).map(
-                |((field, comparison), term)| match comparison {
-                    Some(comparison) => Test::Atom {
-                        field,
-                        comparison,
-                        term,
-                    },
-                    None => Test::And(vec![
-                        Test::Not(Box::new(Test::Atom {
+            let atom =
+                Name::parser()
+                    .then(comparison)
+                    .then(Term::parser())
+                    .map(|((field, op), term)| {
+                        let is = |comparison, term| Test::Atom {
                             field,
-                            comparison: Comparison::Gt,
-                            term: term.clone(),
-                        })),
-                        Test::Atom {
-                            field,
-                            comparison: Comparison::Neq,
+                            comparison,
                             term,
-                        },
-                    ]),
-                },
-            );
+                        };
+                        let lt = |term: Term<'src>| {
+                            Test::And(vec![
+                                Test::Not(Box::new(is(Comparison::Gt, term.clone()))),
+                                is(Comparison::Neq, term),
+                            ])
+                        };
+                        match op {
+                            Op::Is(comparison) => is(comparison, term),
+                            Op::Lt => lt(term),
+                            Op::Ge => Test::Or(vec![
+                                is(Comparison::Gt, term.clone()),
+                                is(Comparison::Eq, term),
+                            ]),
+                            Op::Le => Test::Or(vec![lt(term.clone()), is(Comparison::Eq, term)]),
+                        }
+                    });
             choice((
                 kw("true").to(Test::True),
                 kw("false").to(Test::False),

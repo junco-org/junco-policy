@@ -330,7 +330,7 @@ impl<'a, 'src> Checker<'a, 'src> {
                     return Err((
                         field.at,
                         format!(
-                            "field {} holds {ty} values; < and > compare int fields",
+                            "field {} holds {ty} values; <, <=, > and >= compare int fields",
                             field.text
                         ),
                     ));
