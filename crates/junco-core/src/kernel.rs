@@ -148,6 +148,7 @@ pub enum Term {
 #[derive(Clone, Copy, Debug, PartialOrd, Ord, Hash)]
 pub enum Primitive {
     Eq { field: Component, term: Term },
+    Gt { field: Component, term: Term },
 }
 
 #[verus_verify]
@@ -350,6 +351,8 @@ impl PartialEq for Primitive {
     fn eq(&self, other: &Self) -> bool {
         match (*self, *other) {
             (Self::Eq { field: p, term: t }, Self::Eq { field: q, term: u }) => p == q && t == u,
+            (Self::Gt { field: p, term: t }, Self::Gt { field: q, term: u }) => p == q && t == u,
+            _ => false,
         }
     }
 }
@@ -1120,7 +1123,7 @@ pub mod verify {
     verus! {
 
     pub enum GTerm { Constant(nat), Variable(Component), Absent }
-    pub enum Primitive { Eq(Component, GTerm) }
+    pub enum Primitive { Eq(Component, GTerm), Gt(Component, GTerm) }
     pub enum TestNode { True, False, Atom(Primitive, bool), And(Seq<nat>), Or(Seq<nat>) }
     pub enum Test { True, False, Atom(Primitive, bool), And(Seq<Test>), Or(Seq<Test>) }
     pub enum RegexKindNode {
@@ -1185,7 +1188,10 @@ pub mod verify {
     impl View for super::Primitive {
         type V = Primitive;
         open spec fn view(&self) -> Primitive {
-            match self { super::Primitive::Eq { field, term } => Primitive::Eq(*field, term@) }
+            match self {
+                super::Primitive::Eq { field, term } => Primitive::Eq(*field, term@),
+                super::Primitive::Gt { field, term } => Primitive::Gt(*field, term@),
+            }
         }
     }
     impl View for Bindings {
@@ -1501,6 +1507,12 @@ pub mod verify {
                 GTerm::Absent => language::field_value(e, field) == 0,
                 GTerm::Variable(v) => v.0 < theta.len()
                     && language::field_value(e, field) == language::field_value(theta, v),
+            },
+            Primitive::Gt(field, term) => field.0 < e.len() && match term {
+                GTerm::Constant(c) => language::field_value(e, field) > c,
+                GTerm::Absent => language::field_value(e, field) > 0,
+                GTerm::Variable(v) => v.0 < theta.len()
+                    && language::field_value(e, field) > language::field_value(theta, v),
             },
         }
     }

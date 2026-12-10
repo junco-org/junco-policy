@@ -58,6 +58,8 @@ impl PolicyAnalyzer {
         let ghost vocabulary = exec::root_vocabulary(language, self.universes, constraint@);
         proof {
             lemma_root_payload(*self, language, difference, constraint@);
+            lemma_pair_atoms_ordered(*self, difference,
+                history_semantics::symbolic_verify::regex_primitives(model::lift_regex(facade::graph(language), facade::root(language))));
             assert(views::constraint_unique::universes_distinct(self.universes));
             assert forall|theta: junco_core::verify::history_specs::Subst, word: Seq<junco_core::verify::history_specs::EventView>|
                 junco_core::verify::history_specs::event_wf(theta, theta.len()) implies

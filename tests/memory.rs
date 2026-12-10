@@ -156,10 +156,8 @@ fn arena_versus_heap() {
     }
     snapshot("4096 new actors");
     let after_actors = store.graph_bytes();
-    assert_eq!(
-        after_actors - before_actors,
-        4096 * (history_syntax::Value::int(1).to_bytes().len() + 24)
-    );
+    // Integer ids are order-preserving codes, never interned.
+    assert_eq!(after_actors, before_actors);
     drop((validator, two_rules));
     assert_eq!(
         after_actors - store.graph_bytes(),

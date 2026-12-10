@@ -146,6 +146,11 @@ impl FieldRegistry {
         }
         out
     }
+
+    /// An independent registry with the same coordinates, types and capacity.
+    pub fn copy(&self) -> (out: Self)
+        ensures out.fields() == self.fields(), out.capacity_spec() == self.capacity_spec(),
+    { Self { entries: self.snapshot(), capacity: self.capacity } }
 }
 
 /// A single-coordinate addition or refinement changes no other name or type.

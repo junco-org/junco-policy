@@ -3,7 +3,7 @@
 use crate::spec::semantics::*;
 use alloc::boxed::Box;
 use history_syntax::spec::records::*;
-use history_syntax::{Component, Rule};
+use history_syntax::{Component, Rule, Ty};
 use vstd::prelude::*;
 
 verus! {
@@ -237,6 +237,7 @@ pub proof fn lemma_test_occurrences(source: TestView)
         TestView::True | TestView::False => Seq::empty(),
         TestView::Atom { pattern, .. } => seq![(pattern.field, pattern.pattern)],
         TestView::And(xs) | TestView::Or(xs) => xs.map_values(|t: TestView| test_occurrences(t)).flatten(),
+        TestView::Not(child) => test_occurrences(*child),
     },
 {
     if let TestView::And(xs) | TestView::Or(xs) = source {
@@ -318,6 +319,80 @@ pub proof fn lemma_rule_field_bound(rule: RuleView, registered: Seq<FieldView>)
     registered.lemma_cardinality_of_set();
 }
 
+/// Every typed row of a consistently typed rule is its `rule_ty` entry.
+pub proof fn lemma_type_row(rule: RuleView, k: int)
+    requires rule_consistently_typed(rule), 0 <= k < rule_types(rule).len(),
+    ensures rule_ty(rule).contains_key(rule_types(rule)[k].0),
+        rule_ty(rule)[rule_types(rule)[k].0] == rule_types(rule)[k].1,
+{
+    let ts = rule_types(rule);
+    let names = occurrence_names(ts);
+    let f = ts[k].0;
+    assert(names[k] == f);
+    assert(names.contains(f));
+    names.to_set_ensures();
+    let j = names.index_of(f);
+    assert(names[j] == ts[j].0);
+}
+
+/// A constant occurrence contributes its value's type as a typed row.
+pub proof fn lemma_constant_type(rule: RuleView, f: FieldView, v: ValueView)
+    requires rule_occurrences(rule).contains((f, PatternView::Constant(v))),
+    ensures rule_types(rule).contains((f, value_ty(v))),
+{
+    let cs = rule_constants(rule);
+    lemma_occurrence_constant(rule_occurrences(rule), f, v);
+    let k = cs.index_of((f, v));
+    assert(rule_types(rule)[k] == (f, value_ty(v)));
+}
+
+/// A `>`-compared field contributes an `Int` row.
+pub proof fn lemma_order_row(rule: RuleView, f: FieldView)
+    requires rule_orders(rule).contains(f),
+    ensures rule_types(rule).contains((f, Ty::Int)),
+{
+    let o = rule_orders(rule).index_of(f);
+    let k = rule_constants(rule).len() + o;
+    assert(rule_types(rule)[k] == (f, Ty::Int));
+}
+
+/// A type row comes from a constant occurrence of that type or from a `>`-compared field.
+pub proof fn lemma_type_source(rule: RuleView, f: FieldView, t: Ty)
+    requires rule_types(rule).contains((f, t)),
+    ensures (exists|v: ValueView| rule_occurrences(rule).contains((f, PatternView::Constant(v))) && value_ty(v) == t)
+        || (t == Ty::Int && rule_orders(rule).contains(f)),
+{
+    let cs = rule_constants(rule);
+    let os = rule_orders(rule);
+    let k = rule_types(rule).index_of((f, t));
+    if k < cs.len() {
+        let v = cs[k].1;
+        assert(cs[k] == (f, v));
+        lemma_occurrence_constant(rule_occurrences(rule), f, v);
+    } else {
+        assert(os[k - cs.len()] == f);
+    }
+}
+
+/// Type rows grow with the occurrences and `>`-compared fields.
+pub proof fn lemma_types_sub(part: RuleView, whole: RuleView)
+    requires
+        forall|row: (FieldView, PatternView)| #[trigger] rule_occurrences(part).contains(row)
+            ==> rule_occurrences(whole).contains(row),
+        forall|f: FieldView| #[trigger] rule_orders(part).contains(f) ==> rule_orders(whole).contains(f),
+    ensures forall|x: (FieldView, Ty)| #[trigger] rule_types(part).contains(x) ==> rule_types(whole).contains(x),
+{
+    assert forall|x: (FieldView, Ty)| #[trigger] rule_types(part).contains(x) implies rule_types(whole).contains(x) by {
+        lemma_type_source(part, x.0, x.1);
+        if x.1 == Ty::Int && rule_orders(part).contains(x.0) {
+            lemma_order_row(whole, x.0);
+        } else {
+            let v = choose|v: ValueView| rule_occurrences(part).contains((x.0, PatternView::Constant(v))) && value_ty(v) == x.1;
+            lemma_constant_type(whole, x.0, v);
+        }
+    }
+}
+
 pub proof fn lemma_occurrence_type(rule: RuleView, i: int)
     requires rule_consistently_typed(rule), 0 <= i < rule_occurrences(rule).len(),
     ensures rule_occurrences(rule)[i].1 matches PatternView::Constant(v) ==>
@@ -325,44 +400,54 @@ pub proof fn lemma_occurrence_type(rule: RuleView, i: int)
         && rule_ty(rule)[rule_occurrences(rule)[i].0] == value_ty(v),
 {
     let rows = rule_occurrences(rule);
-    let f = rows[i].0;
     if let PatternView::Constant(v) = rows[i].1 {
-        let cs = rule_constants(rule);
-        let names = occurrence_names(cs);
-        lemma_occurrence_constant(rows, f, v);
-        assert(rows.contains((f,PatternView::Constant(v))));
-        let k = cs.index_of((f,v));
-        assert(cs[k] == (f,v));
-        assert(names[k] == f);
-        let j = names.index_of(f);
-        assert(cs[j].0 == f);
-        names.to_set_ensures();
+        let f = rows[i].0;
+        assert(rows.contains((f, PatternView::Constant(v))));
+        lemma_constant_type(rule, f, v);
+        lemma_type_row(rule, rule_types(rule).index_of((f, value_ty(v))));
     }
+}
+
+pub proof fn lemma_order_type(rule: RuleView, f: FieldView)
+    requires rule_consistently_typed(rule), rule_orders(rule).contains(f),
+    ensures rule_ty(rule).contains_key(f), rule_ty(rule)[f] == Ty::Int,
+{
+    lemma_order_row(rule, f);
+    lemma_type_row(rule, rule_types(rule).index_of((f, Ty::Int)));
 }
 
 pub proof fn lemma_rule_types(rule: RuleView, g: TyMap)
     requires forall|i: int| 0 <= i < rule_occurrences(rule).len() ==>
         ((#[trigger] rule_occurrences(rule)[i]).1 matches PatternView::Constant(v) ==>
         g.contains_key(rule_occurrences(rule)[i].0) && g[rule_occurrences(rule)[i].0] == value_ty(v)),
+        forall|f: FieldView| #[trigger] rule_orders(rule).contains(f) ==> g.contains_key(f) && g[f] == Ty::Int,
     ensures rule_consistently_typed(rule), ty_le(rule_ty(rule), g),
 {
     let cs = rule_constants(rule);
+    let os = rule_orders(rule);
+    let ts = rule_types(rule);
     let rows = rule_occurrences(rule);
-    assert forall|k: int| 0 <= k < cs.len() implies g.contains_key((#[trigger] cs[k]).0)
-        && g[cs[k].0] == value_ty(cs[k].1) by {
-        let (f, v) = cs[k];
-        lemma_occurrence_constant(rows, f, v);
-        assert(cs.contains((f,v)));
-        let i = rows.index_of((f,PatternView::Constant(v)));
-        assert(rows[i] == (f,PatternView::Constant(v)));
+    assert forall|k: int| 0 <= k < ts.len() implies g.contains_key((#[trigger] ts[k]).0)
+        && g[ts[k].0] == ts[k].1 by {
+        if k < cs.len() {
+            let (f, v) = cs[k];
+            lemma_occurrence_constant(rows, f, v);
+            assert(cs.contains((f,v)));
+            let i = rows.index_of((f,PatternView::Constant(v)));
+            assert(rows[i] == (f,PatternView::Constant(v)));
+            assert(ts[k] == (f, value_ty(v)));
+        } else {
+            assert(ts[k] == (os[k - cs.len()], Ty::Int));
+            assert(os.contains(os[k - cs.len()]));
+        }
     }
-    let names = occurrence_names(cs);
+    let names = occurrence_names(ts);
     names.to_set_ensures();
     assert forall|f: FieldView| #[trigger] rule_ty(rule).contains_key(f) implies
         g.contains_key(f) && g[f] == rule_ty(rule)[f] by {
         let i = names.index_of(f);
         assert(names.contains(f));
-        assert(cs[i].0 == f);
+        assert(ts[i].0 == f);
     }
 }
 

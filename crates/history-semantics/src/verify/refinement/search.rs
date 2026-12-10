@@ -110,7 +110,7 @@ pub open spec fn paper_steps(d: NDomains, item: Item, atoms: Set<model::Primitiv
 /// `δ(q)`'s conditions by Theorem Symbolic derivative correctness, `thm:sderiv`).
 pub open spec fn atoms_complete(q: Regex<model::Test>, atoms: Set<model::Primitive>) -> bool {
     forall|theta: Subst, e1: EventView, e2: EventView, w: Seq<EventView>|
-        theta.len() <= history_syntax::MAX_ARITY
+        theta.len() <= history_syntax::MAX_ARITY && language::event_wf(theta, theta.len())
             && (forall|p: model::Primitive| atoms.contains(p) ==> #[trigger] model::primitive_holds(theta, p, e1) == model::primitive_holds(theta, p, e2))
             ==> (#[trigger] n_lang(theta, q, w.push(e1)) == #[trigger] n_lang(theta, q, w.push(e2)))
 }
@@ -118,15 +118,26 @@ pub open spec fn atoms_complete(q: Regex<model::Test>, atoms: Set<model::Primiti
 /// Component-locality of atoms (`sec:events`): a variable atom compares a component only with the
 /// candidate's value of the same component. The analyzer enforces it (`search.rs` `atom`).
 pub open spec fn atoms_local(atoms: Set<model::Primitive>) -> bool {
-    forall|c: Component, c2: Component| #[trigger] atoms.contains(model::Primitive::Eq(c, model::GTerm::Variable(c2))) ==> c2 == c
+    &&& forall|c: Component, c2: Component| #[trigger] atoms.contains(model::Primitive::Eq(c, model::GTerm::Variable(c2))) ==> c2 == c
+    &&& forall|c: Component, c2: Component| #[trigger] atoms.contains(model::Primitive::Gt(c, model::GTerm::Variable(c2))) ==> c2 == c
+}
+
+/// An order atom reads only a component with a declared finite domain (the derived analyzer's
+/// ordered codes), so the register it compares is pinned by `domain_pairs`.
+pub open spec fn atoms_ordered(d: NDomains, atoms: Set<model::Primitive>) -> bool {
+    forall|p: model::Primitive| #[trigger] atoms.contains(p) && p is Gt ==> n_domain(d, atom_field(p)) is Some
+}
+
+/// The candidate's value of `c` is compared with component `c` by some atom.
+pub open spec fn register_compared(atoms: Set<model::Primitive>, c: Component) -> bool {
+    atoms.contains(model::Primitive::Eq(c, model::GTerm::Variable(c)))
+        || atoms.contains(model::Primitive::Gt(c, model::GTerm::Variable(c)))
 }
 
 /// Every field and register read by an atom belongs to the event's arity.
 pub open spec fn atoms_bounded(atoms: Set<model::Primitive>, arity: nat) -> bool {
-    forall|p: model::Primitive| #[trigger] atoms.contains(p) ==> match p {
-        model::Primitive::Eq(c, model::GTerm::Constant(_) | model::GTerm::Absent) => c.0 < arity,
-        model::Primitive::Eq(c, model::GTerm::Variable(v)) => c.0 < arity && v.0 < arity,
-    }
+    forall|p: model::Primitive| #[trigger] atoms.contains(p) ==> atom_field(p).0 < arity
+        && (atom_term(p) matches model::GTerm::Variable(v) ==> v.0 < arity)
 }
 
 /// `Π` of the search: the paper's `Π_q` (`atom_pairs`), plus, for a register compared at a
@@ -134,7 +145,7 @@ pub open spec fn atoms_bounded(atoms: Set<model::Primitive>, arity: nat) -> bool
 /// `history-analysis/src/constraint.rs` does). Without declared domains it is `Π_q`.
 pub open spec fn domain_pairs(d: NDomains, atoms: Set<model::Primitive>) -> Pairs {
     finite_set(|p: (Component, nat)| atom_pairs(atoms).contains(p)
-        || (atoms.contains(model::Primitive::Eq(p.0, model::GTerm::Variable(p.0)))
+        || (register_compared(atoms, p.0)
             && match n_domain(d, p.0) { Some(values) => values.contains(p.1), None => false }))
 }
 
@@ -146,7 +157,7 @@ pub open spec fn stmt_successor_cases() -> bool {
     forall|d: NDomains, item: Item, atoms: Set<model::Primitive>, cases_split: Set<Constraint>,
         next: spec_fn(Assignment) -> Regex<model::Test>|
         satisfiable(d, item.constraint) && atoms_local(atoms) && atoms_complete(item.state, atoms)
-            && atoms_bounded(atoms, d.len())
+            && atoms_bounded(atoms, d.len()) && atoms_ordered(d, atoms)
             && split_ok(d, item.constraint, domain_pairs(d, atoms), cases_split)
             && (forall|alpha: Assignment| alpha.dom() == atoms ==> #[trigger] successor_ok(item.state, alpha, next(alpha)))
             ==> #[trigger] paper_steps(d, item, atoms, cases_split, next).finite()
@@ -437,10 +448,7 @@ pub proof fn theorem_search_terminates()
 }
 
 pub open spec fn atom_pair_image(p: model::Primitive) -> (Component, nat) {
-    match p {
-        model::Primitive::Eq(c, model::GTerm::Constant(v)) => (c, v),
-        model::Primitive::Eq(c, model::GTerm::Variable(_) | model::GTerm::Absent) => (c, 0),
-    }
+    (atom_field(p), match constant_atom(p) { Some(v) => v, None => 0 })
 }
 
 pub proof fn lemma_atom_pairs_members(atoms: Set<model::Primitive>)
@@ -455,9 +463,8 @@ pub proof fn lemma_atom_pairs_members(atoms: Set<model::Primitive>)
         atoms.contains(model::Primitive::Eq(p.0, model::GTerm::Variable(p.0)))
         && atom_has_code(atoms, p.0, p.1);
     assert forall|p: (Component, nat)| f(p) implies bound.contains(p) by {
-        let k = model::Primitive::Eq(p.0, model::GTerm::Constant(p.1));
-        let a = if atoms.contains(k) { k } else { model::Primitive::Eq(p.0, model::GTerm::Absent) };
-        assert(atoms.contains(a));
+        let a = choose|a: model::Primitive| #[trigger] atoms.contains(a) && atom_field(a) == p.0
+            && constant_atom(a) == Some(p.1);
         assert(atom_pair_image(a) == p);
     }
     lemma_set_new_bounded(f, bound);
@@ -504,7 +511,7 @@ pub proof fn lemma_domain_pair_bound(d: NDomains)
 pub proof fn lemma_domain_pairs_members(d: NDomains, atoms: Set<model::Primitive>)
     ensures forall|p: (Component, nat)| #[trigger] domain_pairs(d, atoms).contains(p)
         <==> (atom_pairs(atoms).contains(p)
-            || (atoms.contains(model::Primitive::Eq(p.0, model::GTerm::Variable(p.0)))
+            || (register_compared(atoms, p.0)
                 && match n_domain(d, p.0) {
                     Some(values) => values.contains(p.1), None => false,
                 })),
@@ -513,7 +520,7 @@ pub proof fn lemma_domain_pairs_members(d: NDomains, atoms: Set<model::Primitive
     lemma_domain_pair_bound(d);
     let bound = atom_pairs(atoms).to_iset().union(domain_pair_bound(d));
     let f = |p: (Component, nat)| atom_pairs(atoms).contains(p)
-        || (atoms.contains(model::Primitive::Eq(p.0, model::GTerm::Variable(p.0)))
+        || (register_compared(atoms, p.0)
             && match n_domain(d, p.0) { Some(values) => values.contains(p.1), None => false });
     assert forall|p: (Component, nat)| f(p) implies bound.contains(p) by {
         if !atom_pairs(atoms).contains(p) {
@@ -565,14 +572,14 @@ pub open spec fn field_realizes(d: NDomains, atoms: Set<model::Primitive>, alpha
     theta: Subst, e0: EventView, k: Component, v: nat) -> bool {
     &&& (n_domain(d, k) matches Some(values) ==> values.contains(v))
     &&& forall|p: model::Primitive| #[trigger] atoms.contains(p)
-        && (p matches model::Primitive::Eq(c, _) && c == k)
+        && atom_field(p) == k
         ==> alpha[p] == model::primitive_holds(theta, p, e0.update(k.0 as int, v))
 }
 
 pub proof fn lemma_transport_field(d: NDomains, atoms: Set<model::Primitive>, pi: Pairs,
     g: Constraint, alpha: Assignment, theta0: Subst, e0: EventView, theta: Subst,
     k: Component) -> (v: nat)
-    requires atoms_local(atoms), alpha.dom() == atoms, k.0 < d.len(),
+    requires atoms_local(atoms), atoms_ordered(d, atoms), alpha.dom() == atoms, k.0 < d.len(),
         pi == domain_pairs(d, atoms),
         forall|p: (Component, nat)| pi.contains(p) ==> #[trigger] decides(d, g, p.0, p.1),
         n_theta_ok(d, theta0), n_event_in(d, e0), sat_by(theta0, g), realizes(theta0, e0, alpha),
@@ -587,7 +594,7 @@ pub proof fn lemma_transport_field(d: NDomains, atoms: Set<model::Primitive>, pi
     let old = language::field_value(e0, k);
     let v;
     if n_domain(d, k) is Some {
-        if atoms.contains(reg) {
+        if register_compared(atoms, k) {
             let values = n_domain(d, k).unwrap();
             assert(values.contains(x0));
             assert(pi.contains((k, x0)));
@@ -612,9 +619,8 @@ pub proof fn lemma_transport_field(d: NDomains, atoms: Set<model::Primitive>, pi
         v = bound;
         assert(v != x);
         assert forall|c: nat| atom_has_code(atoms, k, c) implies v != c by {
-            let p = model::Primitive::Eq(k, model::GTerm::Constant(c));
-            let a = if atoms.contains(p) { p } else { model::Primitive::Eq(k, model::GTerm::Absent) };
-            assert(atoms.contains(a));
+            let a = choose|a: model::Primitive| #[trigger] atoms.contains(a) && atom_field(a) == k
+                && constant_atom(a) == Some(c);
             assert(atom_pair_image(a).1 == c);
             assert(codes.contains(c));
         }
@@ -622,12 +628,21 @@ pub proof fn lemma_transport_field(d: NDomains, atoms: Set<model::Primitive>, pi
     let event = e0.update(k.0 as int, v);
     assert(language::field_value(event, k) == v);
     assert forall|p: model::Primitive| #[trigger] atoms.contains(p)
-        && (p matches model::Primitive::Eq(c, _) && c == k)
+        && atom_field(p) == k
         implies alpha[p] == model::primitive_holds(theta, p, event) by {
         match p {
             model::Primitive::Eq(c, model::GTerm::Variable(c2)) => {
                 assert(c == k && c2 == k);
                 assert(p == reg);
+            },
+            model::Primitive::Gt(c, term) => {
+                assert(n_domain(d, k) is Some);
+                assert(v == old);
+                if let model::GTerm::Variable(c2) = term {
+                    assert(c2 == k);
+                    assert(register_compared(atoms, k));
+                    assert(x == x0);
+                }
             },
             model::Primitive::Eq(_, model::GTerm::Constant(_) | model::GTerm::Absent) => {
                 let code = atom_pair_image(p).1;
@@ -646,7 +661,7 @@ pub proof fn lemma_transport_field(d: NDomains, atoms: Set<model::Primitive>, pi
 
 pub proof fn lemma_transport_realizer(d: NDomains, item: Item, atoms: Set<model::Primitive>,
     pi: Pairs, cases_split: Set<Constraint>, c: Case, theta: Subst)
-    requires atoms_local(atoms), atoms_bounded(atoms, d.len()),
+    requires atoms_local(atoms), atoms_bounded(atoms, d.len()), atoms_ordered(d, atoms),
         split_ok(d, item.constraint, pi, cases_split),
         pi == domain_pairs(d, atoms),
         cases_split.contains(c.constraint), c.alpha.dom() == atoms,
@@ -679,14 +694,11 @@ pub proof fn lemma_transport_realizer(d: NDomains, item: Item, atoms: Set<model:
     assert(realizes(theta, e, c.alpha)) by {
         assert forall|p: model::Primitive| #[trigger] c.alpha.dom().contains(p)
             implies c.alpha[p] == model::primitive_holds(theta, p, e) by {
-            match p {
-                model::Primitive::Eq(k, term) => {
-                    assert(k.0 < d.len());
-                    assert(field_realizes(d, atoms, c.alpha, theta, e0, k, e[k.0 as int]));
-                    assert(c.alpha[p] == model::primitive_holds(theta, p,
-                        e0.update(k.0 as int, e[k.0 as int])));
-                },
-            }
+            let k = atom_field(p);
+            assert(k.0 < d.len());
+            assert(field_realizes(d, atoms, c.alpha, theta, e0, k, e[k.0 as int]));
+            assert(c.alpha[p] == model::primitive_holds(theta, p,
+                e0.update(k.0 as int, e[k.0 as int])));
         }
     }
 }
@@ -694,7 +706,7 @@ pub proof fn lemma_transport_realizer(d: NDomains, item: Item, atoms: Set<model:
 pub proof fn lemma_successor_cases_common(d: NDomains, item: Item,
     atoms: Set<model::Primitive>, pi: Pairs, cases_split: Set<Constraint>,
     next: spec_fn(Assignment) -> Regex<model::Test>)
-    requires atoms_local(atoms), atoms_bounded(atoms, d.len()),
+    requires atoms_local(atoms), atoms_bounded(atoms, d.len()), atoms_ordered(d, atoms),
         split_ok(d, item.constraint, pi, cases_split),
         pi == domain_pairs(d, atoms),
         forall|alpha: Assignment| alpha.dom() == atoms
@@ -761,7 +773,7 @@ pub proof fn theorem_successor_cases()
     assert forall|d: NDomains, item: Item, atoms: Set<model::Primitive>,
         cases_split: Set<Constraint>, next: spec_fn(Assignment) -> Regex<model::Test>|
         satisfiable(d, item.constraint) && atoms_local(atoms) && atoms_complete(item.state, atoms)
-        && atoms_bounded(atoms, d.len())
+        && atoms_bounded(atoms, d.len()) && atoms_ordered(d, atoms)
         && split_ok(d, item.constraint, domain_pairs(d, atoms), cases_split)
         && (forall|alpha: Assignment| alpha.dom() == atoms
             ==> #[trigger] successor_ok(item.state, alpha, next(alpha)))

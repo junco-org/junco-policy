@@ -115,21 +115,8 @@ pub enum Comparison {
     Eq,
     /// Accept unequal field values.
     Neq,
-}
-
-#[verus_verify]
-impl core::ops::Not for Comparison {
-    type Output = Self;
-
-    #[verus_spec(result => ensures result == match self {
-        Self::Eq => Self::Neq, Self::Neq => Self::Eq,
-    })]
-    fn not(self) -> Self::Output {
-        match self {
-            Self::Eq => Self::Neq,
-            Self::Neq => Self::Eq,
-        }
-    }
+    /// Accept an integer field value strictly greater than an integer operand.
+    Gt,
 }
 
 /// Predicate operand for a named field of one history record.
@@ -178,6 +165,8 @@ pub enum TestExpr {
     And(Vec<TestExpr>),
     /// Disjunction. Empty input is false.
     Or(Vec<TestExpr>),
+    /// Logical negation.
+    Not(Box<TestExpr>),
 }
 
 #[verus_verify]
@@ -217,6 +206,16 @@ impl TestExpr {
     })]
     pub fn or<I: IntoIterator<Item = TestExpr>>(tests: I) -> Self {
         Self::Or(Vec::from_iter(tests))
+    }
+
+    /// Negates a source predicate.
+    #[allow(
+        clippy::should_implement_trait,
+        reason = "a constructor beside `and` and `or`, not an operator on values"
+    )]
+    #[verus_spec(result => ensures result == Self::Not(Box::new(test)))]
+    pub fn not(test: TestExpr) -> Self {
+        Self::Not(Box::new(test))
     }
 }
 
@@ -405,20 +404,18 @@ impl Rule {
                         proof! { lemma_test_forest_append(tests@, children@); }
                         tests.append(&mut children);
                     }
+                    TestExpr::Not(child) => {
+                        proof_decl! { let ghost prefix = tests@; let ghost next = *child; }
+                        proof! { lemma_test_forest_append(tests@, seq![*child]); }
+                        tests.push(*child);
+                        proof! {
+                            assert(tests@ =~= prefix + seq![next]);
+                            assert(test_forest_nodes(tests@) == test_forest_nodes(prefix) + test_nodes(next));
+                        }
+                    }
                     TestExpr::True | TestExpr::False | TestExpr::Atom { .. } => {}
                 }
             }
         }
     }
-}
-
-#[cfg(verus_keep_ghost)]
-verus! {
-impl vstd::std_specs::ops::NotSpecImpl for Comparison {
-    open spec fn obeys_not_spec() -> bool { true }
-    open spec fn not_req(self) -> bool { true }
-    open spec fn not_spec(self) -> Self {
-        match self { Self::Eq => Self::Neq, Self::Neq => Self::Eq }
-    }
-}
 }

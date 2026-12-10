@@ -289,7 +289,7 @@ pub open spec fn item_literals(d: NDomains, atoms_of: spec_fn(Regex<model::Test>
 }
 
 pub open spec fn primitive_code(p: model::Primitive) -> nat {
-    match p { model::Primitive::Eq(_, model::GTerm::Constant(v)) => v, _ => 0 }
+    match super::encoding::constant_atom(p) { Some(v) => v, None => 0 }
 }
 
 pub proof fn lemma_atom_codes_finite(atoms: Set<model::Primitive>)
@@ -300,8 +300,8 @@ pub proof fn lemma_atom_codes_finite(atoms: Set<model::Primitive>)
     atoms.to_iset().lemma_map_finite(|p: model::Primitive| primitive_code(p));
     assert forall|v: nat| atom_codes(atoms).contains(v) implies img.contains(v) by {
         let c = choose|c: Component| #[trigger] super::encoding::atom_has_code(atoms, c, v);
-        let k = model::Primitive::Eq(c, model::GTerm::Constant(v));
-        let p = if atoms.contains(k) { k } else { model::Primitive::Eq(c, model::GTerm::Absent) };
+        let p = choose|p: model::Primitive| #[trigger] atoms.contains(p) && super::encoding::atom_field(p) == c
+            && super::encoding::constant_atom(p) == Some(v);
         assert(atoms.to_iset().contains(p));
         assert(primitive_code(p) == v);
     }

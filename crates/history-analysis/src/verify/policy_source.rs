@@ -21,6 +21,8 @@ pub(crate) open spec fn source_model_test(p: FlatPair<u64>, index: nat) -> model
             FlatTest::Bool(v) => if v { model::Test::True } else { model::Test::False },
             FlatTest::Atom { field, term, positive } =>
                 model::Test::Atom(model::Primitive::Eq(field, numeric::term_view(term)), positive),
+            FlatTest::Gt { field, term, positive } =>
+                model::Test::Atom(model::Primitive::Gt(field, numeric::term_view(term)), positive),
             FlatTest::And(cs) => model::Test::And(cs@.map(|i: int, child: u32|
                 if child < index { source_model_test(p, child as nat) } else { model::Test::False })),
             FlatTest::Or(cs) => model::Test::Or(cs@.map(|i: int, child: u32|
@@ -129,7 +131,7 @@ pub(crate) proof fn lemma_source_model_test(p: FlatPair<u64>, index: nat, theta:
                 assert(model::test_holds(theta, source_model_test(p, index), event)
                     == numeric::source_test(p, index, theta, event));
             },
-            FlatTest::Atom { .. } => {
+            FlatTest::Atom { .. } | FlatTest::Gt { .. } => {
                 assert(model::test_holds(theta, source_model_test(p, index), event)
                     == numeric::source_test(p, index, theta, event));
             },

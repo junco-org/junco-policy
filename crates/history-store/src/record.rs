@@ -170,8 +170,10 @@ impl State {
                 book: Seq::new(fields.capacity_spec(), |_: int| Seq::empty()) }),
     {
         let capacity = fields.capacity();
+        let bytes = ByteBook::new(capacity, Ghost(Seq::new(capacity as nat, |k: int| fields.fields()[k].1 == Some(Ty::Int))));
+        proof { bytes.lemma_int_ordered(capacity as nat, fields.fields()); }
         Self {
-            fields, bytes: ByteBook::new(capacity), next_history: 1,
+            fields, bytes, next_history: 1,
             #[cfg(verus_keep_ghost)] owner: Ghost(owner),
             #[cfg(verus_keep_ghost)] history_resources: Tracked(authority),
             #[cfg(verus_keep_ghost)] latest_history: Tracked(None),
@@ -573,9 +575,10 @@ impl Store {
             {
                 let ghost before = state.snapshot();
                 let (limits, world, numeric) = ctx;
-                let mut encoder = BorrowedEncoder::new(&mut state.bytes, numeric);
+                let mut encoder = BorrowedEncoder::new(&mut state.bytes, numeric, state.fields.entries());
                 let result = fields::encode_record(&state.fields, &mut encoder, record, limits, world);
                 encoder.finish();
+                proof { state.bytes.lemma_int_ordered(cap, state.fields.fields()); }
                 let ghost after = state.snapshot();
                 proof {
                     lemma_snapshot_extends_transitive(first, before, after);
@@ -624,10 +627,11 @@ impl Store {
                 let result = match flattened {
                     Err(e) => Err(e),
                     Ok(flat) => {
-                        let mut encoder = BorrowedEncoder::new(&mut state.bytes, numeric);
+                        let mut encoder = BorrowedEncoder::new(&mut state.bytes, numeric, state.fields.entries());
                         proof { assert(encoding::constants_in_domain(flat.source, language::value_domain())); }
                         let lowered = lower_flat(&flat.source, &mut encoder, limits, world);
                         encoder.finish();
+                        proof { state.bytes.lemma_int_ordered(cap, state.fields.fields()); }
                         match lowered {
                             Err(e) => Err(CompileError::Runtime(e)),
                             Ok(p) => {
@@ -814,6 +818,7 @@ pub mod verify {
     pub open spec fn snapshot_wf(s: Snapshot, cap: nat) -> bool {
         coord::registry_wf(s.fields, cap) && coord::registry_closed(s.fields, cap) && s.book.len() == cap
             && encoding::maps_wf(s.book, language::value_equality(), language::value_domain())
+            && language::int_ordered(s.fields, s.book)
     }
 
     pub open spec fn snapshot_extends(before: Snapshot, after: Snapshot) -> bool {
@@ -913,7 +918,8 @@ pub mod verify {
     }
     pub(super) open(super) spec fn state_wf(s: State) -> bool {
         registrations_wf(s) && coord::registry_wf(s.fields.fields(), s.fields.capacity_spec())
-            && s.bytes.wf(s.fields.capacity_spec()) && snapshot_wf(s.snapshot(), s.fields.capacity_spec())
+            && s.bytes.wf(s.fields.capacity_spec()) && s.bytes.typed(s.fields.fields())
+            && snapshot_wf(s.snapshot(), s.fields.capacity_spec())
     }
 
     pub(crate) uninterp spec fn mutex_valid(mutex: NativeRegistry, owner: u64, registry: vstd::resource::Loc, cap: nat) -> bool;

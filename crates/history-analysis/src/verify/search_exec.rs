@@ -577,18 +577,12 @@ pub(crate) proof fn lemma_emitted_steps(g: crate::constraint::Constraint,atoms: 
     hide(encoding::n_theta_ok);
     hide(encoding::n_event_in);
     let d = ndomains(universes);
-    let operands = choose|operands: crate::constraint::Operands|
-        crate::verify::operands_of(operands,atoms)
-        && crate::verify::shape_wf(g,operands,universes)
-        && crate::verify::constraint_views(crate::verify::group_constraints(groups))
-            == crate::verify::split_views(g,operands,universes)
-        && forall|b: int| 0 <= b < groups.len() ==> crate::verify::constraint_wf(groups[b].0)
-            && groups[b].0@.len() == universes@.len()
-            && crate::verify::letter_views(groups[b].1@)
-                == crate::verify::letters_views(groups[b].0,operands,universes);
+    let (ext,operands) = choose|ext: Seq<Atom>,operands: crate::constraint::Operands|
+        crate::verify::steps_witness(g,atoms,universes,groups,ext,operands);
+    crate::verify::lemma_extension_ready(atoms,universes,ext,operands);
     let splits = crate::verify::split_views(g,operands,universes).map(
         |v: implementation::ConstraintView| implementation::constraint_of(v));
-    crate::verify::lemma_split_views_ok(g,operands,universes,atoms);
+    crate::verify::lemma_split_views_ok(g,operands,universes,ext);
     crate::verify::lemma_group_constraints(groups);
     assert forall|c: paper::Case| emitted_cases(records).contains(c) implies {
         inclusion::satisfiable(d,c.constraint) && inclusion::entails(d,c.constraint,implementation::constraint_of(g@))
@@ -600,14 +594,16 @@ pub(crate) proof fn lemma_emitted_steps(g: crate::constraint::Constraint,atoms: 
         let n = choose|n: int| 0 <= n < records.len() && records[n].case == c;
         let b = records[n].group; let j = records[n].letter;
         assert(emitted_valid(groups,atoms,records[n]));
-        assert(groups[b].1@.to_set().contains(groups[b].1@[j]));
-        assert(crate::verify::letter_views(groups[b].1@).contains(groups[b].1@[j]@));
+        crate::verify::lemma_witness_group(g,atoms,universes,groups,ext,operands,b);
         assert(crate::verify::split_views(g,operands,universes).contains(groups[b].0@));
         crate::verify::lemma_split_options_sound(g,operands,universes,groups[b].0@);
         crate::verify::lemma_refined_letters_ready(g,operands,universes,groups[b].0);
         assert forall|theta: Subst| encoding::n_theta_ok(d,theta) && inclusion::sat_by(theta,c.constraint)
             implies exists|e: EventView| encoding::n_event_in(d,e) && paper::realizes(theta,e,c.alpha) by {
-            crate::verify::lemma_letters_realize(groups[b].0,operands,atoms,universes,groups[b].1@[j]@,theta);
+            crate::verify::lemma_letters_realize(groups[b].0,operands,ext,universes,groups[b].1@[j]@,theta);
+            let e = choose|e: EventView| encoding::n_event_in(d,e)
+                && paper::realizes(theta,e,implementation::letter_assignment(groups[b].1@[j]@,atom_set(ext)));
+            crate::verify::lemma_realizes_restrict(theta,e,groups[b].1@[j]@,atom_set(ext),atom_set(atoms));
         }
     }
     assert forall|theta: Subst,e: EventView| encoding::n_theta_ok(d,theta)
@@ -620,9 +616,9 @@ pub(crate) proof fn lemma_emitted_steps(g: crate::constraint::Constraint,atoms: 
                 && implementation::constraint_of(view) == gamma;
         let b = choose|b: int| 0 <= b < groups.len() && groups[b].0@ == view;
         crate::verify::lemma_refined_letters_ready(g,operands,universes,groups[b].0);
-        let l = crate::verify::lemma_letters_complete(groups[b].0,operands,atoms,universes,theta,e);
-        let concrete = choose|concrete: Letter| groups[b].1@.to_set().contains(concrete) && concrete@ == l;
-        let j = choose|j: int| 0 <= j < groups[b].1@.len() && groups[b].1@[j] == concrete;
+        let l = crate::verify::lemma_letters_complete(groups[b].0,operands,ext,universes,theta,e);
+        crate::verify::lemma_realizes_restrict(theta,e,l,atom_set(ext),atom_set(atoms));
+        let j = crate::verify::lemma_witness_letter(g,atoms,universes,groups,ext,operands,b,l);
         lemma_coordinate(groups,b,j);
         let n = choose|n: int| 0 <= n < records.len() && records[n].group == b && records[n].letter == j;
         lemma_emitted_member(records,records[n].case);
@@ -703,16 +699,8 @@ pub(crate) proof fn lemma_emitted_literals(g: crate::constraint::Constraint,atom
             || match encoding::n_domain(ndomains(universes),l.component) {
                 Some(values) => values.contains(l.value),None => false },
 {
-    let operands = choose|operands: crate::constraint::Operands|
-        crate::verify::operands_of(operands,atoms)
-        && crate::verify::shape_wf(g,operands,universes)
-        && crate::verify::constraint_views(crate::verify::group_constraints(groups))
-            == crate::verify::split_views(g,operands,universes)
-        && forall|b: int| 0 <= b < groups.len() ==> crate::verify::constraint_wf(groups[b].0)
-            && groups[b].0@.len() == universes@.len()
-            && crate::verify::letter_views(groups[b].1@)
-                == crate::verify::letters_views(groups[b].0,operands,universes);
-    crate::verify::lemma_operand_atoms(operands,atoms);
+    let (ext,operands) = choose|ext: Seq<Atom>,operands: crate::constraint::Operands|
+        crate::verify::steps_witness(g,atoms,universes,groups,ext,operands);
     crate::verify::lemma_group_constraints(groups);
     crate::verify::lemma_register_product_members(crate::verify::split_axes(g,operands,universes));
     assert forall|c: paper::Case,l: inclusion::Literal|
@@ -734,9 +722,10 @@ pub(crate) proof fn lemma_emitted_literals(g: crate::constraint::Constraint,atom
             operands.register[k],crate::verify::codes(operands.constants[k].view()),
             crate::verify::domain_view(universes[k]),l.equal,l.value);
         if crate::verify::codes(operands.constants[k].view()).contains(l.value) {
-            assert(atom_set(atoms).contains(model::Primitive::Eq(l.component,model::GTerm::Constant(l.value))));
-            assert(encoding::atom_has_code(atom_set(atoms), l.component, l.value));
-            assert(finiteness::atom_codes(atom_set(atoms)).contains(l.value));
+            crate::verify::lemma_extension_codes(atoms,universes,ext,operands,l.component,l.value);
+            if encoding::atom_has_code(atom_set(atoms), l.component, l.value) {
+                assert(finiteness::atom_codes(atom_set(atoms)).contains(l.value));
+            }
         }
     }
 }
@@ -1015,6 +1004,7 @@ pub(crate) proof fn lemma_generated_letter_coherent(g: crate::constraint::Constr
     operands: crate::constraint::Operands,atoms: Seq<Atom>,universes: Universes,
     l: implementation::LetterView)
     requires atoms_wf(atoms,universes@.len()),crate::verify::operands_of(operands,atoms),
+        crate::verify::atoms_eq_closed(atoms),crate::verify::ordered_ready(operands,atoms,universes),
         crate::verify::letters_ready(g@,operands,universes),
         crate::verify::shape_wf(g,operands,universes),
         crate::verify::letters_views(g,operands,universes).contains(l),
@@ -1022,13 +1012,30 @@ pub(crate) proof fn lemma_generated_letter_coherent(g: crate::constraint::Constr
 {
     crate::verify::lemma_letters_members(g,operands,universes);
     crate::verify::lemma_operand_atoms(operands,atoms);
-    assert forall|p: model::Primitive| atom_set(atoms).contains(p) implies match p {
-        model::Primitive::Eq(c,model::GTerm::Variable(c2)) => c == c2 && c.0 < g@.len(),
-        model::Primitive::Eq(c,model::GTerm::Constant(_)) => c.0 < g@.len(),
-        model::Primitive::Eq(_,model::GTerm::Absent) => false,
-    } by {
+    assert forall|p: model::Primitive| atom_set(atoms).contains(p) implies encoding::atom_field(p).0 < g@.len()
+        && match encoding::atom_term(p) {
+            model::GTerm::Variable(c2) => encoding::atom_field(p) == c2,
+            model::GTerm::Constant(_) => true,
+            model::GTerm::Absent => false,
+        } by {
         let a = choose|a: Atom| atoms.to_set().contains(a) && a@ == p;
         let i = choose|i: int| 0 <= i < atoms.len() && atoms[i] == a;
+    }
+    assert forall|p: model::Primitive| #[trigger] atom_set(atoms).contains(p) && p is Gt implies
+        (implementation::letter_class(l,encoding::atom_field(p)) matches Some(implementation::ClassView::Constant(_)))
+        && (encoding::atom_term(p) is Variable ==>
+            implementation::letter_register(l,encoding::atom_field(p)) is Constant) by {
+        let a = choose|a: Atom| atoms.to_set().contains(a) && a@ == p;
+        let i = choose|i: int| 0 <= i < atoms.len() && atoms[i] == a;
+        let c = encoding::atom_field(p);
+        let k = atoms[i].component as int;
+        assert(atoms[i].greater && c.0 as int == k);
+        let r = implementation::register_of(g@,c);
+        let names = crate::verify::codes(operands.constants[k].view());
+        crate::verify::lemma_class_options_members(r,operands.register[k],names,universes[k],implementation::letter_class(l,c));
+        assert(crate::verify::field_ready(g@[k],operands.register[k],names,crate::verify::domain_view(universes[k])));
+        assert(implementation::letter_register(l,c) == crate::verify::register_class(r));
+        if let crate::constraint::Operand::Register = atoms[i].operand { assert(operands.register[k]); }
     }
     assert forall|c: history_syntax::syntax::Component| #![trigger implementation::letter_register(l,c)] c.0 < g@.len() implies match implementation::letter_register(l,c) {
         implementation::ClassView::Constant(v) => implementation::register_of(g@,c) == implementation::RegisterView::Equals(v),
@@ -1160,10 +1167,10 @@ pub(crate) open spec fn letter_numeric_codes(v: Seq<Set<nat>>,u: Universes,
     &&& forall|c: history_syntax::syntax::Component| #![trigger implementation::letter_register(l,c)]
         c.0 < v.len() ==> (implementation::letter_register(l,c) matches implementation::ClassView::Constant(code)
             ==> v[crate::verify::component_index(c) as int].contains(code))
-    &&& forall|p: model::Primitive| atoms.contains(p) ==> match p {
-        model::Primitive::Eq(c,model::GTerm::Constant(code)) => v[crate::verify::component_index(c) as int].contains(code),
-        model::Primitive::Eq(_,model::GTerm::Absent) => false,
-        _ => true,
+    &&& forall|p: model::Primitive| atoms.contains(p) ==> match encoding::atom_term(p) {
+        model::GTerm::Constant(code) => v[crate::verify::component_index(encoding::atom_field(p)) as int].contains(code),
+        model::GTerm::Absent => false,
+        model::GTerm::Variable(_) => true,
     }
 }
 
@@ -1178,7 +1185,7 @@ pub(crate) proof fn lemma_letter_payload(constants: crate::analyzer::Constants,
 {}
 
 pub(crate) open spec fn atom_valid(p: junco_core::kernel::Primitive) -> bool {
-    match p { junco_core::kernel::Primitive::Eq { field,term } => match term {
+    match p { junco_core::kernel::Primitive::Eq { field,term } | junco_core::kernel::Primitive::Gt { field,term } => match term {
         junco_core::kernel::Term::Constant(code) => code <= u32::MAX as u64,
         junco_core::kernel::Term::Variable(component) => component == field,
         junco_core::kernel::Term::Absent => false,
@@ -1203,6 +1210,7 @@ pub(crate) open spec fn vocabulary_wf(s: Search<'_>, v: Seq<Set<nat>>) -> bool {
             && (facade::primitives_search_safe(symbolic::regex_primitives(s.start@.state))
                 ==> facade::residual_search_safe(*s.language,q))
             && paper::atoms_bounded(facade::residual_primitives(*s.language,q),v.len())
+            && paper::atoms_ordered(ndomains(*s.universes),facade::residual_primitives(*s.language,q))
             && forall|c: history_syntax::syntax::Component| c.0 < v.len() ==>
                 facade::residual_codes(*s.language,q,c).subset_of(v[crate::verify::component_index(c) as int])
     }
@@ -1391,6 +1399,7 @@ pub(crate) proof fn lemma_vocabulary_frame(a: Search<'_>,b: Search<'_>,v: Seq<Se
             && (facade::primitives_search_safe(symbolic::regex_primitives(b.start@.state))
                 ==> facade::residual_search_safe(*b.language,q))
             && paper::atoms_bounded(facade::residual_primitives(*b.language,q),v.len())
+            && paper::atoms_ordered(ndomains(*b.universes),facade::residual_primitives(*b.language,q))
             && forall|c: history_syntax::syntax::Component| c.0 < v.len() ==>
                 facade::residual_codes(*b.language,q,c).subset_of(v[crate::verify::component_index(c) as int])
     } by {
@@ -1479,13 +1488,10 @@ pub(crate) proof fn lemma_group_vocabulary(g: crate::constraint::Constraint,atom
         atoms_in_vocabulary(atoms,v),forall|k: int| 0 <= k < v.len() ==> domain_values(u[k]).subset_of(v[k]),
     ensures forall|b: int| 0 <= b < groups.len() ==> constraint_in_vocabulary(groups[b].0@,v),
 {
-    let o = choose|o: crate::constraint::Operands| crate::verify::operands_of(o,atoms)
-        && crate::verify::shape_wf(g,o,u)
-        && crate::verify::constraint_views(crate::verify::group_constraints(groups)) == crate::verify::split_views(g,o,u)
-        && forall|b: int| 0 <= b < groups.len() ==> crate::verify::constraint_wf(groups[b].0)
-            && groups[b].0@.len() == u@.len()
-            && crate::verify::letter_views(groups[b].1@) == crate::verify::letters_views(groups[b].0,o,u);
-    lemma_operand_vocabulary(o,atoms,v);
+    let (ext,o) = choose|ext: Seq<Atom>,o: crate::constraint::Operands|
+        crate::verify::steps_witness(g,atoms,u,groups,ext,o);
+    lemma_extension_vocabulary(atoms,u,ext,v);
+    lemma_operand_vocabulary(o,ext,v);
     crate::verify::lemma_group_constraints(groups);
     assert forall|b: int| 0 <= b < groups.len() implies constraint_in_vocabulary(groups[b].0@,v) by {
         crate::verify::lemma_constraint_view_at(crate::verify::group_constraints(groups),b);
@@ -1691,21 +1697,54 @@ pub(crate) proof fn lemma_numeric_letter(g: crate::constraint::Constraint,o: cra
             implementation::RegisterView::Equals(_) => {},implementation::RegisterView::Differs(_) => {},
         }
     }
-    assert forall|p: model::Primitive| atom_set(atoms).contains(p) implies match p {
-        model::Primitive::Eq(c,model::GTerm::Constant(code)) => v[crate::verify::component_index(c) as int].contains(code),
-        model::Primitive::Eq(_,model::GTerm::Absent) => false,
-        _ => true,
-    } by {
+    assert forall|p: model::Primitive| atom_set(atoms).contains(p) implies
+        encoding::atom_field(p).0 < v.len()
+        && (encoding::atom_term(p) matches model::GTerm::Variable(r) ==> r.0 < v.len())
+        && match encoding::atom_term(p) {
+            model::GTerm::Constant(code) => v[crate::verify::component_index(encoding::atom_field(p)) as int].contains(code),
+            model::GTerm::Absent => false,
+            model::GTerm::Variable(_) => true,
+        } by {
         let a = choose|a: Atom| atoms.to_set().contains(a) && a@ == p;
         let i = choose|i: int| 0 <= i < atoms.len() && atoms[i] == a;
     }
-    assert forall|p: model::Primitive| atom_set(atoms).contains(p) implies match p {
-        model::Primitive::Eq(c,model::GTerm::Constant(_)) => c.0 < v.len(),
-        model::Primitive::Eq(c,model::GTerm::Variable(r)) => c.0 < v.len() && r.0 < v.len(),
-        model::Primitive::Eq(c,model::GTerm::Absent) => c.0 < v.len(),
-    } by {
-        let a = choose|a: Atom| atoms.to_set().contains(a) && a@ == p;
-        let i = choose|i: int| 0 <= i < atoms.len() && atoms[i] == a;
+}
+
+/// Letter codes stay in the vocabulary on fewer atoms.
+pub(crate) proof fn lemma_numeric_codes_restrict(v: Seq<Set<nat>>,u: Universes,l: implementation::LetterView,
+    a: Set<model::Primitive>,b: Set<model::Primitive>)
+    requires letter_numeric_codes(v,u,l,a),b.subset_of(a),
+    ensures letter_numeric_codes(v,u,l,b),
+{
+    assert forall|p: model::Primitive| #[trigger] b.contains(p) implies a.contains(p) by {}
+}
+
+/// The extended atoms stay in the vocabulary: their constants are source constants or universe values.
+pub(crate) proof fn lemma_extension_vocabulary(atoms: Seq<Atom>,u: Universes,ext: Seq<Atom>,v: Seq<Set<nat>>)
+    requires crate::verify::ordered_extension(atoms,u,ext),atoms_wf(ext,u@.len()),u@.len() == v.len(),
+        atoms_in_vocabulary(atoms,v),forall|k: int| 0 <= k < v.len() ==> domain_values(u[k]).subset_of(v[k]),
+    ensures atoms_in_vocabulary(ext,v),
+{
+    assert forall|i: int| #![trigger ext[i]] 0 <= i < ext.len() implies ext[i].component < v.len()
+        && match ext[i].operand { crate::constraint::Operand::Constant(code) =>
+            v[ext[i].component as int].contains(code as nat),_ => true } by {
+        if i < atoms.len() {
+            assert(ext.subrange(0,atoms.len() as int)[i] == ext[i]);
+            assert(atoms[i] == ext[i]);
+        } else {
+            let a = Atom { component: ext[i].component,operand: ext[i].operand,greater: true };
+            if atoms.contains(a) {
+                let j = choose|j: int| 0 <= j < atoms.len() && atoms[j] == a;
+                assert(atoms[j] == a);
+            } else if let crate::constraint::Operand::Constant(code) = ext[i].operand {
+                let k = ext[i].component as int;
+                assert(crate::verify::universe_has(u[k],code));
+                let values = u[k]->Some_0;
+                crate::verify::lemma_codes((*values)@);
+                let y = choose|y: int| 0 <= y < (*values)@.len() && (*values)@[y] == code;
+                assert(domain_values(u[k]).contains(code as nat));
+            }
+        }
     }
 }
 
@@ -1719,22 +1758,22 @@ pub(crate) proof fn lemma_generated_edge(g: crate::constraint::Constraint,atoms:
         crate::verify::reconstruction::letter_coherent(groups[b].0@,groups[b].1@[j]@,atom_set(atoms)),
         letter_numeric_codes(v,u,groups[b].1@[j]@,atom_set(atoms)),
 {
-    let o = choose|o: crate::constraint::Operands| crate::verify::operands_of(o,atoms)
-        && crate::verify::shape_wf(g,o,u)
-        && crate::verify::constraint_views(crate::verify::group_constraints(groups)) == crate::verify::split_views(g,o,u)
-        && forall|b: int| 0 <= b < groups.len() ==> crate::verify::constraint_wf(groups[b].0)
-            && groups[b].0@.len() == u@.len()
-            && crate::verify::letter_views(groups[b].1@) == crate::verify::letters_views(groups[b].0,o,u);
+    let (ext,o) = choose|ext: Seq<Atom>,o: crate::constraint::Operands|
+        crate::verify::steps_witness(g,atoms,u,groups,ext,o);
+    crate::verify::lemma_extension_ready(atoms,u,ext,o);
+    lemma_extension_vocabulary(atoms,u,ext,v);
     crate::verify::lemma_constraint_view_at(crate::verify::group_constraints(groups),b);
     crate::verify::lemma_group_constraints(groups);
     lemma_refined_strengthens(g,o,u,groups[b].0@);
-    lemma_operand_vocabulary(o,atoms,v);lemma_refined_vocabulary(g,o,u,v,groups[b].0@);
+    lemma_operand_vocabulary(o,ext,v);lemma_refined_vocabulary(g,o,u,v,groups[b].0@);
     crate::verify::lemma_split_options_sound(g,o,u,groups[b].0@);
     crate::verify::lemma_refined_letters_ready(g,o,u,groups[b].0);
-    assert(groups[b].1@.to_set().contains(groups[b].1@[j]));
+    crate::verify::lemma_witness_group(g,atoms,u,groups,ext,o,b);
     assert(crate::verify::letters_views(groups[b].0,o,u).contains(groups[b].1@[j]@));
-    lemma_generated_letter_coherent(groups[b].0,o,atoms,u,groups[b].1@[j]@);
-    lemma_numeric_letter(groups[b].0,o,atoms,u,v,groups[b].1@[j]@);
+    lemma_generated_letter_coherent(groups[b].0,o,ext,u,groups[b].1@[j]@);
+    crate::verify::reconstruction::lemma_letter_coherent_restrict(groups[b].0@,groups[b].1@[j]@,atom_set(ext),atom_set(atoms));
+    lemma_numeric_letter(groups[b].0,o,ext,u,v,groups[b].1@[j]@);
+    lemma_numeric_codes_restrict(v,u,groups[b].1@[j]@,atom_set(ext),atom_set(atoms));
 }
 
 pub(crate) proof fn lemma_chain_ready(s: Search<'_>,j: int,final_constraint: implementation::ConstraintView)

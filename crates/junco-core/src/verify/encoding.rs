@@ -29,6 +29,8 @@ pub open spec fn word_representation(word: Seq<Seq<u64>>, numeric: Seq<EventView
 }
 
 pub type Equality<C> = spec_fn(Component, C, C) -> bool;
+/// Strict order `gt(k, a, b)`: `a > b` at coordinate `k`.
+pub type Order<C> = spec_fn(Component, C, C) -> bool;
 pub type Domain<C> = spec_fn(Component, C) -> bool;
 /// One finite sequence of representatives per policy coordinate.
 pub type Codebook<C> = Seq<Seq<(C, u64)>>;
@@ -45,6 +47,26 @@ pub open spec fn equality_laws<C>(eq: Equality<C>, domain: Domain<C>) -> bool {
         domain(f, a) && domain(f, b) && domain(f, c)
             && #[trigger] eq(f, a, b) && #[trigger] eq(f, b, c)
         ==> eq(f, a, c))
+}
+
+/// Ids at coordinate `k` are ordered as their representatives.
+pub open spec fn ordered_at<C>(maps: Codebook<C>, gt: Order<C>, k: int) -> bool {
+    forall|i: int, j: int| 0 <= i < maps[k].len() && 0 <= j < maps[k].len() ==>
+        #[trigger] gt(field_at(k), maps[k][i].0, maps[k][j].0) == (maps[k][i].1 > maps[k][j].1)
+}
+
+/// The order respects equality.
+pub open spec fn order_laws<C>(eq: Equality<C>, gt: Order<C>) -> bool {
+    forall|k: Component, a: C, a2: C, b: C, b2: C| #[trigger] eq(k, a, a2) && #[trigger] eq(k, b, b2)
+        ==> gt(k, a, b) == gt(k, a2, b2)
+}
+
+/// Every coordinate a `Gt` node compares has an ordered codebook.
+pub open spec fn orders_encoded<C>(source: FlatPair<C>, maps: Codebook<C>, gt: Order<C>) -> bool {
+    forall|i: int| 0 <= i < source.tests@.len() ==> match #[trigger] source.tests@[i] {
+        FlatTest::Gt { field, .. } => ordered_at(maps, gt, field_index(field)),
+        _ => true,
+    }
 }
 
 pub open spec fn encoded<C>(maps: Codebook<C>, eq: Equality<C>, field: Component, value: C, id: u64) -> bool {
@@ -97,7 +119,8 @@ pub open spec fn head_constant_of<C>(head: FlatHead<C>, field: Component) -> spe
 /// The constant a test atom may intern.
 pub open spec fn test_constant_of<C>(test: FlatTest<C>) -> spec_fn(Component, C) -> bool {
     |f: Component, v: C| match test {
-        FlatTest::Atom { field, term: FlatTerm::Constant(value), .. } => f == field && v == value,
+        FlatTest::Atom { field, term: FlatTerm::Constant(value), .. }
+        | FlatTest::Gt { field, term: FlatTerm::Constant(value), .. } => f == field && v == value,
         _ => false,
     }
 }
@@ -107,7 +130,8 @@ pub open spec fn source_constant<C>(source: FlatPair<C>, field: Component, value
     (exists|i: int| 0 <= i < source.head@.len() && field_at(i) == field
         && (#[trigger] source.head@[i]) == FlatHead::Constant(value))
     || (exists|i: int| 0 <= i < source.tests@.len() && match #[trigger] source.tests@[i] {
-        FlatTest::Atom { field: f, term: FlatTerm::Constant(v), .. } => f == field && v == value,
+        FlatTest::Atom { field: f, term: FlatTerm::Constant(v), .. }
+        | FlatTest::Gt { field: f, term: FlatTerm::Constant(v), .. } => f == field && v == value,
         _ => false,
     })
 }
@@ -135,7 +159,8 @@ pub proof fn lemma_test_source_constant<C>(source: FlatPair<C>, i: int)
     assert forall|f: Component, v: C| #[trigger] test_constant_of(source.tests@[i])(f, v)
         implies source_constants(source)(f, v) by {
         assert(match source.tests@[i] {
-            FlatTest::Atom { field: f2, term: FlatTerm::Constant(v2), .. } => f2 == f && v2 == v,
+            FlatTest::Atom { field: f2, term: FlatTerm::Constant(v2), .. }
+            | FlatTest::Gt { field: f2, term: FlatTerm::Constant(v2), .. } => f2 == f && v2 == v,
             _ => false,
         });
     }
@@ -208,6 +233,25 @@ pub proof fn lemma_encoded_equality<C>(
     }
 }
 
+/// Encoded values compare as their ids at an ordered coordinate.
+pub proof fn lemma_encoded_order<C>(
+    maps: Codebook<C>, eq: Equality<C>, gt: Order<C>, field: Component,
+    left: C, right: C, left_id: u64, right_id: u64,
+)
+    requires order_laws(eq, gt), ordered_at(maps, gt, field_index(field)),
+        encoded(maps, eq, field, left, left_id), encoded(maps, eq, field, right, right_id),
+    ensures gt(field, left, right) == (left_id > right_id),
+{
+    let f = field_index(field);
+    assert(field_at(f) == field);
+    let i = choose|i: int| 0 <= i < maps[f].len() && maps[f][i].1 == left_id
+        && eq(field, left, maps[f][i].0);
+    let j = choose|j: int| 0 <= j < maps[f].len() && maps[f][j].1 == right_id
+        && eq(field, right, maps[f][j].0);
+    assert(gt(field, left, right) == gt(field, maps[f][i].0, maps[f][j].0));
+    assert(gt(field_at(f), maps[f][i].0, maps[f][j].0) == (maps[f][i].1 > maps[f][j].1));
+}
+
 pub open spec fn head_shape<C>(source: FlatHead<C>, target: FlatHead<u64>) -> bool {
     match (source, target) {
         (FlatHead::Any, FlatHead::Any) | (FlatHead::Bind, FlatHead::Bind)
@@ -229,7 +273,9 @@ pub open spec fn test_shape<C>(source: FlatTest<C>, target: FlatTest<u64>) -> bo
     match (source, target) {
         (FlatTest::Bool(a), FlatTest::Bool(b)) => a == b,
         (FlatTest::Atom { field: a, term: x, positive: p },
-         FlatTest::Atom { field: b, term: y, positive: q }) => a == b && p == q && match (x, y) {
+         FlatTest::Atom { field: b, term: y, positive: q })
+        | (FlatTest::Gt { field: a, term: x, positive: p },
+         FlatTest::Gt { field: b, term: y, positive: q }) => a == b && p == q && match (x, y) {
             (FlatTerm::Constant(_), FlatTerm::Constant(_)) => true,
             (FlatTerm::Variable(i), FlatTerm::Variable(j)) => i == j,
             (FlatTerm::Absent, FlatTerm::Absent) => true,
@@ -243,7 +289,9 @@ pub open spec fn test_shape<C>(source: FlatTest<C>, target: FlatTest<u64>) -> bo
 pub open spec fn test_encoded<C>(source: FlatTest<C>, target: FlatTest<u64>, maps: Codebook<C>, eq: Equality<C>) -> bool {
     test_shape(source, target) && match (source, target) {
         (FlatTest::Atom { field, term: FlatTerm::Constant(value), .. },
-         FlatTest::Atom { term: FlatTerm::Constant(id), .. }) => encoded(maps, eq, field, value, id),
+         FlatTest::Atom { term: FlatTerm::Constant(id), .. })
+        | (FlatTest::Gt { field, term: FlatTerm::Constant(value), .. },
+         FlatTest::Gt { term: FlatTerm::Constant(id), .. }) => encoded(maps, eq, field, value, id),
         _ => true,
     }
 }
@@ -279,7 +327,8 @@ pub proof fn lemma_topology_wf<C>(source: FlatPair<C>, target: FlatPair<u64>)
 {
     assert forall|i: int| 0 <= i < target.tests@.len() implies
         crate::flat::verify::test_wf(target.head@, target.tests@[i], i as nat) by {
-        if let FlatTest::Atom { field, term: FlatTerm::Variable(_), .. } = target.tests@[i] {
+        if let FlatTest::Atom { field, term: FlatTerm::Variable(_), .. }
+            | FlatTest::Gt { field, term: FlatTerm::Variable(_), .. } = target.tests@[i] {
             let f = field_index(field);
             assert(source.head@[f] is Bind);
             assert(target.head@[f] is Bind);
@@ -340,7 +389,8 @@ pub open spec fn head_in_domain<C>(head: FlatHead<C>, field: Component, domain: 
 
 pub open spec fn test_in_domain<C>(test: FlatTest<C>, domain: Domain<C>) -> bool {
     match test {
-        FlatTest::Atom { field, term: FlatTerm::Constant(value), .. } => domain(field, value), _ => true,
+        FlatTest::Atom { field, term: FlatTerm::Constant(value), .. }
+        | FlatTest::Gt { field, term: FlatTerm::Constant(value), .. } => domain(field, value), _ => true,
     }
 }
 
@@ -350,6 +400,8 @@ pub open spec fn constants_in_domain<C>(source: FlatPair<C>, domain: Domain<C>) 
 }
 
 pub open spec fn numeric_equality() -> Equality<u64> { |_: Component, a: u64, b: u64| a == b }
+
+pub open spec fn numeric_order() -> Order<u64> { |_: Component, a: u64, b: u64| a > b }
 
 pub proof fn lemma_head_preservation<C>(source: FlatPair<C>, target: FlatPair<u64>,
     maps: Codebook<C>, eq: Equality<C>, domain: Domain<C>, request: Seq<C>, numeric: Seq<u64>)
@@ -418,14 +470,15 @@ pub proof fn lemma_partition_lift<A, B>(source: Seq<A>, target: Seq<B>, parts: S
 }
 
 pub proof fn lemma_test_preservation<C>(source: FlatPair<C>, target: FlatPair<u64>, id: nat,
-    maps: Codebook<C>, eq: Equality<C>, domain: Domain<C>, request: Seq<C>, numeric_request: Seq<u64>,
+    maps: Codebook<C>, eq: Equality<C>, gt: Order<C>, domain: Domain<C>, request: Seq<C>, numeric_request: Seq<u64>,
     event: Seq<C>, numeric_event: Seq<u64>)
     requires crate::flat::verify::structural_wf(source), lowering(source, target, maps, eq),
         id < source.tests@.len(), maps_wf(maps, eq, domain), constants_in_domain(source, domain),
+        order_laws(eq, gt), orders_encoded(source, maps, gt),
         event_encoded(maps, eq, domain, request, numeric_request),
         event_encoded(maps, eq, domain, event, numeric_event),
-    ensures crate::flat::verify::test_sem(source.tests@, id, request, event, eq, None)
-        == crate::flat::verify::test_sem(target.tests@, id, numeric_request, numeric_event, numeric_equality(), Some(0u64)),
+    ensures crate::flat::verify::test_sem(source.tests@, id, request, event, eq, gt, None)
+        == crate::flat::verify::test_sem(target.tests@, id, numeric_request, numeric_event, numeric_equality(), numeric_order(), Some(0u64)),
     decreases id,
 {
     match (source.tests@[id as int], target.tests@[id as int]) {
@@ -452,11 +505,27 @@ pub proof fn lemma_test_preservation<C>(source: FlatPair<C>, target: FlatPair<u6
                 assert(encoded(maps, eq, field, event[f], numeric_event[f]));
             }
         },
+        (FlatTest::Gt { field, term: FlatTerm::Constant(value), .. },
+         FlatTest::Gt { term: FlatTerm::Constant(value_id), .. }) => {
+            let f = field_index(field);
+            assert(field_at(f) == field);
+            if f < event.len() {
+                lemma_encoded_order(maps, eq, gt, field, event[f], value, numeric_event[f], value_id);
+            }
+        },
+        (FlatTest::Gt { field, term: FlatTerm::Variable(variable), .. }, _) => {
+            assert(field == variable);
+            let f = field_index(field);
+            assert(field_at(f) == field);
+            if f < event.len() {
+                lemma_encoded_order(maps, eq, gt, field, event[f], request[f], numeric_event[f], numeric_request[f]);
+            }
+        },
         (FlatTest::And(children), _) | (FlatTest::Or(children), _) => {
             assert forall|i: int| 0 <= i < children@.len() implies
-                crate::flat::verify::test_sem(source.tests@, children@[i] as nat, request, event, eq, None)
-                    == crate::flat::verify::test_sem(target.tests@, children@[i] as nat, numeric_request, numeric_event, numeric_equality(), Some(0u64)) by {
-                lemma_test_preservation(source, target, children@[i] as nat, maps, eq, domain,
+                crate::flat::verify::test_sem(source.tests@, children@[i] as nat, request, event, eq, gt, None)
+                    == crate::flat::verify::test_sem(target.tests@, children@[i] as nat, numeric_request, numeric_event, numeric_equality(), numeric_order(), Some(0u64)) by {
+                lemma_test_preservation(source, target, children@[i] as nat, maps, eq, gt, domain,
                     request, numeric_request, event, numeric_event);
             }
         },
@@ -465,14 +534,15 @@ pub proof fn lemma_test_preservation<C>(source: FlatPair<C>, target: FlatPair<u6
 }
 
 pub proof fn lemma_lang_preservation<C>(source: FlatPair<C>, target: FlatPair<u64>, id: nat,
-    maps: Codebook<C>, eq: Equality<C>, domain: Domain<C>, request: Seq<C>, numeric_request: Seq<u64>,
+    maps: Codebook<C>, eq: Equality<C>, gt: Order<C>, domain: Domain<C>, request: Seq<C>, numeric_request: Seq<u64>,
     word: Seq<Seq<C>>, numeric_word: Seq<Seq<u64>>)
     requires crate::flat::verify::structural_wf(source), lowering(source, target, maps, eq),
         id < source.regexes@.len(), maps_wf(maps, eq, domain), constants_in_domain(source, domain),
+        order_laws(eq, gt), orders_encoded(source, maps, gt),
         event_encoded(maps, eq, domain, request, numeric_request),
         word_encoded(maps, eq, domain, word, numeric_word),
-    ensures crate::flat::verify::flat_lang(source.tests@, source.regexes@, id, request, word, eq, None)
-        == crate::flat::verify::flat_lang(target.tests@, target.regexes@, id, numeric_request, numeric_word, numeric_equality(), Some(0u64)),
+    ensures crate::flat::verify::flat_lang(source.tests@, source.regexes@, id, request, word, eq, gt, None)
+        == crate::flat::verify::flat_lang(target.tests@, target.regexes@, id, numeric_request, numeric_word, numeric_equality(), numeric_order(), Some(0u64)),
     decreases id,
 {
     lemma_topology_wf(source, target);
@@ -486,33 +556,33 @@ pub proof fn lemma_lang_preservation<C>(source: FlatPair<C>, target: FlatPair<u6
     match source.regexes@[id as int] {
         FlatRegex::Test(test) => {
             if word.len() == 1 {
-                lemma_test_preservation(source, target, test as nat, maps, eq, domain,
+                lemma_test_preservation(source, target, test as nat, maps, eq, gt, domain,
                     request, numeric_request, word[0], numeric_word[0]);
             }
-            assert(crate::flat::verify::flat_lang(source.tests@, source.regexes@, id, request, word, eq, None)
-                == crate::flat::verify::flat_lang(target.tests@, target.regexes@, id, numeric_request, numeric_word, numeric_equality(), Some(0u64)));
+            assert(crate::flat::verify::flat_lang(source.tests@, source.regexes@, id, request, word, eq, gt, None)
+                == crate::flat::verify::flat_lang(target.tests@, target.regexes@, id, numeric_request, numeric_word, numeric_equality(), numeric_order(), Some(0u64)));
         },
         FlatRegex::Union(children) | FlatRegex::Intersect(children) => {
             assert forall|i: int| 0 <= i < children@.len() implies
-                crate::flat::verify::flat_lang(source.tests@, source.regexes@, children@[i] as nat, request, word, eq, None)
-                    == crate::flat::verify::flat_lang(target.tests@, target.regexes@, children@[i] as nat, numeric_request, numeric_word, numeric_equality(), Some(0u64)) by {
-                lemma_lang_preservation(source, target, children@[i] as nat, maps, eq, domain,
+                crate::flat::verify::flat_lang(source.tests@, source.regexes@, children@[i] as nat, request, word, eq, gt, None)
+                    == crate::flat::verify::flat_lang(target.tests@, target.regexes@, children@[i] as nat, numeric_request, numeric_word, numeric_equality(), numeric_order(), Some(0u64)) by {
+                lemma_lang_preservation(source, target, children@[i] as nat, maps, eq, gt, domain,
                     request, numeric_request, word, numeric_word);
             }
-            assert(crate::flat::verify::flat_lang(source.tests@, source.regexes@, id, request, word, eq, None)
-                == crate::flat::verify::flat_lang(target.tests@, target.regexes@, id, numeric_request, numeric_word, numeric_equality(), Some(0u64)));
+            assert(crate::flat::verify::flat_lang(source.tests@, source.regexes@, id, request, word, eq, gt, None)
+                == crate::flat::verify::flat_lang(target.tests@, target.regexes@, id, numeric_request, numeric_word, numeric_equality(), numeric_order(), Some(0u64)));
         },
         FlatRegex::Complement(child) => {
-            lemma_lang_preservation(source, target, child as nat, maps, eq, domain,
+            lemma_lang_preservation(source, target, child as nat, maps, eq, gt, domain,
                 request, numeric_request, word, numeric_word);
-            assert(crate::flat::verify::flat_lang(source.tests@, source.regexes@, id, request, word, eq, None)
-                == crate::flat::verify::flat_lang(target.tests@, target.regexes@, id, numeric_request, numeric_word, numeric_equality(), Some(0u64)));
+            assert(crate::flat::verify::flat_lang(source.tests@, source.regexes@, id, request, word, eq, gt, None)
+                == crate::flat::verify::flat_lang(target.tests@, target.regexes@, id, numeric_request, numeric_word, numeric_equality(), numeric_order(), Some(0u64)));
         },
         FlatRegex::Concat(children) => {
-            if crate::flat::verify::flat_lang(source.tests@, source.regexes@, id, request, word, eq, None) {
+            if crate::flat::verify::flat_lang(source.tests@, source.regexes@, id, request, word, eq, gt, None) {
                 let parts = choose|parts: Seq<Seq<Seq<C>>>| parts.len() == children@.len()
                     && word == parts.flatten() && forall|i: int| 0 <= i < children@.len() ==>
-                        crate::flat::verify::flat_lang(source.tests@, source.regexes@, children@[i] as nat, request, parts[i], eq, None);
+                        crate::flat::verify::flat_lang(source.tests@, source.regexes@, children@[i] as nat, request, parts[i], eq, gt, None);
                 let relation = |n: Seq<u64>, r: Seq<C>| event_encoded(maps, eq, domain, r, n);
                 assert(pointwise(numeric_word, word, relation));
                 lemma_partition_lift(numeric_word, word, parts, relation);
@@ -520,36 +590,36 @@ pub proof fn lemma_lang_preservation<C>(source: FlatPair<C>, target: FlatPair<u6
                     && numeric_word == lifted.flatten()
                     && forall|i: int| 0 <= i < parts.len() ==> pointwise(lifted[i], parts[i], relation);
                 assert forall|i: int| 0 <= i < children@.len() implies
-                    crate::flat::verify::flat_lang(target.tests@, target.regexes@, children@[i] as nat, numeric_request, lifted[i], numeric_equality(), Some(0u64)) by {
+                    crate::flat::verify::flat_lang(target.tests@, target.regexes@, children@[i] as nat, numeric_request, lifted[i], numeric_equality(), numeric_order(), Some(0u64)) by {
                     assert(word_encoded(maps, eq, domain, parts[i], lifted[i]));
-                    lemma_lang_preservation(source, target, children@[i] as nat, maps, eq, domain,
+                    lemma_lang_preservation(source, target, children@[i] as nat, maps, eq, gt, domain,
                         request, numeric_request, parts[i], lifted[i]);
                 }
             }
-            if crate::flat::verify::flat_lang(target.tests@, target.regexes@, id, numeric_request, numeric_word, numeric_equality(), Some(0u64)) {
+            if crate::flat::verify::flat_lang(target.tests@, target.regexes@, id, numeric_request, numeric_word, numeric_equality(), numeric_order(), Some(0u64)) {
                 let parts = choose|parts: Seq<Seq<Seq<u64>>>| parts.len() == children@.len()
                     && numeric_word == parts.flatten() && forall|i: int| 0 <= i < children@.len() ==>
-                        crate::flat::verify::flat_lang(target.tests@, target.regexes@, children@[i] as nat, numeric_request, parts[i], numeric_equality(), Some(0u64));
+                        crate::flat::verify::flat_lang(target.tests@, target.regexes@, children@[i] as nat, numeric_request, parts[i], numeric_equality(), numeric_order(), Some(0u64));
                 let relation = |r: Seq<C>, n: Seq<u64>| event_encoded(maps, eq, domain, r, n);
                 lemma_partition_lift(word, numeric_word, parts, relation);
                 let lifted = choose|lifted: Seq<Seq<Seq<C>>>| lifted.len() == parts.len()
                     && word == lifted.flatten()
                     && forall|i: int| 0 <= i < parts.len() ==> pointwise(lifted[i], parts[i], relation);
                 assert forall|i: int| 0 <= i < children@.len() implies
-                    crate::flat::verify::flat_lang(source.tests@, source.regexes@, children@[i] as nat, request, lifted[i], eq, None) by {
+                    crate::flat::verify::flat_lang(source.tests@, source.regexes@, children@[i] as nat, request, lifted[i], eq, gt, None) by {
                     assert(word_encoded(maps, eq, domain, lifted[i], parts[i]));
-                    lemma_lang_preservation(source, target, children@[i] as nat, maps, eq, domain,
+                    lemma_lang_preservation(source, target, children@[i] as nat, maps, eq, gt, domain,
                         request, numeric_request, lifted[i], parts[i]);
                 }
             }
-            assert(crate::flat::verify::flat_lang(source.tests@, source.regexes@, id, request, word, eq, None)
-                == crate::flat::verify::flat_lang(target.tests@, target.regexes@, id, numeric_request, numeric_word, numeric_equality(), Some(0u64)));
+            assert(crate::flat::verify::flat_lang(source.tests@, source.regexes@, id, request, word, eq, gt, None)
+                == crate::flat::verify::flat_lang(target.tests@, target.regexes@, id, numeric_request, numeric_word, numeric_equality(), numeric_order(), Some(0u64)));
         },
         FlatRegex::Star(child) => {
-            if crate::flat::verify::flat_lang(source.tests@, source.regexes@, id, request, word, eq, None) {
+            if crate::flat::verify::flat_lang(source.tests@, source.regexes@, id, request, word, eq, gt, None) {
                 let parts = choose|parts: Seq<Seq<Seq<C>>>| word == parts.flatten()
                     && forall|i: int| 0 <= i < parts.len() ==>
-                        crate::flat::verify::flat_lang(source.tests@, source.regexes@, child as nat, request, parts[i], eq, None);
+                        crate::flat::verify::flat_lang(source.tests@, source.regexes@, child as nat, request, parts[i], eq, gt, None);
                 let relation = |n: Seq<u64>, r: Seq<C>| event_encoded(maps, eq, domain, r, n);
                 assert(pointwise(numeric_word, word, relation));
                 lemma_partition_lift(numeric_word, word, parts, relation);
@@ -557,34 +627,34 @@ pub proof fn lemma_lang_preservation<C>(source: FlatPair<C>, target: FlatPair<u6
                     && numeric_word == lifted.flatten()
                     && forall|i: int| 0 <= i < parts.len() ==> pointwise(lifted[i], parts[i], relation);
                 assert forall|i: int| 0 <= i < parts.len() implies
-                    crate::flat::verify::flat_lang(target.tests@, target.regexes@, child as nat, numeric_request, lifted[i], numeric_equality(), Some(0u64)) by {
+                    crate::flat::verify::flat_lang(target.tests@, target.regexes@, child as nat, numeric_request, lifted[i], numeric_equality(), numeric_order(), Some(0u64)) by {
                     assert(word_encoded(maps, eq, domain, parts[i], lifted[i]));
-                    lemma_lang_preservation(source, target, child as nat, maps, eq, domain,
+                    lemma_lang_preservation(source, target, child as nat, maps, eq, gt, domain,
                         request, numeric_request, parts[i], lifted[i]);
                 }
             }
-            if crate::flat::verify::flat_lang(target.tests@, target.regexes@, id, numeric_request, numeric_word, numeric_equality(), Some(0u64)) {
+            if crate::flat::verify::flat_lang(target.tests@, target.regexes@, id, numeric_request, numeric_word, numeric_equality(), numeric_order(), Some(0u64)) {
                 let parts = choose|parts: Seq<Seq<Seq<u64>>>| numeric_word == parts.flatten()
                     && forall|i: int| 0 <= i < parts.len() ==>
-                        crate::flat::verify::flat_lang(target.tests@, target.regexes@, child as nat, numeric_request, parts[i], numeric_equality(), Some(0u64));
+                        crate::flat::verify::flat_lang(target.tests@, target.regexes@, child as nat, numeric_request, parts[i], numeric_equality(), numeric_order(), Some(0u64));
                 let relation = |r: Seq<C>, n: Seq<u64>| event_encoded(maps, eq, domain, r, n);
                 lemma_partition_lift(word, numeric_word, parts, relation);
                 let lifted = choose|lifted: Seq<Seq<Seq<C>>>| lifted.len() == parts.len()
                     && word == lifted.flatten()
                     && forall|i: int| 0 <= i < parts.len() ==> pointwise(lifted[i], parts[i], relation);
                 assert forall|i: int| 0 <= i < parts.len() implies
-                    crate::flat::verify::flat_lang(source.tests@, source.regexes@, child as nat, request, lifted[i], eq, None) by {
+                    crate::flat::verify::flat_lang(source.tests@, source.regexes@, child as nat, request, lifted[i], eq, gt, None) by {
                     assert(word_encoded(maps, eq, domain, lifted[i], parts[i]));
-                    lemma_lang_preservation(source, target, child as nat, maps, eq, domain,
+                    lemma_lang_preservation(source, target, child as nat, maps, eq, gt, domain,
                         request, numeric_request, lifted[i], parts[i]);
                 }
             }
-            assert(crate::flat::verify::flat_lang(source.tests@, source.regexes@, id, request, word, eq, None)
-                == crate::flat::verify::flat_lang(target.tests@, target.regexes@, id, numeric_request, numeric_word, numeric_equality(), Some(0u64)));
+            assert(crate::flat::verify::flat_lang(source.tests@, source.regexes@, id, request, word, eq, gt, None)
+                == crate::flat::verify::flat_lang(target.tests@, target.regexes@, id, numeric_request, numeric_word, numeric_equality(), numeric_order(), Some(0u64)));
         },
         _ => {
-            assert(crate::flat::verify::flat_lang(source.tests@, source.regexes@, id, request, word, eq, None)
-                == crate::flat::verify::flat_lang(target.tests@, target.regexes@, id, numeric_request, numeric_word, numeric_equality(), Some(0u64)));
+            assert(crate::flat::verify::flat_lang(source.tests@, source.regexes@, id, request, word, eq, gt, None)
+                == crate::flat::verify::flat_lang(target.tests@, target.regexes@, id, numeric_request, numeric_word, numeric_equality(), numeric_order(), Some(0u64)));
         },
     }
 }
@@ -592,20 +662,21 @@ pub proof fn lemma_lang_preservation<C>(source: FlatPair<C>, target: FlatPair<u6
 /// The request/history may introduce values after compilation. Only extension and
 /// coverage are required; semantic equivalence is the conclusion, never a premise.
 pub proof fn lemma_later_maps_preservation<C>(source: FlatPair<C>, target: FlatPair<u64>,
-    compiled_maps: Codebook<C>, later_maps: Codebook<C>, eq: Equality<C>, domain: Domain<C>,
+    compiled_maps: Codebook<C>, later_maps: Codebook<C>, eq: Equality<C>, gt: Order<C>, domain: Domain<C>,
     request: Seq<C>, numeric_request: Seq<u64>, word: Seq<Seq<C>>, numeric_word: Seq<Seq<u64>>)
     requires crate::flat::verify::structural_wf(source), lowering(source, target, compiled_maps, eq),
         extends(compiled_maps, later_maps, eq), maps_wf(later_maps, eq, domain),
+        order_laws(eq, gt), orders_encoded(source, later_maps, gt),
         constants_in_domain(source, domain), event_encoded(later_maps, eq, domain, request, numeric_request),
         word_encoded(later_maps, eq, domain, word, numeric_word),
     ensures crate::flat::verify::head_matches(source.head@, request, eq, None)
             == crate::flat::verify::head_matches(target.head@, numeric_request, numeric_equality(), Some(0u64)),
-        crate::flat::verify::flat_lang(source.tests@, source.regexes@, source.root as nat, request, word, eq, None)
-            == crate::flat::verify::flat_lang(target.tests@, target.regexes@, target.root as nat, numeric_request, numeric_word, numeric_equality(), Some(0u64)),
+        crate::flat::verify::flat_lang(source.tests@, source.regexes@, source.root as nat, request, word, eq, gt, None)
+            == crate::flat::verify::flat_lang(target.tests@, target.regexes@, target.root as nat, numeric_request, numeric_word, numeric_equality(), numeric_order(), Some(0u64)),
 {
     lemma_lowering_extends(source, target, compiled_maps, later_maps, eq);
     lemma_head_preservation(source, target, later_maps, eq, domain, request, numeric_request);
-    lemma_lang_preservation(source, target, source.root as nat, later_maps, eq, domain,
+    lemma_lang_preservation(source, target, source.root as nat, later_maps, eq, gt, domain,
         request, numeric_request, word, numeric_word);
 }
 

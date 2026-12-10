@@ -358,9 +358,10 @@ fn policy_setup() -> Setup {
         resource_register: true,
         principal_domain: Some(vec![1, 2, 3]),
         resource_domain: Some(vec![MENTIONED, MENTIONED + 1]),
+        ordered: [true; 2],
         candidates: Vec::new(),
     };
-    setup.candidates = setup.events();
+    setup.candidates = setup.events([false; 2]);
     setup
 }
 
@@ -418,7 +419,7 @@ fn check_policy(
     q: &[usize],
     verdict: Inclusion,
 ) -> bool {
-    let events = setup.events();
+    let events = setup.events([false; 2]);
     let brute = setup
         .candidates
         .iter()
@@ -552,9 +553,20 @@ fn check(setup: &Setup, left: &RegexExpr, right: &RegexExpr) -> [bool; 2] {
     // Per candidate, the length bound and, per direction, the shortest history within it in one
     // tail and not the other. Both depend on the candidate only through its letters.
     let mut searched = HashMap::new();
-    let events = setup.events();
-    let brute = setup
-        .candidates
+    // The verdict covers inputs holding integers at the fields either tail compares with `>`.
+    let ordered = ["principal", "resource"].map(|f| gt_field(left, f) || gt_field(right, f));
+    let events = setup.events(ordered);
+    // Under `>` a candidate's value may also fall below or above every compared constant.
+    let candidates = if ordered.contains(&true) {
+        events
+            .iter()
+            .filter(|e| e.fields().len() == 3 && head_matches(&setup.head, e))
+            .cloned()
+            .collect()
+    } else {
+        setup.candidates.clone()
+    };
+    let brute = candidates
         .iter()
         .flat_map(|candidate| {
             let mut search = |mut letters: Vec<Vec<bool>>| {
@@ -689,6 +701,8 @@ struct Setup {
     resource_register: bool,
     principal_domain: Option<Vec<i64>>,
     resource_domain: Option<Vec<i64>>,
+    /// Whether tails may compare the principal and the resource with `>`.
+    ordered: [bool; 2],
     /// Candidates that the head matches, one per way their components can compare with the
     /// constants and the declared values.
     candidates: Vec<Record>,
@@ -759,23 +773,38 @@ impl Setup {
             resource_register,
             principal_domain,
             resource_domain,
+            ordered: [rng.below(3) == 0, rng.below(2) == 0],
             candidates,
         }
     }
 
-    /// One representative per observable value, including absence on open fields.
-    fn events(&self) -> Vec<Record> {
-        fn options(domain: Option<&[i64]>, open: &[i64]) -> Vec<Option<i64>> {
+    /// One representative per observable value, including absence on open fields other than
+    /// the `ordered` ones, which hold an integer below, at and above each compared value.
+    fn events(&self, ordered: [bool; 2]) -> Vec<Record> {
+        fn options(domain: Option<&[i64]>, open: &[i64], ordered: bool) -> Vec<Option<i64>> {
             domain
                 .unwrap_or(open)
                 .iter()
                 .copied()
                 .map(Some)
-                .chain(domain.is_none().then_some(None))
+                .chain((domain.is_none() && !ordered).then_some(None))
                 .collect()
         }
-        let principals = options(self.principal_domain.as_deref(), &[1, 2]);
-        let resources = options(self.resource_domain.as_deref(), &[MENTIONED, 11, 12]);
+        let [principal_ordered, resource_ordered] = ordered;
+        let principals = if principal_ordered {
+            options(self.principal_domain.as_deref(), &[0, 1, 2], true)
+        } else {
+            options(self.principal_domain.as_deref(), &[1, 2], false)
+        };
+        let resources = if resource_ordered {
+            options(
+                self.resource_domain.as_deref(),
+                &[9, MENTIONED, 11, 12],
+                true,
+            )
+        } else {
+            options(self.resource_domain.as_deref(), &[MENTIONED, 11, 12], false)
+        };
         let mut events = Vec::new();
         for principal in principals {
             for action in ACTIONS {
@@ -796,20 +825,37 @@ impl Setup {
                 TestExpr::Or(children)
             };
         }
-        let pattern = match rng.below(6) {
-            0 if self.principal_register => AtomPattern::new("principal", Pattern::variable("p")),
-            0 => AtomPattern::new("principal", Pattern::constant(1)),
-            1 if self.action_register => AtomPattern::new("action", Pattern::variable("a")),
-            1 | 2 => AtomPattern::new("action", Pattern::constant(["read", "edit"][rng.below(2)])),
-            3 if self.resource_register => AtomPattern::new("resource", Pattern::variable("r")),
-            3 | 4 => AtomPattern::new("resource", Pattern::constant(MENTIONED)),
+        let (pattern, ordered) = match rng.below(6) {
+            0 if self.principal_register => (
+                AtomPattern::new("principal", Pattern::variable("p")),
+                self.ordered[0],
+            ),
+            0 => (
+                AtomPattern::new("principal", Pattern::constant(1)),
+                self.ordered[0],
+            ),
+            1 if self.action_register => {
+                (AtomPattern::new("action", Pattern::variable("a")), false)
+            }
+            1 | 2 => (
+                AtomPattern::new("action", Pattern::constant(["read", "edit"][rng.below(2)])),
+                false,
+            ),
+            3 if self.resource_register => (
+                AtomPattern::new("resource", Pattern::variable("r")),
+                self.ordered[1],
+            ),
+            3 | 4 => (
+                AtomPattern::new("resource", Pattern::constant(MENTIONED)),
+                self.ordered[1],
+            ),
             _ if rng.below(4) == 0 => return TestExpr::False,
             _ => return TestExpr::True,
         };
-        let comparison = if rng.below(3) == 0 {
-            Comparison::Neq
-        } else {
-            Comparison::Eq
+        let comparison = match rng.below(3) {
+            0 if ordered && rng.below(2) == 0 => Comparison::Gt,
+            0 => Comparison::Neq,
+            _ => Comparison::Eq,
         };
         TestExpr::atom(comparison, pattern)
     }
@@ -1046,6 +1092,29 @@ fn rewrite_root(rng: &mut Rng, regex: RegexExpr) -> RegexExpr {
     }
 }
 
+/// Whether `regex` compares `field` with `>`.
+fn gt_field(regex: &RegexExpr, field: &str) -> bool {
+    fn test(t: &TestExpr, field: &str) -> bool {
+        match t {
+            TestExpr::Atom {
+                comparison,
+                pattern,
+            } => *comparison == Comparison::Gt && pattern.field == field,
+            TestExpr::And(ts) | TestExpr::Or(ts) => ts.iter().any(|t| test(t, field)),
+            TestExpr::Not(t) => test(t, field),
+            TestExpr::True | TestExpr::False => false,
+        }
+    }
+    match regex {
+        RegexExpr::Test(t) => test(t, field),
+        RegexExpr::Union(rs) | RegexExpr::Intersect(rs) | RegexExpr::Concat(rs) => {
+            rs.iter().any(|r| gt_field(r, field))
+        }
+        RegexExpr::Star(r) | RegexExpr::Not(r) => gt_field(r, field),
+        RegexExpr::Empty | RegexExpr::All | RegexExpr::Epsilon => false,
+    }
+}
+
 fn flip(test: &TestExpr) -> TestExpr {
     match test {
         TestExpr::True => TestExpr::False,
@@ -1053,15 +1122,14 @@ fn flip(test: &TestExpr) -> TestExpr {
         TestExpr::Atom {
             comparison,
             pattern,
-        } => TestExpr::atom(
-            match comparison {
-                Comparison::Eq => Comparison::Neq,
-                Comparison::Neq => Comparison::Eq,
-            },
-            pattern.clone(),
-        ),
+        } => match comparison {
+            Comparison::Eq => TestExpr::atom(Comparison::Neq, pattern.clone()),
+            Comparison::Neq => TestExpr::atom(Comparison::Eq, pattern.clone()),
+            Comparison::Gt => TestExpr::not(test.clone()),
+        },
         TestExpr::And(tests) => TestExpr::Or(tests.iter().map(flip).collect()),
         TestExpr::Or(tests) => TestExpr::And(tests.iter().map(flip).collect()),
+        TestExpr::Not(test) => (**test).clone(),
     }
 }
 
@@ -1072,6 +1140,7 @@ fn holds(test: &TestExpr, event: &Record, candidate: &Record) -> bool {
         TestExpr::False => false,
         TestExpr::And(tests) => tests.iter().all(|test| holds(test, event, candidate)),
         TestExpr::Or(tests) => tests.iter().any(|test| holds(test, event, candidate)),
+        TestExpr::Not(test) => !holds(test, event, candidate),
         TestExpr::Atom {
             comparison,
             pattern,
@@ -1083,7 +1152,7 @@ fn holds(test: &TestExpr, event: &Record, candidate: &Record) -> bool {
             event
                 .get(&pattern.field)
                 .zip(expected)
-                .is_some_and(|(v, w)| (v == w) == (*comparison == Comparison::Eq))
+                .is_some_and(|(v, w)| compare(*comparison, v, w))
         }
     }
 }
@@ -1364,11 +1433,7 @@ fn pair_test(rng: &mut Rng, head: &Head) -> TestExpr {
     } else {
         Pattern::constant(pair_constant(rng, field))
     };
-    let comparison = if rng.below(2) == 0 {
-        Comparison::Eq
-    } else {
-        Comparison::Neq
-    };
+    let comparison = [Comparison::Eq, Comparison::Neq, Comparison::Gt][rng.below(3)];
     TestExpr::atom(comparison, AtomPattern::new(field.as_str(), pattern))
 }
 
@@ -1429,7 +1494,7 @@ fn pair_test_holds(test: &TestExpr, head: &Head, candidate: &Record, event: &Rec
             event
                 .get(field)
                 .zip(expected)
-                .is_some_and(|(v, w)| (v == w) == (*comparison == Comparison::Eq))
+                .is_some_and(|(v, w)| compare(*comparison, v, w))
         }
         TestExpr::And(children) => children
             .iter()
@@ -1437,6 +1502,17 @@ fn pair_test_holds(test: &TestExpr, head: &Head, candidate: &Record, event: &Rec
         TestExpr::Or(children) => children
             .iter()
             .any(|child| pair_test_holds(child, head, candidate, event)),
+        TestExpr::Not(child) => !pair_test_holds(child, head, candidate, event),
+    }
+}
+
+/// `comparison_sem` on two present values.
+fn compare(comparison: Comparison, actual: &Value, expected: &Value) -> bool {
+    match (comparison, actual, expected) {
+        (Comparison::Eq, _, _) => actual == expected,
+        (Comparison::Neq, _, _) => actual != expected,
+        (Comparison::Gt, Value::Int(a), Value::Int(b)) => a > b,
+        (Comparison::Gt, _, _) => false,
     }
 }
 

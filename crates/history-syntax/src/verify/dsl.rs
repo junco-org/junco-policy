@@ -18,6 +18,7 @@ pub open spec fn test_nodes(test: TestExpr) -> nat
 {
     1 + match test {
         TestExpr::And(children) | TestExpr::Or(children) => test_forest_nodes(children@),
+        TestExpr::Not(child) => test_nodes(*child),
         _ => 0,
     }
 }

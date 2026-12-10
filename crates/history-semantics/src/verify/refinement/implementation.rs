@@ -66,6 +66,13 @@ pub open spec fn letter_holds(l: LetterView, p: model::Primitive) -> bool {
             && letter_class(l, c) == Some(ClassView::Constant(0)),
         model::Primitive::Eq(c, model::GTerm::Variable(v)) => c.0 < l.classes.len()
             && v.0 < l.registers.len() && letter_class(l, c) == Some(letter_register(l, v)),
+        model::Primitive::Gt(c, model::GTerm::Constant(v)) => c.0 < l.classes.len()
+            && (letter_class(l, c) matches Some(ClassView::Constant(a)) && a > v),
+        model::Primitive::Gt(c, model::GTerm::Absent) => c.0 < l.classes.len()
+            && (letter_class(l, c) matches Some(ClassView::Constant(a)) && a > 0),
+        model::Primitive::Gt(c, model::GTerm::Variable(v)) => c.0 < l.classes.len() && v.0 < l.registers.len()
+            && (letter_class(l, c) matches Some(ClassView::Constant(a))
+                && (letter_register(l, v) matches ClassView::Constant(b) && a > b)),
     }
 }
 

@@ -334,6 +334,53 @@ fn errors_name_the_offending_token() {
 }
 
 #[test]
+fn order_comparisons_lower_to_gt() {
+    let tail = |source: &str| {
+        JuncoParser::from_str::<Counted<String>>(source)
+            .unwrap()
+            .remove(0)
+            .tail
+    };
+    let three = || Pattern::constant(Value::int(3));
+    let gt = || atom("n", Comparison::Gt, three());
+    let test = |t| RegexExpr::test(t);
+    assert_eq!(tail("forbid (_, _) => [n > 3]"), test(gt()));
+    assert_eq!(
+        tail("forbid (_, _) => [n < 3]"),
+        test(TestExpr::and([
+            TestExpr::not(gt()),
+            atom("n", Comparison::Neq, three())
+        ]))
+    );
+    assert_eq!(
+        tail("forbid (_, _) => [!(n > 3)]"),
+        test(TestExpr::not(gt()))
+    );
+    assert_eq!(
+        tail("forbid (_, _) => [!(n < 3)]"),
+        test(TestExpr::or([gt(), atom("n", Comparison::Eq, three())]))
+    );
+    assert_eq!(
+        tail("forbid (_, k) => [n > k]"),
+        test(atom("n", Comparison::Gt, var("k")))
+    );
+    let error = |source: &str| {
+        JuncoParser::from_str::<Counted<String>>(source)
+            .unwrap_err()
+            .to_string()
+    };
+    assert_eq!(
+        error("forbid (_, _) => [who > \"a\"]"),
+        "1:19: field who holds string values; < and > compare int fields"
+    );
+    assert!(
+        error("forbid (_, _) => n > 3").ends_with("a test is legal only inside [...]"),
+        "{}",
+        error("forbid (_, _) => n > 3")
+    );
+}
+
+#[test]
 fn derive_describes_records_and_constants() {
     assert_eq!(
         Event::FIELDS,

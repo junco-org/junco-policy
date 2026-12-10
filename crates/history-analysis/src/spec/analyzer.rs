@@ -10,7 +10,7 @@ use crate::analyzer::RuleId;
 use history_syntax::{MAX_ARITY, RuleMode, spec::records::*};
 use junco_core::spec::questions::*;
 use junco_core::spec::semantics::{
-    head_matches, lang, rule_constants, rule_fields, rule_violated_view,
+    head_matches, lang, regex_orders, rule_constants, rule_fields, rule_orders, rule_violated_view,
 };
 use junco_core::verify::flatten::regex_cost;
 use vstd::prelude::*;
@@ -185,6 +185,65 @@ pub open spec fn tail_included_spec(a: AnalyzerView, head: HeadView, left: Regex
         InclusionView::Counterexample(cex) => counterexample_spec(a,cex,tail_fails(head,left,right))
             && (cex_has_instance(a.domains,a.known,cex) ==> !tails_included(a.domains,head,left,right))
             && shortest(a.domains,cex.history.len(),tail_fails(head,left,right)),
+        InclusionView::Exhausted => true,
+    }
+}
+/// Fields some rule compares with `>`.
+pub open spec fn policy_orders(rules: Seq<RuleView>) -> Set<FieldView> {
+    rules.map_values(|r: RuleView| rule_orders(r).to_set()).to_set().flatten()
+}
+/// Fields either queried tail compares with `>`.
+pub open spec fn tail_orders(left: RegexView, right: RegexView) -> Set<FieldView> {
+    regex_orders(left).to_set() + regex_orders(right).to_set()
+}
+/// The analyzer as searched when `fs` are compared by `>`: each such field without a declared
+/// domain ranges over the points of its known integers.
+pub open spec fn ordered_view(a: AnalyzerView, fs: Set<FieldView>) -> AnalyzerView {
+    AnalyzerView { domains: ordered_domains(a.domains, a.known, fs), known: ordered_known(a.domains, a.known, fs), rules: a.rules }
+}
+/// Removing the rule changes no decision on inputs holding integers at the fields of `fs`.
+pub open spec fn removal_preserves_decisions_typed(fs: Set<FieldView>, a: AnalyzerView, rule: nat, policy: Seq<nat>) -> bool {
+    forall|c: RecordView,h: Seq<RecordView>| in_domains(a.domains,c,h) && inputs_int(fs,c,h) ==>
+        #[trigger] denies_view(rules_of(a,policy),c,h) == denies_view(rules_of(a,without_rule(policy,rule)),c,h)
+}
+/// Coverage decided on the ordered view. `Holds` extends to every input in the declared domains that
+/// holds integers at the `>`-compared fields; an instance of a witness refutes that.
+pub open spec fn covered_verdict(a: AnalyzerView, rule: nat, by: Seq<nat>, v: InclusionView) -> bool {
+    let fs = policy_orders(a.rules); let o = ordered_view(a, fs);
+    let p = rules_of(a,by); let r = a.rules[rule as int];
+    covered_spec(o,rule,by,v) && match v {
+        InclusionView::Holds => covers_typed(fs,a.domains,p,r),
+        InclusionView::Counterexample(cex) => cex_has_instance(o.domains,o.known,cex) ==> !covers_typed(fs,a.domains,p,r),
+        InclusionView::Exhausted => true,
+    }
+}
+/// Redundancy decided on the ordered view, extended to inputs as in `covered_verdict`.
+pub open spec fn redundant_verdict(a: AnalyzerView, rule: nat, policy: Seq<nat>, v: InclusionView) -> bool {
+    let fs = policy_orders(a.rules); let o = ordered_view(a, fs);
+    covered_verdict(a,rule,without_rule(policy,rule),v) && redundant_spec(o,rule,policy,v) && match v {
+        InclusionView::Holds => removal_preserves_decisions_typed(fs,a,rule,policy),
+        InclusionView::Counterexample(cex) => policy.contains(rule) && cex_has_instance(o.domains,o.known,cex)
+            ==> !removal_preserves_decisions_typed(fs,a,rule,policy),
+        InclusionView::Exhausted => true,
+    }
+}
+/// Refinement decided on the ordered view, extended to inputs as in `covered_verdict`.
+pub open spec fn at_least_as_strict_verdict(a: AnalyzerView, p: Seq<nat>, q: Seq<nat>, v: InclusionView) -> bool {
+    let fs = policy_orders(a.rules); let o = ordered_view(a, fs);
+    at_least_as_strict_spec(o,p,q,v) && match v {
+        InclusionView::Holds => refines_typed(fs,a.domains,rules_of(a,p),rules_of(a,q)),
+        InclusionView::Counterexample(cex) => cex_has_instance(o.domains,o.known,cex)
+            ==> !refines_typed(fs,a.domains,rules_of(a,p),rules_of(a,q)),
+        InclusionView::Exhausted => true,
+    }
+}
+/// Tail inclusion decided on the view ordered by the tails' `>`-compared fields.
+pub open spec fn tail_included_verdict(a: AnalyzerView, head: HeadView, left: RegexView, right: RegexView, v: InclusionView) -> bool {
+    let fs = tail_orders(left,right); let o = ordered_view(a, fs);
+    tail_included_spec(o,head,left,right,v) && match v {
+        InclusionView::Holds => tails_included_typed(fs,a.domains,head,left,right),
+        InclusionView::Counterexample(cex) => cex_has_instance(o.domains,o.known,cex)
+            ==> !tails_included_typed(fs,a.domains,head,left,right),
         InclusionView::Exhausted => true,
     }
 }

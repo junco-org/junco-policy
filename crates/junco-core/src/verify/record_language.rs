@@ -8,7 +8,7 @@ use crate::spec::semantics as dsl;
 use crate::verify::{encoding as enc, flatten as named, history_specs as kernel};
 use alloc::boxed::Box;
 use history_syntax::spec::records::*;
-use history_syntax::{Comparison, Component, Record, Rule, Value};
+use history_syntax::{Comparison, Component, Record, Rule, Ty, Value};
 use vstd::prelude::*;
 
 verus! {
@@ -20,6 +20,15 @@ pub open spec fn value_equality() -> enc::Equality<Value> {
 }
 
 pub open spec fn value_domain() -> enc::Domain<Value> { |_: Component, _: Value| true }
+
+/// The record order behind `>`: integer order, every other pair unordered.
+pub open spec fn value_order() -> enc::Order<Value> { |_: Component, a: Value, b: Value| dsl::value_gt(a@, b@) }
+
+/// Every `Int`-registered coordinate's ids are ordered as its integers (the store's key contract).
+pub open spec fn int_ordered(fields: RegistryView, book: enc::Codebook<Value>) -> bool {
+    forall|k: int| 0 <= k < fields.len() && (#[trigger] fields[k]).1 == Some(Ty::Int)
+        ==> enc::ordered_at(book, value_order(), k)
+}
 
 /// The physical receipt is an association at this coordinate, not just a global ID.
 pub open spec fn value_receipt(book: enc::Codebook<Value>, c: Component, v: ValueView, id: u64) -> bool {
@@ -45,6 +54,18 @@ proof fn lemma_receipt_equality(book: enc::Codebook<Value>, c: Component,
     let i = choose|i: int| 0 <= i < rows.len() && (#[trigger] rows[i]).0@ == a && rows[i].1 == x;
     let j = choose|j: int| 0 <= j < rows.len() && (#[trigger] rows[j]).0@ == b && rows[j].1 == y;
     assert(value_equality()(enc::field_at(c.0 as int), rows[i].0, rows[j].0) == (rows[i].1 == rows[j].1));
+}
+
+proof fn lemma_receipt_order(book: enc::Codebook<Value>, c: Component, a: ValueView, b: ValueView, x: u64, y: u64)
+    requires enc::ordered_at(book, value_order(), c.0 as int),
+        value_receipt(book, c, a, x), value_receipt(book, c, b, y),
+    ensures dsl::value_gt(a, b) == (x > y),
+{
+    let rows = book[c.0 as int];
+    let i = choose|i: int| 0 <= i < rows.len() && (#[trigger] rows[i]).0@ == a && rows[i].1 == x;
+    let j = choose|j: int| 0 <= j < rows.len() && (#[trigger] rows[j]).0@ == b && rows[j].1 == y;
+    assert(enc::field_at(c.0 as int) == c);
+    assert(value_order()(enc::field_at(c.0 as int), rows[i].0, rows[j].0) == (rows[i].1 > rows[j].1));
 }
 
 proof fn lemma_constant_receipt(book: enc::Codebook<Value>, c: Component, v: Value, id: u64)
@@ -149,11 +170,11 @@ pub proof fn lemma_record_extends(before: RegistryView, after: RegistryView, old
 }
 
 pub open spec fn numeric_test(p: FlatPair<u64>, id: nat, q: Seq<u64>, e: Seq<u64>) -> bool {
-    portable::test_sem(p.tests@, id, q, e, enc::numeric_equality(), Some(0u64))
+    portable::test_sem(p.tests@, id, q, e, enc::numeric_equality(), enc::numeric_order(), Some(0u64))
 }
 
 pub open spec fn numeric_tail(p: FlatPair<u64>, id: nat, q: Seq<u64>, w: Seq<Seq<u64>>) -> bool {
-    portable::flat_lang(p.tests@, p.regexes@, id, q, w, enc::numeric_equality(), Some(0u64))
+    portable::flat_lang(p.tests@, p.regexes@, id, q, w, enc::numeric_equality(), enc::numeric_order(), Some(0u64))
 }
 
 pub open spec fn numeric_head(p: FlatPair<u64>, q: Seq<u64>) -> bool {
@@ -237,13 +258,44 @@ proof fn lemma_operand(fields: RegistryView, book: enc::Codebook<Value>, head: H
     }
 }
 
+/// `>` compares receipts, which an ordered coordinate orders as its integers; absence is never greater.
+proof fn lemma_order_operand(fields: RegistryView, book: enc::Codebook<Value>, head: HeadView, a: AtomView,
+    src: FlatPair<Value>, p: FlatPair<u64>, id: nat, c: Component, t: FlatTerm<Value>, positive: bool,
+    cand: RecordView, q: Seq<u64>, event: RecordView, e: Seq<u64>)
+    requires enc::maps_wf(book, value_equality(), value_domain()), enc::lowering(src, p, book, value_equality()),
+        record_encoded(fields, book, cand, q), record_encoded(fields, book, event, e),
+        dsl::head_matches(head, cand), named::atom_term_represents(c, t, a, head, fields), id < src.tests@.len(),
+        src.tests@[id as int] == (FlatTest::Gt { field: c, term: t, positive }),
+        enc::ordered_at(book, value_order(), c.0 as int),
+    ensures numeric_test(p, id, q, e) == (positive == dsl::atom_sem(Comparison::Gt, a, head, cand, event)),
+{
+    let k = c.0 as int;
+    assert(enc::field_at(k) == c);
+    assert(sparse_slot(fields, book, event, k, e[k]));
+    assert(enc::test_encoded(src.tests@[id as int], p.tests@[id as int], book, value_equality()));
+    match (t, p.tests@[id as int]) {
+        (FlatTerm::Constant(v), FlatTest::Gt { term: FlatTerm::Constant(n), .. }) => {
+            lemma_constant_receipt(book, c, v, n);
+            if event.contains_key(a.field) { lemma_receipt_order(book, c, event[a.field], v@, e[k], n); }
+        },
+        (FlatTerm::Variable(_), _) => {
+            crate::verify::dsl::lemma_head_pattern_lookup(head, a.field);
+            assert(cand.contains_key(a.field));
+            assert(sparse_slot(fields, book, cand, k, q[k]));
+            if event.contains_key(a.field) { lemma_receipt_order(book, c, event[a.field], cand[a.field], e[k], q[k]); }
+        },
+        _ => {},
+    }
+}
+
+/// `negated` flips the source test, as the flattener pushes negations to the leaves.
 pub proof fn lemma_test_semantics(fields: RegistryView, book: enc::Codebook<Value>, head: HeadView,
-    src: FlatPair<Value>, p: FlatPair<u64>, id: nat, test: TestView,
+    src: FlatPair<Value>, p: FlatPair<u64>, id: nat, test: TestView, negated: bool,
     cand: RecordView, q: Seq<u64>, event: RecordView, e: Seq<u64>)
     requires enc::maps_wf(book, value_equality(), value_domain()), enc::lowering(src, p, book, value_equality()),
         record_encoded(fields, book, cand, q), record_encoded(fields, book, event, e), dsl::head_matches(head, cand),
-        named::test_represents(src.tests@, id, test, head, fields),
-    ensures numeric_test(p, id, q, e) == dsl::test_sem(test, head, cand, event),
+        int_ordered(fields, book), named::test_represents(src.tests@, id, test, head, fields, negated),
+    ensures numeric_test(p, id, q, e) == (dsl::test_sem(test, head, cand, event) != negated),
     decreases test,
 {
     reveal_with_fuel(named::test_represents, 1);
@@ -255,16 +307,28 @@ pub proof fn lemma_test_semantics(fields: RegistryView, book: enc::Codebook<Valu
             Comparison::Eq => if let FlatTest::Atom { field, term, positive } = src.tests@[id as int] {
                 lemma_operand(fields, book, head, pattern, src, p, id, field, term, positive, cand, q, event, e);
             },
-            Comparison::Neq => if let FlatTest::And(ids) = src.tests@[id as int] {
-                let cmp = ids@[0] as nat;
-                let guard = ids@[1] as nat;
+            Comparison::Gt => if let FlatTest::Gt { field, term, positive } = src.tests@[id as int] {
+                assert(fields[field.0 as int].1 == Some(Ty::Int));
+                lemma_order_operand(fields, book, head, pattern, src, p, id, field, term, positive, cand, q, event, e);
+            },
+            Comparison::Neq => {
+                let ids = named::test_operands(src.tests@[id as int]);
+                let cmp = ids[0] as nat;
+                let guard = ids[1] as nat;
                 if let FlatTest::Atom { field, term, positive } = src.tests@[cmp as int] {
                     lemma_operand(fields, book, head, pattern, src, p, cmp, field, term, positive, cand, q, event, e);
                     assert(enc::test_encoded(src.tests@[guard as int], p.tests@[guard as int], book, value_equality()));
-                    assert(numeric_test(p, guard, q, e) == event.contains_key(pattern.field));
-                    assert(numeric_test(p, id, q, e) == (numeric_test(p, cmp, q, e) && numeric_test(p, guard, q, e))) by {
-                        if numeric_test(p, cmp, q, e) && numeric_test(p, guard, q, e) {
-                            assert forall|i: int| #![trigger ids@[i]] 0 <= i < ids@.len() implies numeric_test(p, ids@[i] as nat, q, e) by {
+                    assert(numeric_test(p, guard, q, e) == (positive != event.contains_key(pattern.field)));
+                    let pids = match p.tests@[id as int] { FlatTest::And(x) | FlatTest::Or(x) => x@, _ => arbitrary() };
+                    assert(pids == ids);
+                    assert(numeric_test(p, id, q, e) == if negated {
+                        numeric_test(p, cmp, q, e) || numeric_test(p, guard, q, e)
+                    } else { numeric_test(p, cmp, q, e) && numeric_test(p, guard, q, e) }) by {
+                        if negated {
+                            if numeric_test(p, cmp, q, e) { assert(numeric_test(p, pids[0] as nat, q, e)); }
+                            else if numeric_test(p, guard, q, e) { assert(numeric_test(p, pids[1] as nat, q, e)); }
+                        } else if numeric_test(p, cmp, q, e) && numeric_test(p, guard, q, e) {
+                            assert forall|i: int| #![trigger pids[i]] 0 <= i < pids.len() implies numeric_test(p, pids[i] as nat, q, e) by {
                                 assert(i == 0 || i == 1);
                             }
                         }
@@ -275,10 +339,11 @@ pub proof fn lemma_test_semantics(fields: RegistryView, book: enc::Codebook<Valu
         TestView::And(children) | TestView::Or(children) => {
             let ids = named::test_operands(src.tests@[id as int]);
             assert forall|i: int| #![trigger ids[i]] #![trigger children[i]] 0 <= i < children.len() implies
-                numeric_test(p, ids[i] as nat, q, e) == dsl::test_sem(children[i], head, cand, event) by {
-                lemma_test_semantics(fields, book, head, src, p, ids[i] as nat, children[i], cand, q, event, e);
+                numeric_test(p, ids[i] as nat, q, e) == (dsl::test_sem(children[i], head, cand, event) != negated) by {
+                lemma_test_semantics(fields, book, head, src, p, ids[i] as nat, children[i], negated, cand, q, event, e);
             }
         },
+        TestView::Not(child) => lemma_test_semantics(fields, book, head, src, p, id, *child, !negated, cand, q, event, e),
         _ => {},
     }
 }
@@ -288,6 +353,7 @@ pub proof fn lemma_regex_semantics(fields: RegistryView, book: enc::Codebook<Val
     cand: RecordView, q: Seq<u64>, history: Seq<RecordView>, word: Seq<Seq<u64>>)
     requires enc::maps_wf(book, value_equality(), value_domain()), enc::lowering(src, p, book, value_equality()),
         record_encoded(fields, book, cand, q), word_encoded(fields, book, history, word), dsl::head_matches(head, cand),
+        int_ordered(fields, book),
         named::regex_represents(src.tests@, src.regexes@, id, regex, head, fields),
     ensures numeric_tail(p, id, q, word) == dsl::lang(regex, head, cand, history),
     decreases regex,
@@ -303,7 +369,7 @@ pub proof fn lemma_regex_semantics(fields: RegistryView, book: enc::Codebook<Val
     let rel = record_relation(fields, book);
     match regex {
         RegexView::Test(test) => if let FlatRegex::Test(k) = src.regexes@[id as int] {
-            if history.len() == 1 { lemma_test_semantics(fields, book, head, src, p, k as nat, test, cand, q, history[0], word[0]); }
+            if history.len() == 1 { lemma_test_semantics(fields, book, head, src, p, k as nat, test, false, cand, q, history[0], word[0]); }
         },
         RegexView::Union(cs) | RegexView::Intersect(cs) => {
             let ids = named::regex_operands(src.regexes@[id as int]);
@@ -353,6 +419,7 @@ pub proof fn flattening_preserves_semantics(rule: Rule, p: FlatPair<u64>, old_fi
         registry_wf(old_fields, p.head@.len()), registry_wf(fields, p.head@.len()),
         enc::extends(old_book, book, value_equality()), enc::maps_wf(book, value_equality(), value_domain()),
         book.len() == p.head@.len(), record_encoded(fields, book, cand, q), word_encoded(fields, book, history, word),
+        int_ordered(fields, book),
     ensures portable::structural_wf(p), numeric_head(p, q) == dsl::head_matches(rule@.head, cand),
         dsl::rule_evaluation_view(rule@, cand, history) == if numeric_head(p, q) {
             Some(numeric_tail(p, p.root as nat, q, word)) } else { None },
@@ -376,10 +443,12 @@ pub open spec fn kernel_test(p: FlatPair<u64>, id: nat) -> kernel::SrcTest
 {
     if id >= p.tests@.len() { kernel::SrcTest::Bool(false) } else { match p.tests@[id as int] {
         FlatTest::Bool(b) => kernel::SrcTest::Bool(b),
-        FlatTest::Atom { field, term, positive } => {
+        FlatTest::Atom { field, term, positive } | FlatTest::Gt { field, term, positive } => {
             let t = match term { FlatTerm::Constant(v) => kernel::Term::Constant(v as nat),
                 FlatTerm::Variable(c) => kernel::Term::Variable(c), FlatTerm::Absent => kernel::Term::Absent };
-            if positive { kernel::SrcTest::Eq(field, t) } else { kernel::SrcTest::Neq(field, t) }
+            if p.tests@[id as int] is Gt {
+                if positive { kernel::SrcTest::Gt(field, t) } else { kernel::SrcTest::Ngt(field, t) }
+            } else if positive { kernel::SrcTest::Eq(field, t) } else { kernel::SrcTest::Neq(field, t) }
         },
         FlatTest::And(ids) | FlatTest::Or(ids) => {
             let children = ids@.map_values(|k: u32| if k < id { kernel_test(p, k as nat) } else { kernel::SrcTest::Bool(false) });
@@ -439,7 +508,7 @@ proof fn lemma_kernel_test(p: FlatPair<u64>, id: nat, q: Seq<u64>, request: kern
     assert(portable::test_wf(p.head@, p.tests@[id as int], id));
     let agrees = numeric_test(p, id, q, e) == kernel::src_test_holds(theta, kernel_test(p, id), event);
     match p.tests@[id as int] {
-        FlatTest::Atom { field, term, .. } => {
+        FlatTest::Atom { field, term, .. } | FlatTest::Gt { field, term, .. } => {
             let i = field.0 as int;
             assert(e[i] as nat == event[i]);
             if term is Variable {
@@ -452,7 +521,7 @@ proof fn lemma_kernel_test(p: FlatPair<u64>, id: nat, q: Seq<u64>, request: kern
             let children = match kernel_test(p, id) { kernel::SrcTest::And(cs) | kernel::SrcTest::Or(cs) => cs, _ => arbitrary() };
             assert(children.len() == ids@.len());
             assert forall|i: int| #![trigger children[i]] #![trigger ids@[i]] 0 <= i < ids@.len() implies
-                portable::test_sem(p.tests@, ids@[i] as nat, q, e, enc::numeric_equality(), Some(0u64))
+                portable::test_sem(p.tests@, ids@[i] as nat, q, e, enc::numeric_equality(), enc::numeric_order(), Some(0u64))
                     == kernel::src_test_holds(theta, children[i], event) by {
                 assert(children[i] == kernel_test(p, ids@[i] as nat));
                 lemma_kernel_test(p, ids@[i] as nat, q, request, e, event, theta);
@@ -492,7 +561,7 @@ proof fn lemma_kernel_lang(p: FlatPair<u64>, id: nat, q: Seq<u64>, request: kern
             let children = match kernel_regex(p, id) { kernel::Regex::Union(cs) | kernel::Regex::Intersect(cs) => cs, _ => arbitrary() };
             assert(children.len() == ids@.len());
             assert forall|i: int| #![trigger children[i]] #![trigger ids@[i]] 0 <= i < ids@.len() implies
-                portable::flat_lang(p.tests@, p.regexes@, ids@[i] as nat, q, w, enc::numeric_equality(), Some(0u64))
+                portable::flat_lang(p.tests@, p.regexes@, ids@[i] as nat, q, w, enc::numeric_equality(), enc::numeric_order(), Some(0u64))
                     == kernel::numeric_lang(sem, children[i], history) by {
                 assert(children[i] == kernel_regex(p, ids@[i] as nat));
                 lemma_kernel_lang(p, ids@[i] as nat, q, request, w, history, theta);
@@ -533,6 +602,7 @@ pub proof fn rule_evaluation_pair_lang(rule: Rule, p: FlatPair<u64>, old_fields:
         registry_wf(old_fields, p.head@.len()), registry_wf(fields, p.head@.len()),
         enc::extends(old_book, book, value_equality()), enc::maps_wf(book, value_equality(), value_domain()),
         book.len() == p.head@.len(), record_encoded(fields, book, candidate@, q), word_encoded(fields, book, dsl::history_view(records), word),
+        int_ordered(fields, book),
         enc::event_representation(q, request), enc::word_representation(word, history),
     ensures dsl::rule_evaluation(rule@, candidate, records) == if numeric_head(p, q) {
             Some(numeric_tail(p, p.root as nat, q, word)) } else { None },

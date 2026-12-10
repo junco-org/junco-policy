@@ -41,13 +41,14 @@ pub(crate) open spec fn rule_views(rules: Seq<Rule>) -> Seq<RuleView> { rules.ma
 
 pub(crate) proof fn lemma_rule_violated(c: Constants, rule: Rule, p: FlatPair<u64>, n: encoding::NRule,
     codes: coding::NatCoding, q: RecordView, h: Seq<RecordView>)
-    requires constants_wf(c), rule_bridge_wf(c,rule,p,n), pair_covered(c,codes,q,h),
+    requires constants_wf(c), rule_bridge_wf(c,rule,p,n), pair_covered(c,codes,q,h), coding::pair_order_ready(c,p,q,h),
     ensures rule_violated_view(rule@,q,h) == encoding::n_rule_denies(n,codes.theta,codes.w),
 { coding::lemma_source_language(rule,p,c,codes,q,h); }
 
 pub(crate) proof fn lemma_policy_denies(c: Constants, rules: Seq<Rule>, ps: Seq<FlatPair<u64>>, ns: Seq<encoding::NRule>,
     codes: coding::NatCoding, q: RecordView, h: Seq<RecordView>)
     requires constants_wf(c), policy_bridge_wf(c,rules,ps,ns), pair_covered(c,codes,q,h),
+        forall|i:int| 0 <= i < ps.len() ==> coding::pair_order_ready(c,#[trigger] ps[i],q,h),
     ensures denies_view(rule_views(rules),q,h) == encoding::n_policy_denies(ns,codes.theta,codes.w),
 {
     assert forall|i:int| 0 <= i < rules.len() implies rule_violated_view(rule_views(rules)[i],q,h) ==
@@ -56,6 +57,22 @@ pub(crate) proof fn lemma_policy_denies(c: Constants, rules: Seq<Rule>, ps: Seq<
 
 /// The padding parameter lets case-local minimality reuse the witness's unused candidate
 /// slots, without attributing phantom fields to a record or constraining its real fields.
+pub(crate) open spec fn policy_ordered(a: PolicyAnalyzer, ps: Seq<FlatPair<u64>>) -> bool {
+    forall|i:int| 0 <= i < ps.len() ==> pair_ordered(a,#[trigger] ps[i])
+}
+
+/// Records within the declared domains are order-ready for a rule and the policy it is compared with.
+pub(crate) proof fn lemma_policy_order_ready(a: PolicyAnalyzer, lp: FlatPair<u64>, ps: Seq<FlatPair<u64>>, q: RecordView, h: Seq<RecordView>)
+    requires analyzer_state_wf(a), in_domains(a@.domains,q,h), pair_ordered(a,lp), policy_ordered(a,ps),
+    ensures coding::pair_order_ready(a.constants,lp,q,h),
+        forall|i:int| 0 <= i < ps.len() ==> coding::pair_order_ready(a.constants,#[trigger] ps[i],q,h),
+{
+    coding::lemma_pair_order_ready(a,lp,q,h);
+    assert forall|i:int| 0 <= i < ps.len() implies coding::pair_order_ready(a.constants,#[trigger] ps[i],q,h) by {
+        coding::lemma_pair_order_ready(a,ps[i],q,h);
+    }
+}
+
 pub(crate) proof fn lemma_pair_in_domains_with_padding(a: PolicyAnalyzer, q: RecordView, h: Seq<RecordView>, pad: Subst) -> (codes: coding::NatCoding)
     requires analyzer_state_wf(a), in_domains(a@.domains,q,h), kernel::event_wf(pad,MAX_ARITY as nat),
     ensures pair_covered(a.constants,codes,q,h), codes.w.len() == h.len(),
@@ -82,12 +99,13 @@ pub(crate) proof fn lemma_pair_in_domains(a: PolicyAnalyzer, q: RecordView, h: S
 pub(crate) proof fn lemma_policy_covers(a: PolicyAnalyzer, left: Rule, lp: FlatPair<u64>, ln: encoding::NRule,
     by: Seq<Rule>, ps: Seq<FlatPair<u64>>, ns: Seq<encoding::NRule>)
     requires analyzer_state_wf(a), rule_bridge_wf(a.constants,left,lp,ln), policy_bridge_wf(a.constants,by,ps,ns),
-        inclusion::n_covers(views::ndomains(a.universes),ns,ln),
+        inclusion::n_covers(views::ndomains(a.universes),ns,ln), pair_ordered(a,lp), policy_ordered(a,ps),
     ensures covers(a@.domains,rule_views(by),left@),
 {
     assert forall|q:RecordView,h:Seq<RecordView>| in_domains(a@.domains,q,h) && #[trigger] rule_violated_view(left@,q,h) implies
         denies_view(rule_views(by),q,h) by {
         let codes = lemma_pair_in_domains(a,q,h);
+        lemma_policy_order_ready(a,lp,ps,q,h);
         lemma_rule_violated(a.constants,left,lp,ln,codes,q,h);
         lemma_policy_denies(a.constants,by,ps,ns,codes,q,h);
     }
@@ -224,6 +242,7 @@ pub(crate) proof fn lemma_policy_counterexample(a: PolicyAnalyzer, left: Rule, l
     requires analyzer_state_wf(a), rule_bridge_wf(a.constants,left,lp,ln), policy_bridge_wf(a.constants,by,ps,ns),
         slots::reconstructed(a.constants,a.universes,g,letters,alphabets,result),
         realized_uncovered(views::ndomains(a.universes),ns,ln,imp::constraint_of(g@),exec::chain_assignments(letters,alphabets)),
+        pair_ordered(a,lp), policy_ordered(a,ps),
     ensures counterexample_spec(a@,result@,uncovered(rule_views(by),left@)),
         cex_has_instance(a@.domains,a@.known,result@) ==> !covers(a@.domains,rule_views(by),left@),
 {
@@ -234,6 +253,7 @@ pub(crate) proof fn lemma_policy_counterexample(a: PolicyAnalyzer, left: Rule, l
     assert forall|f:FreshChoice,q:RecordView,h:Seq<RecordView>| admissible(a@.domains,a@.known,result@,f) && #[trigger] instantiates(result@,f,q,h)
         implies in_domains(a@.domains,q,h) && fails(q,h) by {
         let codes = lemma_instance_embedding(a,g,letters,alphabets,result,cand,hist,f,q,h);
+        lemma_policy_order_ready(a,lp,ps,q,h);
         lemma_rule_violated(a.constants,left,lp,ln,codes,q,h);
         lemma_policy_denies(a.constants,by,ps,ns,codes,q,h);
     }

@@ -32,6 +32,7 @@ use junco_core::{
 use vstd::std_specs::cmp::PartialEqSpec;
 
 mod domains;
+mod ordered;
 mod queries;
 mod witness;
 pub use domains::{DomainError, Domains};
@@ -240,13 +241,18 @@ pub struct PolicyAnalyzer {
     pub(crate) constants: Constants,
     pub(crate) universes: Universes,
     pub(crate) rules: Vec<StoredRule>,
+    /// The flattened source of each stored rule, relowered when `>` queries reorder constants.
+    pub(crate) flats: Vec<FlatRule<Value>>,
     pub(crate) owner: u64,
     #[cfg(verus_keep_ghost)]
     pub(crate) declared: Ghost<DomainsView>,
 }
 impl PolicyAnalyzer {
     /// The analyzer's rules, domains, and constant receipts agree.
-    pub closed spec fn wf(&self)->bool{analyzer_state_wf(*self)}
+    pub closed spec fn wf(&self)->bool{
+        analyzer_state_wf(*self) && self.flats@.len()==self.rules@.len()
+            && forall|i:int| 0<=i<self.rules@.len() ==> #[trigger] self.flats@[i]==self.rules@[i].flat@
+    }
     /// Process-wide identity stamped on issued ids.
     pub closed spec fn owner(&self)->u64{self.owner}
     /// Stable coordinates and first-use types, including partially resolved inputs.
@@ -269,10 +275,10 @@ impl PolicyAnalyzer {
         }
     }
 
-    fn lower_parts(&mut self,mode:RuleMode,head:&Head,tail:&RegexExpr) -> (result:Result<(FlatPair<u64>,Ghost<FlatRule<Value>>),CompileError>)
+    fn lower_parts(&mut self,mode:RuleMode,head:&Head,tail:&RegexExpr) -> (result:Result<(FlatPair<u64>,FlatRule<Value>),CompileError>)
         requires old(self).wf(),
         ensures ({ let r=Rule{mode,head:*head,tail:*tail}; let a=*old(self); let b=*final(self);
-            &&& b.wf() && b.rules==a.rules && b.universes==a.universes && b.declared==a.declared && b.owner==a.owner
+            &&& b.wf() && b.rules==a.rules && b.flats==a.flats && b.universes==a.universes && b.declared==a.declared && b.owner==a.owner
             &&& b@.rules==a@.rules && b@.domains==a@.domains && b.owner()==a.owner()
             &&& constants_frame(a.constants,b.constants) && fl::registry_from(a.registry_view(),b.registry_view(),r@)
             &&& spec::known_le(a@.known,b@.known) && spec::known_le(b@.known,spec::known_with(a@.known,spec::rule_known(r@)))
@@ -280,8 +286,8 @@ impl PolicyAnalyzer {
             &&& junco_core::verify::history_specs::no_invariant_compile_failure(result)
             &&& match result {
                 Ok((p,flat))=>b@.known==spec::known_with(a@.known,spec::rule_known(r@)) && sem::rule_wf(r@)
-                    && fl::flattened(r,flat@,b.registry_view()) && flat@.source.head@.len()==MAX_ARITY
-                    && enc::lowering(flat@.source,p,views::constant_book(b.constants),rl::value_equality())
+                    && fl::flattened(r,flat,b.registry_view()) && flat.source.head@.len()==MAX_ARITY
+                    && enc::lowering(flat.source,p,views::constant_book(b.constants),rl::value_equality())
                     && rl::compiled(r,p,b.registry_view(),views::constant_book(b.constants))
                     && junco_core::flat::verify::structural_wf(p) && numeric_head_wf(p.head@) && p.head@.len()==MAX_ARITY
                     && source_codes_wf(b.constants,p) && head_codes_wf(b.constants,p.head@),
@@ -296,6 +302,34 @@ impl PolicyAnalyzer {
             proof { lemma_state_frame(before,*self); lemma_registry_growth(before.constants,self.constants,r); }
             return Err(e);
         } };
+        proof { lemma_state_frame(before,*self); }
+        let lowered=self.lower_stage(&flat,Ghost(r));
+        proof { lemma_growth_bound(before.constants,self.constants,r,flat); }
+        let numeric=lowered?;
+        proof { lemma_rule_evidence(before.constants,self.constants,r,flat,numeric); }
+        Ok((numeric,flat))
+    }
+
+    /// Lowers a rule flattened against the current registry, interning its constants.
+    pub(crate) fn lower_stage(&mut self,flat:&FlatRule<Value>,Ghost(r):Ghost<Rule>) -> (result:Result<FlatPair<u64>,HistoryError>)
+        requires analyzer_state_wf(*old(self)), fl::flattened(r,*flat,old(self).registry_view()), flat.source.head@.len()==MAX_ARITY,
+        ensures ({ let a=*old(self); let b=*final(self);
+            &&& analyzer_state_wf(b) && b.rules==a.rules && b.flats==a.flats && b.universes==a.universes
+            &&& b.declared==a.declared && b.owner==a.owner
+            &&& b.constants.registry==a.constants.registry && constants_frame(a.constants,b.constants)
+            &&& enc::grows_by(views::constant_book(a.constants),views::constant_book(b.constants),enc::source_constants(flat.source))
+            &&& b.constants.values@.len()<=a.constants.values@.len()+flat.source.head@.len()+flat.source.tests@.len()
+            &&& junco_core::verify::history_specs::no_invariant_failure(result)
+            &&& match result {
+                Ok(p)=>enc::lowering(flat.source,p,views::constant_book(b.constants),rl::value_equality())
+                    && rl::compiled(r,p,b.registry_view(),views::constant_book(b.constants))
+                    && junco_core::flat::verify::structural_wf(p) && numeric_head_wf(p.head@) && p.head@.len()==MAX_ARITY
+                    && source_codes_wf(b.constants,p) && head_codes_wf(b.constants,p.head@),
+                Err(e)=>sem::resource_error(e),
+            }
+        }),
+    {
+        let ghost before=*self;
         let ghost stage=self.constants;
         proof { lemma_constants_maps(stage); }
         let (lowered,Ghost(encoded))={
@@ -307,19 +341,17 @@ impl PolicyAnalyzer {
         };
         proof {
             lemma_book_length_le(self.constants,encoded);
-            lemma_typed_growth(stage,self.constants,r,flat);
+            lemma_typed_growth(stage,self.constants,r,*flat);
             lemma_state_frame(before,*self);
-            lemma_growth_bound(before.constants,self.constants,r,flat);
         }
         let numeric=lowered?;
         proof {
-            lemma_rule_evidence(before.constants,self.constants,r,flat,numeric);
             lemma_lowered_payload(self.constants,flat.source,numeric);
             assert forall|i:int| 0<=i<numeric.head@.len() implies ((#[trigger] numeric.head@[i]) matches FlatHead::Constant(id) ==> id<=u32::MAX) by {
                 if let FlatHead::Constant(id)=numeric.head@[i] { assert(crate::verify::reconstruction::code_field(self.constants,enc::field_at(i),id as nat)); }
             }
         }
-        Ok((numeric,Ghost(flat)))
+        Ok(numeric)
     }
 
     /// Adds a well-scoped rule without renumbering existing ids. Type or capacity
@@ -343,7 +375,7 @@ impl PolicyAnalyzer {
         let ghost before=*self;
         let lowered=self.lower_parts(rule.mode,&rule.head,&rule.tail);
         proof { lemma_known_count(before.constants); lemma_known_count(self.constants); }
-        let (numeric,_flat)=lowered?;
+        let (numeric,flat)=lowered?;
         if self.owner==0 { return Err(CompileError::Runtime(HistoryError::IdExhausted{domain:"analyzer"})); }
         let constraint=Constraint::head(&numeric.head,&self.universes);
         proof { if let Some(g)=&constraint { lemma_head_payload(self.constants,numeric.head@,*g); } }
@@ -351,13 +383,17 @@ impl PolicyAnalyzer {
         let ghost staged=*self;
         self.rules.push(StoredRule{
             #[cfg(verus_keep_ghost)] original:Ghost(*rule),
-            #[cfg(verus_keep_ghost)] flat:_flat,
+            #[cfg(verus_keep_ghost)] flat:Ghost(flat),
             numeric,constraint,mode:rule.mode,
         });
+        self.flats.push(flat);
         proof {
             assert(self@.rules =~= before@.rules.push(rule@));
             assert forall|i:int| 0<=i<self.rules@.len() implies stored_rule_wf(self.constants,self.universes,#[trigger] self.rules@[i]) by {
                 if i<staged.rules@.len(){assert(stored_rule_wf(staged.constants,staged.universes,staged.rules@[i]));}
+            }
+            assert forall|i:int| 0<=i<self.rules@.len() implies #[trigger] self.flats@[i]==self.rules@[i].flat@ by {
+                if i<staged.rules@.len(){assert(staged.flats@[i]==staged.rules@[i].flat@);}
             }
         }
         Ok(id)

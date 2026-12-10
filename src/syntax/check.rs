@@ -4,7 +4,9 @@
 
 use std::collections::HashMap;
 
-use history_syntax::{AtomPattern, Head, Pattern, RegexExpr, Rule, RuleMode, TestExpr, Ty, Value};
+use history_syntax::{
+    AtomPattern, Comparison, Head, Pattern, RegexExpr, Rule, RuleMode, TestExpr, Ty, Value,
+};
 
 use super::Junco;
 use super::parse::{Error, Item, Name, Regex, Term, Test};
@@ -323,9 +325,25 @@ impl<'a, 'src> Checker<'a, 'src> {
                 _,
             ) => {
                 let index = self.schema.field(*field)?;
+                let ty = self.schema.fields[index].1;
+                if *comparison == Comparison::Gt && ty != Ty::Int {
+                    return Err((
+                        field.at,
+                        format!(
+                            "field {} holds {ty} values; < and > compare int fields",
+                            field.text
+                        ),
+                    ));
+                }
                 let pattern = self.pattern(index, term)?;
-                let comparison = if negate { !*comparison } else { *comparison };
-                TestExpr::atom(comparison, AtomPattern::new(field.text, pattern))
+                let atom =
+                    |comparison| TestExpr::atom(comparison, AtomPattern::new(field.text, pattern));
+                match (*comparison, negate) {
+                    (Comparison::Gt, true) => TestExpr::not(atom(Comparison::Gt)),
+                    (Comparison::Eq, true) => atom(Comparison::Neq),
+                    (Comparison::Neq, true) => atom(Comparison::Eq),
+                    (comparison, false) => atom(comparison),
+                }
             }
         })
     }
@@ -426,5 +444,6 @@ fn substitute_test(test: &TestExpr, arguments: &[(&str, Pattern)]) -> TestExpr {
         }
         TestExpr::And(items) => TestExpr::And(each(items)),
         TestExpr::Or(items) => TestExpr::Or(each(items)),
+        TestExpr::Not(item) => TestExpr::not(substitute_test(item, arguments)),
     }
 }

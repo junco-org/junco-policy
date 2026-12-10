@@ -28,6 +28,7 @@ pub enum TestView {
     Atom { comparison: Comparison, pattern: AtomView },
     And(Seq<TestView>),
     Or(Seq<TestView>),
+    Not(Box<TestView>),
 }
 
 pub enum RegexView {
@@ -81,6 +82,7 @@ pub open spec fn test_view(test: TestExpr) -> TestView
             if 0 <= i < children@.len() { test_view(children@[i]) } else { TestView::False })),
         TestExpr::Or(children) => TestView::Or(Seq::new(children@.len(), |i: int|
             if 0 <= i < children@.len() { test_view(children@[i]) } else { TestView::False })),
+        TestExpr::Not(child) => TestView::Not(Box::new(test_view(*child))),
     }
 }
 

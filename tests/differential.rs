@@ -52,6 +52,7 @@ fn eval_test(test: &RefTest, event: &Record) -> bool {
             match comparison {
                 Comparison::Eq => actual == expected.as_str(),
                 Comparison::Neq => actual != expected.as_str(),
+                Comparison::Gt => false,
             }
         }
         RefTest::And(children) => children.iter().all(|child| eval_test(child, event)),

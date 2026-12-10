@@ -145,12 +145,32 @@ pub(super) enum Test<'src> {
 impl<'src> Test<'src> {
     fn parser() -> impl Syntax<'src, Self> {
         recursive(|test| {
-            let comparison = choice((tok("==").to(Comparison::Eq), tok("!=").to(Comparison::Neq)));
+            // `x < t` is `!(x > t) && x != t`: the AST has one ordering comparison.
+            let comparison = choice((
+                tok("==").to(Some(Comparison::Eq)),
+                tok("!=").to(Some(Comparison::Neq)),
+                tok(">").to(Some(Comparison::Gt)),
+                tok("<").to(None),
+            ));
             let atom = Name::parser().then(comparison).then(Term::parser()).map(
-                |((field, comparison), term)| Test::Atom {
-                    field,
-                    comparison,
-                    term,
+                |((field, comparison), term)| match comparison {
+                    Some(comparison) => Test::Atom {
+                        field,
+                        comparison,
+                        term,
+                    },
+                    None => Test::And(vec![
+                        Test::Not(Box::new(Test::Atom {
+                            field,
+                            comparison: Comparison::Gt,
+                            term: term.clone(),
+                        })),
+                        Test::Atom {
+                            field,
+                            comparison: Comparison::Neq,
+                            term,
+                        },
+                    ]),
                 },
             );
             choice((
@@ -190,7 +210,7 @@ impl<'src> Regex<'src> {
         recursive(|regex| {
             // A comparison outside brackets: report it at the field instead of at the operator.
             let bare_test = Name::parser()
-                .then_ignore(choice((tok("=="), tok("!="))))
+                .then_ignore(choice((tok("=="), tok("!="), tok(">"), tok("<"))))
                 .validate(|field, _, emitter| {
                     emitter.emit(Rich::custom(
                         SimpleSpan::from(field.at..field.at + field.text.len()),

@@ -250,7 +250,7 @@ impl PolicyAnalyzer {
         }
         #[allow(clippy::manual_unwrap_or, reason = "the verifier models this Result match directly")]
         let owner = match history_store::record::issue_owner_id() { Ok(id) => id, Err(_) => 0 };
-        let out = Self { constants, universes: us, rules: Vec::new(), owner,
+        let out = Self { constants, universes: us, rules: Vec::new(), flats: Vec::new(), owner,
             #[cfg(verus_keep_ghost)] declared: Ghost(d) };
         proof { finish(out,domains); }
         out

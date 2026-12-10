@@ -8,7 +8,7 @@ use crate::observation::ObservationWorld;
 use crate::scope::VariableScope;
 use alloc::vec::Vec;
 use history_syntax::{
-    Comparison, Component, Head, Pattern, RegexExpr, Rule, RuleMode, TestExpr, Value,
+    Comparison, Component, Head, Pattern, RegexExpr, Rule, RuleMode, TestExpr, Ty, Value,
 };
 use vstd::prelude::*;
 
@@ -34,9 +34,10 @@ verus! {
 #[verus_verify]
 pub(crate) enum Work<'a> {
     Regex(&'a RegexExpr),
-    Test(&'a TestExpr),
+    /// A test under its polarity: `true` below an odd number of `Not`s.
+    Test(&'a TestExpr, bool),
     FinishRegex(&'a RegexExpr, usize),
-    FinishTest(&'a TestExpr, usize),
+    FinishTest(&'a TestExpr, usize, bool),
 }
 
 #[verus_verify]
@@ -106,6 +107,44 @@ fn take_children<L: Limits>(
 }
 
 verus! {
+fn resolve_field<R: FieldResolver>(
+    resolver: &mut R, field: &str, ty: Option<Ty>,
+    #[cfg(verus_keep_ghost)] Ghost(ctx): Ghost<(RegistryView, RuleView)>,
+) -> (result: Result<Component, CompileError>)
+    requires registry_wf(old(resolver).fields(), old(resolver).capacity_spec()),
+        registry_wf(ctx.0, old(resolver).capacity_spec()), registry_from(ctx.0, old(resolver).fields(), ctx.1),
+        dsl::rule_fields(ctx.1).contains(field@),
+        ty matches Some(t) ==> occurrence_has_type(ctx.1, field@, t),
+    ensures final(resolver).capacity_spec() == old(resolver).capacity_spec(),
+        registry_wf(final(resolver).fields(), old(resolver).capacity_spec()), registry_from(ctx.0, final(resolver).fields(), ctx.1),
+        registry_extends(old(resolver).fields(), final(resolver).fields()),
+        result matches Ok(c) ==> field_at_coord(final(resolver).fields(), c, field@)
+            && (ty is Some ==> final(resolver).fields()[c.0 as int].1 == ty),
+        result matches Err(e) ==> compile_error(e, ctx.1, ctx.0, old(resolver).capacity_spec()),
+{
+    let ghost a = resolver.fields();
+    let ghost cap = resolver.capacity_spec();
+    let res = resolver.resolve(field, ty);
+    proof {
+        lemma_registry_transitive(ctx.0, a, resolver.fields());
+        match res {
+            Ok(_) => {
+                assert forall|f: FieldView| #[trigger] registry_ty(resolver.fields()).contains_key(f) && !registry_ty(ctx.0).contains_key(f) implies
+                    occurrence_has_type(ctx.1, f, registry_ty(resolver.fields())[f]) by {
+                    if f != field@ || ty is None { assert(registry_ty(a).contains_key(f)); }
+                }
+            },
+            Err(HistoryError::FieldType { found, .. }) => lemma_type_failure(ctx.1, ctx.0, a, cap, field@, found),
+            Err(HistoryError::FieldCapacity { .. }) => {
+                lemma_capacity_failure(ctx.1, ctx.0, a, cap, field@);
+                lemma_registry_monotone(ctx.0, a, cap);
+            },
+            _ => {},
+        }
+    }
+    Ok(res?)
+}
+
 fn resolve_pattern_field<R: FieldResolver>(
     resolver: &mut R, field: &str, pattern: &Pattern,
     #[cfg(verus_keep_ghost)] Ghost(ctx): Ghost<(RegistryView, RuleView)>,
@@ -121,34 +160,25 @@ fn resolve_pattern_field<R: FieldResolver>(
         result matches Err(e) ==> compile_error(e, ctx.1, ctx.0, old(resolver).capacity_spec()),
 {
     let ty = match pattern { Pattern::Constant(v) => Some(v.ty()), Pattern::Variable(_) => None };
-    let ghost a = resolver.fields();
-    let ghost cap = resolver.capacity_spec();
-    let res = resolver.resolve(field, ty);
-    proof {
-        let rows = dsl::rule_occurrences(ctx.1);
-        let k = rows.index_of((field@, pattern@));
-        assert(dsl::occurrence_names(rows)[k] == field@);
-        dsl::occurrence_names(rows).to_set_ensures();
-        assert(dsl::rule_fields(ctx.1).contains(field@));
-        lemma_registry_transitive(ctx.0, a, resolver.fields());
-        match res {
-            Ok(_) => {
-                assert forall|f: FieldView| #[trigger] registry_ty(resolver.fields()).contains_key(f) && !registry_ty(ctx.0).contains_key(f) implies
-                    exists|v: ValueView| rows.contains((f, PatternView::Constant(v))) && value_ty(v) == registry_ty(resolver.fields())[f] by {
-                    if f == field@ {
-                        if let PatternView::Constant(v) = pattern@ { assert(rows.contains((f, PatternView::Constant(v)))); }
-                    }
-                }
-            },
-            Err(HistoryError::FieldType { .. }) => if let PatternView::Constant(v) = pattern@ { lemma_type_failure(ctx.1, ctx.0, a, cap, field@, v); },
-            Err(HistoryError::FieldCapacity { .. }) => {
-                lemma_capacity_failure(ctx.1, ctx.0, a, cap, field@);
-                lemma_registry_monotone(ctx.0, a, cap);
-            },
-            _ => {},
-        }
-    }
-    Ok(res?)
+    proof { lemma_occurrence_field(ctx.1, field@, pattern@); }
+    #[cfg(verus_keep_ghost)]
+    let result = resolve_field(resolver, field, ty, Ghost(ctx));
+    #[cfg(not(verus_keep_ghost))]
+    let result = resolve_field(resolver, field, ty);
+    result
+}
+
+/// An occurrence names a rule field; a constant one types it.
+proof fn lemma_occurrence_field(rule: RuleView, field: FieldView, pattern: PatternView)
+    requires dsl::rule_occurrences(rule).contains((field, pattern)),
+    ensures dsl::rule_fields(rule).contains(field),
+        pattern matches PatternView::Constant(v) ==> occurrence_has_type(rule, field, value_ty(v)),
+{
+    let rows = dsl::rule_occurrences(rule);
+    let k = rows.index_of((field, pattern));
+    assert(dsl::occurrence_names(rows)[k] == field);
+    dsl::occurrence_names(rows).to_set_ensures();
+    if let PatternView::Constant(v) = pattern { lemma_constant_type(rule, field, v); }
 }
 
 #[verifier::rlimit(30)]
@@ -247,7 +277,7 @@ fn flatten_head<'a, R: FieldResolver, L: Limits>(
 
 #[verifier::rlimit(30)]
 fn flatten_leaf<R: FieldResolver, L: Limits>(
-    test: &TestExpr, scope: &VariableScope<'_>, builder: &mut FlatBuilder<Value>,
+    test: &TestExpr, negated: bool, scope: &VariableScope<'_>, builder: &mut FlatBuilder<Value>,
     resolver: &mut R, limits: &mut L, world: &mut ObservationWorld,
     #[cfg(verus_keep_ghost)] Ghost(ctx): Ghost<(RegistryView, RuleView)>,
 ) -> (result: Result < u32, CompileError>)
@@ -264,7 +294,7 @@ fn flatten_leaf<R: FieldResolver, L: Limits>(
             && final(builder).regexes_view() == old(builder).regexes_view()
             && old(builder).tests_view().len() <= final(builder).tests_view().len() <= old(builder).tests_view().len() + test_cost(test@)
             && final(builder).tests_view().take(old(builder).tests_view().len() as int) == old(builder).tests_view()
-            && test_represents(final(builder).tests_view(), id as nat, test@, ctx.1.head, final(resolver).fields())
+            && test_represents(final(builder).tests_view(), id as nat, test@, ctx.1.head, final(resolver).fields(), negated)
             && forall|i: int| old(builder).tests_view().len() <= i < final(builder).tests_view().len() ==>
                 flat_test_within(#[trigger] final(builder).tests_view()[i], ctx.1.tail, final(resolver).fields()),
 {
@@ -273,11 +303,11 @@ fn flatten_leaf<R: FieldResolver, L: Limits>(
     let ghost h = ctx.1.head;
     let ghost prior = builder.tests_view();
     let node = match test {
-        TestExpr::True => FlatTest::Bool(true), TestExpr::False => FlatTest::Bool(false),
+        TestExpr::True => FlatTest::Bool(!negated), TestExpr::False => FlatTest::Bool(negated),
         TestExpr::Atom { comparison, pattern: atom } => {
             let ghost row = (atom.field@, atom.pattern@);
             proof {
-                reveal_with_fuel(test_view, 2); reveal_with_fuel(dsl::test_occurrences, 2);
+                reveal_with_fuel(test_view, 2); reveal_with_fuel(dsl::test_occurrences, 2); reveal_with_fuel(dsl::test_orders, 2);
                 assert(test@ == (TestView::Atom { comparison:*comparison, pattern: atom@ }));
                 lemma_test_occurrences(test@);
                 assert(dsl::test_occurrences(test@) == seq![(atom@.field, atom@.pattern)]);
@@ -285,11 +315,35 @@ fn flatten_leaf<R: FieldResolver, L: Limits>(
                 assert(dsl::test_occurrences(test@).contains(row));
                 let j = dsl::regex_occurrences(ctx.1.tail).index_of(row);
                 assert(dsl::rule_occurrences(ctx.1)[ctx.1.head.len() + j] == row);
+                lemma_occurrence_field(ctx.1, atom.field@, atom.pattern@);
+                if *comparison is Gt {
+                    assert(dsl::test_orders(test@)[0] == atom.field@);
+                    assert(dsl::test_orders(test@).contains(atom.field@));
+                    assert(dsl::rule_orders(ctx.1).contains(atom.field@));
+                    lemma_order_row(ctx.1, atom.field@);
+                }
             }
+            let gt = matches!(comparison, Comparison::Gt);
+            let ty = match &atom.pattern {
+                Pattern::Constant(v) => {
+                    let found = v.ty();
+                    if gt && !matches!(found, Ty::Int) {
+                        proof {
+                            let ts = dsl::rule_types(ctx.1);
+                            let i = ts.index_of((atom.field@, found));
+                            let k = ts.index_of((atom.field@, Ty::Int));
+                            assert(ts[i].0 == ts[k].0 && ts[i].1 != ts[k].1);
+                        }
+                        return Err(CompileError::FieldType { field: atom.field.clone(), expected: Ty::Int, found });
+                    }
+                    Some(found)
+                },
+                Pattern::Variable(_) => if gt { Some(Ty::Int) } else { None },
+            };
             #[cfg(verus_keep_ghost)]
-            let field = resolve_pattern_field(resolver, atom.field.as_str(), &atom.pattern, Ghost(ctx))?;
+            let field = resolve_field(resolver, atom.field.as_str(), ty, Ghost(ctx))?;
             #[cfg(not(verus_keep_ghost))]
-            let field = resolve_pattern_field(resolver, atom.field.as_str(), &atom.pattern)?;
+            let field = resolve_field(resolver, atom.field.as_str(), ty)?;
             proof {
                 lemma_scope_extension(*scope, builder.head_view(), h, a, resolver.fields());
                 lemma_head_extension(builder.head_view(), h, a, resolver.fields());
@@ -319,25 +373,26 @@ fn flatten_leaf<R: FieldResolver, L: Limits>(
                     FlatTerm::Variable(c)
                 },
             };
-            let positive = matches!(comparison, Comparison::Eq);
-            let compare = FlatTest::Atom { field, term, positive };
             proof { assert(atom_term_represents(field, term, atom@, h, resolver.fields())); }
-            if positive {
-                compare
-            } else {
-                let different = builder.test(compare, limits, world)?;
-                let present = builder.test(
-                    FlatTest::Atom { field, term: FlatTerm::Absent, positive: false }, limits, world,
-                )?;
-                let mut ids = Vec::new();
-                if world.try_reserve_vec_exact(&mut ids, 2).is_err() {
-                    return Err(HistoryError::AllocationFailed.into());
-                }
-                limits.enforce_memory().map_err(HistoryError::from)?;
-                ids.push(different);
-                ids.push(present);
-                assert(ids@ =~= seq![different, present]);
-                FlatTest::And(ids)
+            match comparison {
+                Comparison::Eq => FlatTest::Atom { field, term, positive: !negated },
+                Comparison::Gt => FlatTest::Gt { field, term, positive: !negated },
+                Comparison::Neq => {
+                    // `!=` holds for a present, different value; its negation for an equal or absent one.
+                    let different = builder.test(FlatTest::Atom { field, term, positive: negated }, limits, world)?;
+                    let present = builder.test(
+                        FlatTest::Atom { field, term: FlatTerm::Absent, positive: negated }, limits, world,
+                    )?;
+                    let mut ids = Vec::new();
+                    if world.try_reserve_vec_exact(&mut ids, 2).is_err() {
+                        return Err(HistoryError::AllocationFailed.into());
+                    }
+                    limits.enforce_memory().map_err(HistoryError::from)?;
+                    ids.push(different);
+                    ids.push(present);
+                    assert(ids@ =~= seq![different, present]);
+                    if negated { FlatTest::Or(ids) } else { FlatTest::And(ids) }
+                },
             }
         },
         _ => return Err(HistoryError::invariant("invalid source test leaf").into()),
@@ -437,7 +492,7 @@ fn schedule_regexes<'a, L: Limits>(
 #[verus_verify]
 #[verus_spec(result => ensures result is Ok ==> forall|ts, rs|
     run_work(final(work)@, ts, rs) == run_work(old(work)@,
-        ts + test_views(children@), rs),
+        ts + polar_views(test_views(children@), negated), rs),
     result is Ok ==> work_cost(final(work)@) == work_cost(old(work)@)
         + test_forest_cost(test_views(children@)),
     no_invariant_failure(result),
@@ -454,6 +509,7 @@ fn schedule_regexes<'a, L: Limits>(
 fn schedule_tests<'a, L: Limits>(
     work: &mut Vec<Work<'a>>,
     children: &'a [TestExpr],
+    negated: bool,
     limits: &mut L,
     world: &mut ObservationWorld,
 ) -> Result<(), HistoryError> {
@@ -462,7 +518,7 @@ fn schedule_tests<'a, L: Limits>(
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant index <= children@.len(),
             forall|ts, rs| run_work(work@, ts, rs)
-                == run_work(before, ts + test_views(children@.subrange(index as int, children@.len() as int)), rs),
+                == run_work(before, ts + polar_views(test_views(children@.subrange(index as int, children@.len() as int)), negated), rs),
             work_cost(work@) == work_cost(before)
                 + test_forest_cost(test_views(children@.subrange(index as int, children@.len() as int))),
             forall|head| work_scoped(before, head)
@@ -478,34 +534,36 @@ fn schedule_tests<'a, L: Limits>(
         limits.checkpoint()?;
         proof_decl! { let ghost previous = work@; }
         index -= 1;
-        push(work, Work::Test(&children[index]), limits, world)?;
+        push(work, Work::Test(&children[index], negated), limits, world)?;
         proof! {
             assert(work@.drop_last() =~= previous);
             assert forall|head| work_scoped(before, head)
                 && (forall|i: int| 0 <= i < children@.len()
                     ==> crate::spec::semantics::test_scoped(children@[i]@, head))
                 implies work_scoped(work@, head) by {
-                lemma_work_scoped_push(previous, Work::Test(&children[index as int]), head);
+                lemma_work_scoped_push(previous, Work::Test(&children[index as int], negated), head);
             }
             assert forall|tail| work_within(before, tail)
                 && (forall|i: int| 0 <= i < children@.len() ==> test_constants_within(children@[i]@, tail))
                 implies work_within(work@, tail) by {
-                lemma_work_within_push(previous, Work::Test(&children[index as int]), tail);
+                lemma_work_within_push(previous, Work::Test(&children[index as int], negated), tail);
             }
-            assert(match work@.last() { Work::Test(source) => source@ == children@[index as int]@, _ => false });
+            assert(match work@.last() { Work::Test(source, n) => source@ == children@[index as int]@ && n == negated, _ => false });
             reveal_with_fuel(test_forest_cost, 2);
             let suffix = test_views(children@.subrange(index as int + 1, children@.len() as int));
             assert(test_views(children@.subrange(index as int, children@.len() as int))
                 =~= seq![children@[index as int]@] + suffix);
+            assert(polar_views(test_views(children@.subrange(index as int, children@.len() as int)), negated)
+                =~= seq![norm(children@[index as int]@, negated)] + polar_views(suffix, negated));
             lemma_test_forest_cost_append(seq![children@[index as int]@], suffix);
             reveal_with_fuel(run_work, 2);
             reveal_with_fuel(work_cost, 2);
             assert forall|ts, rs| run_work(work@, ts, rs)
-                == run_work(before, ts + test_views(children@.subrange(index as int, children@.len() as int)), rs) by {
+                == run_work(before, ts + polar_views(test_views(children@.subrange(index as int, children@.len() as int)), negated), rs) by {
                 assert(run_work(work@, ts, rs)
-                    == run_work(previous, ts.push(children@[index as int]@), rs));
-                assert(ts.push(children@[index as int]@) + suffix
-                    =~= ts + test_views(children@.subrange(index as int, children@.len() as int)));
+                    == run_work(previous, ts.push(norm(children@[index as int]@, negated)), rs));
+                assert(ts.push(norm(children@[index as int]@, negated)) + polar_views(suffix, negated)
+                    =~= ts + polar_views(test_views(children@.subrange(index as int, children@.len() as int)), negated));
             }
             assert(work_cost(work@) == work_cost(previous) + test_cost(children@[index as int]@));
         }
@@ -675,7 +733,7 @@ pub fn flatten_rule_parts<R: FieldResolver, L: Limits>(
                     proof! {
                         lemma_visit_test_regex(work@, regex, test, tests.len(), test_sources, regex_sources, rule.head@, rule.tail@);
                         lemma_work_cost_push(work@, Work::FinishRegex(regex, tests.len()));
-                        lemma_work_cost_push(work@.push(Work::FinishRegex(regex, tests.len())), Work::Test(test));
+                        lemma_work_cost_push(work@.push(Work::FinishRegex(regex, tests.len())), Work::Test(test, false));
                     }
                     push(
                         &mut work,
@@ -683,7 +741,7 @@ pub fn flatten_rule_parts<R: FieldResolver, L: Limits>(
                         limits,
                         world,
                     )?;
-                    push(&mut work, Work::Test(test), limits, world)?;
+                    push(&mut work, Work::Test(test, false), limits, world)?;
                     proof! {
                         assert(run_work(work@, test_sources, regex_sources) == Some((Seq::empty(), seq![rule.tail@])));
                         assert(work_cost(work@) < work_cost(old_work));
@@ -743,10 +801,11 @@ pub fn flatten_rule_parts<R: FieldResolver, L: Limits>(
                     }
                 }
             },
-            Work::Test(test) => match test {
+            Work::Test(test, negated) => match test {
                 TestExpr::True | TestExpr::False | TestExpr::Atom { .. } => {
                     let id = flatten_leaf(
                         test,
+                        negated,
                         &scope,
                         &mut builder,
                         resolver,
@@ -761,9 +820,26 @@ pub fn flatten_rule_parts<R: FieldResolver, L: Limits>(
                         lemma_head_extension(builder.head_view(),rule.head@,old_fields,resolver.fields());
                         lemma_stack_extension(old_tests,builder.tests_view(),old_regexes,builder.regexes_view(),
                             old_test_ids,old_regex_ids,old_test_sources,old_regex_sources,rule.head@, old_fields, resolver.fields());
+                        assert(norm(test@, negated) == (test@, negated));
                     }
                     push(&mut tests, id, limits, world)?;
-                    proof! { test_sources = test_sources.push(test@); }
+                    proof! { test_sources = test_sources.push((test@, negated)); }
+                }
+                TestExpr::Not(child) => {
+                    proof! {
+                        lemma_visit_not(work@, test, &**child, negated, test_sources, regex_sources, rule.head@, rule.tail@);
+                        lemma_work_cost_push(work@, Work::Test(&**child, !negated));
+                        assert(test_cost(test@) == 1 + test_cost((&**child)@));
+                    }
+                    #[allow(
+                        clippy::explicit_auto_deref,
+                        reason = "the same term as the proof's `Work::Test(&**child, ..)`"
+                    )]
+                    push(&mut work, Work::Test(&**child, !negated), limits, world)?;
+                    proof! {
+                        assert(run_work(work@, test_sources, regex_sources) == Some((Seq::empty(), seq![rule.tail@])));
+                        assert(work_cost(work@) < work_cost(old_work));
+                    }
                 }
                 TestExpr::And(children) | TestExpr::Or(children) => {
                     proof! { match test@ {
@@ -774,7 +850,7 @@ pub fn flatten_rule_parts<R: FieldResolver, L: Limits>(
                     proof! {
                         assert(test@ == history_syntax::spec::records::TestView::And(test_views(children@))
                             || test@ == history_syntax::spec::records::TestView::Or(test_views(children@)));
-                        lemma_finish_test(work@, test, tests.len(), test_sources, regex_sources, test_views(children@), rule.head@, rule.tail@);
+                        lemma_finish_test(work@, test, tests.len(), negated, test_sources, regex_sources, test_views(children@), rule.head@, rule.tail@);
                         if crate::spec::semantics::regex_scoped(rule.tail@, rule.head@) {
                             assert forall|i: int| 0 <= i < children@.len() implies
                                 crate::spec::semantics::test_scoped(children@[i]@, rule.head@) by {
@@ -788,11 +864,11 @@ pub fn flatten_rule_parts<R: FieldResolver, L: Limits>(
                         assert(test_cost(test@) == 2 + test_forest_cost(test_views(children@)));
                     }
                     proof_decl! { let ghost prefix = work@; }
-                    proof! { lemma_work_cost_push(prefix, Work::FinishTest(test, tests.len())); }
+                    proof! { lemma_work_cost_push(prefix, Work::FinishTest(test, tests.len(), negated)); }
                     proof! { assert(work_cost(old_work) == work_cost(prefix) + test_cost(test@)); }
                     push(
                         &mut work,
-                        Work::FinishTest(test, tests.len()),
+                        Work::FinishTest(test, tests.len(), negated),
                         limits,
                         world,
                     )?;
@@ -802,7 +878,7 @@ pub fn flatten_rule_parts<R: FieldResolver, L: Limits>(
                         assert(finish.last() is FinishTest);
                         assert(work_cost(finish) == work_cost(prefix) + 1);
                     }
-                    schedule_tests(&mut work, children, limits, world)?;
+                    schedule_tests(&mut work, children, negated, limits, world)?;
                     proof! {
                         assert(run_work(work@, test_sources, regex_sources) == Some((Seq::empty(), seq![rule.tail@])));
                         assert(work_cost(work@) == work_cost(finish)
@@ -811,7 +887,7 @@ pub fn flatten_rule_parts<R: FieldResolver, L: Limits>(
                     }
                 }
             },
-            Work::FinishTest(test, start) => {
+            Work::FinishTest(test, start, negated) => {
                 proof! {
                     assert(test@ is And || test@ is Or);
                     assert(start <= test_sources.len());
@@ -819,17 +895,23 @@ pub fn flatten_rule_parts<R: FieldResolver, L: Limits>(
                 }
                 let children = take_children(&mut tests, start, limits, world)?;
                 proof_decl! { let ghost child_ids = children@; }
-                let node = match test {
-                    TestExpr::And(_) => FlatTest::And(children),
-                    TestExpr::Or(_) => FlatTest::Or(children),
+                let conjunction = match test {
+                    TestExpr::And(_) => true,
+                    TestExpr::Or(_) => false,
                     _ => return Err(HistoryError::invariant("invalid source test finish").into()),
+                };
+                // De Morgan: a negated conjunction is a disjunction of negated children, and vice versa.
+                let node = if conjunction != negated {
+                    FlatTest::And(children)
+                } else {
+                    FlatTest::Or(children)
                 };
                 proof! {
                     assert forall|i: int| 0 <= i < child_ids.len() implies
                         child_ids[i] < builder.tests_view().len() by {
                         assert(child_ids[i] == old_test_ids[start as int + i]);
                         assert(test_represents(builder.tests_view(), child_ids[i] as nat,
-                            old_test_sources[start as int + i], rule.head@, resolver.fields()));
+                            old_test_sources[start as int + i].0, rule.head@, resolver.fields(), old_test_sources[start as int + i].1));
                     }
                     assert(crate::flat::verify::references_before(child_ids, builder.tests_view().len()));
                     assert(crate::flat::verify::test_wf(builder.head_view(), node, builder.tests_view().len()));
@@ -845,24 +927,29 @@ pub fn flatten_rule_parts<R: FieldResolver, L: Limits>(
                         history_syntax::spec::records::TestView::And(items) | history_syntax::spec::records::TestView::Or(items) => items,
                         _ => arbitrary(),
                     };
-                    assert(old_test_sources.subrange(start as int, old_test_sources.len() as int) == sources);
+                    assert(old_test_sources.subrange(start as int, old_test_sources.len() as int) == polar_views(sources, negated));
+                    assert(polar_views(sources, negated).len() == sources.len());
+                    assert(old_test_sources.len() == start + sources.len());
                     assert forall|i: int| 0 <= i < sources.len() implies
-                        test_represents(builder.tests_view(), child_ids[i] as nat, sources[i], rule.head@, resolver.fields()) by {
+                        test_represents(builder.tests_view(), child_ids[i] as nat, sources[i], rule.head@, resolver.fields(), negated) by {
                         assert(child_ids[i] == old_test_ids[start as int + i]);
-                        assert(sources[i] == old_test_sources[start as int + i]);
+                        assert(polar_views(sources, negated)[i] == norm(sources[i], negated));
+                        assert(old_test_sources.subrange(start as int, old_test_sources.len() as int)[i] == old_test_sources[start as int + i]);
+                        assert(norm(sources[i], negated) == old_test_sources[start as int + i]);
+                        lemma_norm_represents(builder.tests_view(), child_ids[i] as nat, sources[i], rule.head@, resolver.fields(), negated);
                     }
                     assert forall|i: int| 0 <= i < sources.len() implies
                         crate::spec::semantics::test_scoped(sources[i], rule.head@) by {
-                        assert(test_represents(builder.tests_view(), child_ids[i] as nat, sources[i], rule.head@, resolver.fields()));
+                        assert(test_represents(builder.tests_view(), child_ids[i] as nat, sources[i], rule.head@, resolver.fields(), negated));
                     }
                     reveal_with_fuel(crate::spec::semantics::test_scoped, 2);
                     assert(crate::spec::semantics::test_scoped(test@, rule.head@));
                     assert(child_ids.len() == sources.len());
                     assert(crate::flat::verify::references_before(child_ids, id as nat));
-                    assert(test_represents(builder.tests_view(), id as nat, test@, rule.head@, resolver.fields()));
+                    assert(test_represents(builder.tests_view(), id as nat, test@, rule.head@, resolver.fields(), negated));
                 }
                 push(&mut tests, id, limits, world)?;
-                proof! { test_sources = test_sources.subrange(0, start as int).push(test@); }
+                proof! { test_sources = test_sources.subrange(0, start as int).push((test@, negated)); }
             }
             Work::FinishRegex(regex, start) => {
                 proof! {
@@ -925,7 +1012,7 @@ pub fn flatten_rule_parts<R: FieldResolver, L: Limits>(
                         FlatRegex::Test(child) => {
                             assert(child == old_test_ids.last());
                             assert(test_represents(builder.tests_view(), child as nat,
-                                old_test_sources.last(), rule.head@, resolver.fields()));
+                                old_test_sources.last().0, rule.head@, resolver.fields(), old_test_sources.last().1));
                         },
                         FlatRegex::Star(child) | FlatRegex::Complement(child) => {
                             assert(child == old_regex_ids.last());
@@ -954,7 +1041,10 @@ pub fn flatten_rule_parts<R: FieldResolver, L: Limits>(
                     match regex@ {
                         history_syntax::spec::records::RegexView::Test(source) => {
                             let child = match finished { FlatRegex::Test(id) => id, _ => arbitrary() };
-                            assert(test_represents(builder.tests_view(), child as nat, source, rule.head@, resolver.fields()));
+                            assert(old_test_sources.last() == norm(source, false));
+                            assert(test_represents(builder.tests_view(), child as nat,
+                                old_test_sources.last().0, rule.head@, resolver.fields(), old_test_sources.last().1));
+                            lemma_norm_represents(builder.tests_view(), child as nat, source, rule.head@, resolver.fields(), false);
                         },
                         history_syntax::spec::records::RegexView::Star(source) | history_syntax::spec::records::RegexView::Not(source) => {
                             let child = match finished { FlatRegex::Star(id) | FlatRegex::Complement(id) => id, _ => arbitrary() };

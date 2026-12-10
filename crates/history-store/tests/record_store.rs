@@ -25,7 +25,7 @@ fn shared_byte_domains_do_not_share_field_types() {
         .unwrap();
     let bytes = integers.numeric_store();
     assert_eq!(bytes.validate_event(&text), Ok(()));
-    assert_eq!(bytes.validate_event(&number), Ok(()));
+    assert_eq!(number.component(0), 42u64 + (1 << 63));
     assert_eq!(
         bytes.intern(
             Component(0),

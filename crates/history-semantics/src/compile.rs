@@ -342,11 +342,18 @@ impl CompiledPair {
                     } => kernel.intern_test(TestView::Atom {
                         primitive: Primitive::Eq {
                             field: *field,
-                            term: match term {
-                                FlatTerm::Constant(value) => Term::Constant(*value),
-                                FlatTerm::Variable(field) => Term::Variable(*field),
-                                FlatTerm::Absent => Term::Constant(0),
-                            },
+                            term: kernel_term(term),
+                        },
+                        positive: *positive,
+                    })?,
+                    FlatTest::Gt {
+                        field,
+                        term,
+                        positive,
+                    } => kernel.intern_test(TestView::Atom {
+                        primitive: Primitive::Gt {
+                            field: *field,
+                            term: kernel_term(term),
                         },
                         positive: *positive,
                     })?,
@@ -377,7 +384,7 @@ impl CompiledPair {
                             norm::test_truth(kernel.graph(), theta, id@, event)
                                 == source_test(*template, index as nat, theta, event) by {
                             match test {
-                                FlatTest::Bool(_) | FlatTest::Atom { .. } => {
+                                FlatTest::Bool(_) | FlatTest::Atom { .. } | FlatTest::Gt { .. } => {
                                     norm::test_lemma_truth(kernel.graph(), theta, id@, event);
                                 }
                                 FlatTest::And(children) => {
@@ -392,7 +399,7 @@ impl CompiledPair {
                         }
                     }
                     match test {
-                        FlatTest::Bool(_) | FlatTest::Atom { .. } => {
+                        FlatTest::Bool(_) | FlatTest::Atom { .. } | FlatTest::Gt { .. } => {
                             crate::verify::finite_compile::lemma_test_simple_nf(kernel.graph(), id@);
                         }
                         FlatTest::And(children) => {
@@ -414,14 +421,13 @@ impl CompiledPair {
                                 reveal_with_fuel(vocab::test_primitives, 1);
                                 assert(!vocab::test_primitives(model::lift_test(kernel.graph(), id@)).contains(p));
                             },
-                            FlatTest::Atom { field, term, .. } => {
+                            FlatTest::Atom { .. } | FlatTest::Gt { .. } => {
                                 reveal_with_fuel(model::lift_test, 1);
                                 reveal_with_fuel(vocab::test_primitives, 1);
-                                assert(p == model::Primitive::Eq(*field, term_view(*term)));
+                                assert(flat_primitive(*test) == Some(p));
                                 lemma_source_primitive_prefix(*template, template.tests@.len(), p);
-                                assert(exists|j: int| #![trigger template.tests@[j]] 0 <= j < template.tests@.len() && match template.tests@[j] {
-                                    FlatTest::Atom { field, term, .. } => p == model::Primitive::Eq(field, term_view(term)), _ => false,
-                                });
+                                assert(exists|j: int| #![trigger template.tests@[j]] 0 <= j < template.tests@.len()
+                                    && flat_primitive(template.tests@[j]) == Some(p));
                                 assert(source_primitives(*template).contains(p));
                             },
                             FlatTest::And(children) => {
@@ -668,7 +674,10 @@ impl CompiledPair {
         if METER {
             nodes.spend(1)?;
         }
-        let Primitive::Eq { field, term } = primitive;
+        let (field, term, greater) = match primitive {
+            Primitive::Eq { field, term } => (field, term, false),
+            Primitive::Gt { field, term } => (field, term, true),
+        };
         let index = field.index();
         if index >= event.arity() {
             return Ok(false);
@@ -686,7 +695,17 @@ impl CompiledPair {
                 bindings.get(index)
             }
         };
-        Ok(left == right)
+        Ok(if greater { left > right } else { left == right })
+    }
+}
+
+#[verus_verify]
+#[verus_spec(t => ensures t@ == verify::term_view(*term))]
+fn kernel_term(term: &FlatTerm<u64>) -> Term {
+    match term {
+        FlatTerm::Constant(value) => Term::Constant(*value),
+        FlatTerm::Variable(field) => Term::Variable(*field),
+        FlatTerm::Absent => Term::Constant(0),
     }
 }
 
@@ -704,7 +723,7 @@ pub(crate) fn match_cost(template: &FlatPair<u64>) -> u64 {
         decreases template.tests@.len() - index,
     ))]
     while index < template.tests.len() {
-        if let Some(FlatTest::Atom { .. }) = template.tests.get(index) {
+        if let Some(FlatTest::Atom { .. } | FlatTest::Gt { .. }) = template.tests.get(index) {
             cost = if cost > u64::MAX - 2 {
                 u64::MAX
             } else {
@@ -762,9 +781,9 @@ pub mod verify {
     {
         if 0 < n <= template.tests@.len() {
             let prior = source_primitive_prefix(template, (n - 1) as nat);
-            match template.tests@[n - 1] {
-                FlatTest::Atom { field, term, .. } => prior.insert(model::Primitive::Eq(field, term_view(term))),
-                _ => prior,
+            match flat_primitive(template.tests@[n - 1]) {
+                Some(p) => prior.insert(p),
+                None => prior,
             }
         } else { Set::empty() }
     }
@@ -778,7 +797,7 @@ pub mod verify {
         decreases n,
     {
         if 0 < n <= template.tests@.len() {
-            atom_tests(template, (n - 1) as nat) + if template.tests@[n - 1] is Atom { 1nat } else { 0nat }
+            atom_tests(template, (n - 1) as nat) + if flat_primitive(template.tests@[n - 1]) is Some { 1nat } else { 0nat }
         } else { 0 }
     }
 
@@ -805,30 +824,32 @@ pub mod verify {
         requires source_codes(template, field).contains(value),
         ensures exists|i: int| #![trigger template.tests@[i]] 0 <= i < template.tests@.len()
             && match template.tests@[i] {
-                FlatTest::Atom { field: f, term: FlatTerm::Constant(v), .. } => f == field && v as nat == value,
-                FlatTest::Atom { field: f, term: FlatTerm::Absent, .. } => f == field && value == 0,
+                FlatTest::Atom { field: f, term: FlatTerm::Constant(v), .. }
+                | FlatTest::Gt { field: f, term: FlatTerm::Constant(v), .. } => f == field && v as nat == value,
+                FlatTest::Atom { field: f, term: FlatTerm::Absent, .. }
+                | FlatTest::Gt { field: f, term: FlatTerm::Absent, .. } => f == field && value == 0,
                 _ => false,
             },
     {
         crate::symbolic_language::verify::lemma_primitive_codes_contains(source_primitives(template), field, value);
-        let raw_absent = model::Primitive::Eq(field, model::GTerm::Absent);
-        lemma_source_primitive_prefix(template, template.tests@.len(), raw_absent);
-        assert(!source_primitives(template).contains(raw_absent));
-        let p = model::Primitive::Eq(field, model::GTerm::Constant(value));
+        let p = choose|p: model::Primitive| #[trigger] source_primitives(template).contains(p)
+            && crate::verify::refinement::encoding::atom_field(p) == field
+            && crate::verify::refinement::encoding::constant_atom(p) == Some(value);
         lemma_source_primitive_prefix(template, template.tests@.len(), p);
-        let i = choose|i: int| #![trigger template.tests@[i]] 0 <= i < template.tests@.len() && match template.tests@[i] {
-            FlatTest::Atom { field: f, term, .. } => p == model::Primitive::Eq(f, term_view(term)), _ => false,
-        };
+        let i = choose|i: int| #![trigger template.tests@[i]] 0 <= i < template.tests@.len() && flat_primitive(template.tests@[i]) == Some(p);
         assert(match template.tests@[i] {
-            FlatTest::Atom { field: f, term: FlatTerm::Constant(v), .. } => f == field && v as nat == value,
-            FlatTest::Atom { field: f, term: FlatTerm::Absent, .. } => f == field && value == 0,
+            FlatTest::Atom { field: f, term: FlatTerm::Constant(v), .. }
+            | FlatTest::Gt { field: f, term: FlatTerm::Constant(v), .. } => f == field && v as nat == value,
+            FlatTest::Atom { field: f, term: FlatTerm::Absent, .. }
+            | FlatTest::Gt { field: f, term: FlatTerm::Absent, .. } => f == field && value == 0,
             _ => false,
         });
     }
 
     pub proof fn lemma_source_codes_bounded(template: FlatPair<u64>, field: Component, bound: nat)
         requires forall|i: int| #![trigger template.tests@[i]] 0 <= i < template.tests@.len() ==> match template.tests@[i] {
-            FlatTest::Atom { field: f, term: FlatTerm::Constant(v), .. } => f != field || v as nat <= bound,
+            FlatTest::Atom { field: f, term: FlatTerm::Constant(v), .. }
+            | FlatTest::Gt { field: f, term: FlatTerm::Constant(v), .. } => f != field || v as nat <= bound,
             _ => true,
         },
         ensures forall|value: nat| source_codes(template, field).contains(value) ==> value <= bound,
@@ -836,8 +857,10 @@ pub mod verify {
         assert forall|value: nat| source_codes(template, field).contains(value) implies value <= bound by {
             lemma_source_code_member(template, field, value);
             let i = choose|i: int| #![trigger template.tests@[i]] 0 <= i < template.tests@.len() && match template.tests@[i] {
-                FlatTest::Atom { field: f, term: FlatTerm::Constant(v), .. } => f == field && v as nat == value,
-                FlatTest::Atom { field: f, term: FlatTerm::Absent, .. } => f == field && value == 0,
+                FlatTest::Atom { field: f, term: FlatTerm::Constant(v), .. }
+                | FlatTest::Gt { field: f, term: FlatTerm::Constant(v), .. } => f == field && v as nat == value,
+                FlatTest::Atom { field: f, term: FlatTerm::Absent, .. }
+                | FlatTest::Gt { field: f, term: FlatTerm::Absent, .. } => f == field && value == 0,
                 _ => false,
             };
         }
@@ -846,34 +869,21 @@ pub mod verify {
     pub proof fn lemma_source_primitive_prefix(template: FlatPair<u64>, n: nat, p: model::Primitive)
         requires n <= template.tests@.len(),
         ensures source_primitive_prefix(template, n).contains(p) == (exists|i: int| #![trigger template.tests@[i]]
-            0 <= i < n && match template.tests@[i] {
-                FlatTest::Atom { field, term, .. } => p == model::Primitive::Eq(field, term_view(term)),
-                _ => false,
-            }),
+            0 <= i < n && flat_primitive(template.tests@[i]) == Some(p)),
         decreases n,
     {
         reveal_with_fuel(source_primitive_prefix, 1);
         if n > 0 {
             lemma_source_primitive_prefix(template, (n - 1) as nat, p);
-            if exists|i: int| #![trigger template.tests@[i]] 0 <= i < n && match template.tests@[i] {
-                FlatTest::Atom { field, term, .. } => p == model::Primitive::Eq(field, term_view(term)), _ => false,
-            } {
-                let i = choose|i: int| #![trigger template.tests@[i]] 0 <= i < n && match template.tests@[i] {
-                    FlatTest::Atom { field, term, .. } => p == model::Primitive::Eq(field, term_view(term)), _ => false,
-                };
+            if exists|i: int| #![trigger template.tests@[i]] 0 <= i < n && flat_primitive(template.tests@[i]) == Some(p) {
+                let i = choose|i: int| #![trigger template.tests@[i]] 0 <= i < n && flat_primitive(template.tests@[i]) == Some(p);
                 if i < n - 1 {
-                    assert(exists|j: int| #![trigger template.tests@[j]] 0 <= j < n - 1 && match template.tests@[j] {
-                        FlatTest::Atom { field, term, .. } => p == model::Primitive::Eq(field, term_view(term)), _ => false,
-                    });
+                    assert(exists|j: int| #![trigger template.tests@[j]] 0 <= j < n - 1 && flat_primitive(template.tests@[j]) == Some(p));
                 } else { assert(i == n - 1); }
             }
             if source_primitive_prefix(template, (n - 1) as nat).contains(p) {
-                let i = choose|i: int| #![trigger template.tests@[i]] 0 <= i < n - 1 && match template.tests@[i] {
-                    FlatTest::Atom { field, term, .. } => p == model::Primitive::Eq(field, term_view(term)), _ => false,
-                };
-                assert(exists|j: int| #![trigger template.tests@[j]] 0 <= j < n && match template.tests@[j] {
-                    FlatTest::Atom { field, term, .. } => p == model::Primitive::Eq(field, term_view(term)), _ => false,
-                });
+                let i = choose|i: int| #![trigger template.tests@[i]] 0 <= i < n - 1 && flat_primitive(template.tests@[i]) == Some(p);
+                assert(exists|j: int| #![trigger template.tests@[j]] 0 <= j < n && flat_primitive(template.tests@[j]) == Some(p));
             }
         }
     }
@@ -1010,6 +1020,15 @@ pub mod verify {
         }
     }
 
+    /// The kernel primitive of an atomic flat test.
+    pub open spec fn flat_primitive(test: FlatTest<u64>) -> Option<model::Primitive> {
+        match test {
+            FlatTest::Atom { field, term, .. } => Some(model::Primitive::Eq(field, term_view(term))),
+            FlatTest::Gt { field, term, .. } => Some(model::Primitive::Gt(field, term_view(term))),
+            _ => None,
+        }
+    }
+
     pub open spec fn term_view(term: FlatTerm<u64>) -> model::GTerm {
         match term {
             FlatTerm::Constant(value) => model::GTerm::Constant(value as nat),
@@ -1035,6 +1054,8 @@ pub mod verify {
             FlatTest::Bool(value) => value,
             FlatTest::Atom { field, term, positive } =>
                 model::primitive_holds(theta, model::Primitive::Eq(field, term_view(term)), event) == positive,
+            FlatTest::Gt { field, term, positive } =>
+                model::primitive_holds(theta, model::Primitive::Gt(field, term_view(term)), event) == positive,
             FlatTest::And(children) => forall|i: int| 0 <= i < children@.len()
                 ==> children@[i] < index && source_test(template, children@[i] as nat, theta, event),
             FlatTest::Or(children) => exists|i: int| 0 <= i < children@.len()
@@ -1276,7 +1297,7 @@ pub mod verify {
     }
 
     use junco_core::flat::verify as portable;
-    use junco_core::verify::encoding::{numeric_equality, pointwise, lemma_partition_lift, event_representation, event_relation, word_representation};
+    use junco_core::verify::encoding::{numeric_equality, numeric_order, pointwise, lemma_partition_lift, event_representation, event_relation, word_representation};
 
     /// Portable head matching and the numeric substitution agree coordinate by coordinate.
     pub proof fn lemma_flat_head(template: FlatPair<u64>, candidate: Seq<u64>, request: EventView)
@@ -1316,7 +1337,7 @@ pub mod verify {
             event_representation(candidate, request), event_representation(event, numeric),
             event.len() == candidate.len(),
             language::head_match(head_view(template), request, theta),
-        ensures portable::test_sem(template.tests@, id, candidate, event, numeric_equality(), Some(0u64))
+        ensures portable::test_sem(template.tests@, id, candidate, event, numeric_equality(), numeric_order(), Some(0u64))
             == source_test(template, id, theta, numeric),
         decreases id,
     {
@@ -1335,10 +1356,21 @@ pub mod verify {
                     assert(language::field_value(theta, variable) == candidate[portable::field_index(variable)] as nat);
                 }
             },
+            FlatTest::Gt { field, term, positive } => {
+                assert(0 <= portable::field_index(field) < template.head@.len());
+                assert(language::field_value(numeric, field) == event[portable::field_index(field)] as nat);
+                if let FlatTerm::Variable(variable) = term {
+                    assert(field == variable);
+                    assert(template.head@[portable::field_index(variable)] is Bind);
+                    assert(language::head_field_match(head_view(template)[portable::field_index(variable)],
+                        request[portable::field_index(variable)], theta[portable::field_index(variable)]));
+                    assert(language::field_value(theta, variable) == candidate[portable::field_index(variable)] as nat);
+                }
+            },
             FlatTest::And(children) | FlatTest::Or(children) => {
                 assert(portable::references_before(children@, id));
                 assert forall|i: int| 0 <= i < children@.len() implies
-                    portable::test_sem(template.tests@, children@[i] as nat, candidate, event, numeric_equality(), Some(0u64))
+                    portable::test_sem(template.tests@, children@[i] as nat, candidate, event, numeric_equality(), numeric_order(), Some(0u64))
                         == source_test(template, children@[i] as nat, theta, numeric) by {
                     lemma_flat_test(template, children@[i] as nat, candidate, request, event, numeric, theta);
                 }
@@ -1354,7 +1386,7 @@ pub mod verify {
             event_representation(candidate, request), word_representation(word, numeric),
             forall|i: int| 0 <= i < word.len() ==> word[i].len() == candidate.len(),
             language::head_match(head_view(template), request, theta),
-        ensures portable::flat_lang(template.tests@, template.regexes@, id, candidate, word, numeric_equality(), Some(0u64))
+        ensures portable::flat_lang(template.tests@, template.regexes@, id, candidate, word, numeric_equality(), numeric_order(), Some(0u64))
             == source_regex(template, id, theta, numeric),
         decreases id,
     {
@@ -1373,15 +1405,15 @@ pub mod verify {
             FlatRegex::Union(children) | FlatRegex::Intersect(children) => {
                 assert(portable::references_before(children@, id));
                 assert forall|i: int| 0 <= i < children@.len() implies
-                    portable::flat_lang(template.tests@, template.regexes@, children@[i] as nat, candidate, word, numeric_equality(), Some(0u64))
+                    portable::flat_lang(template.tests@, template.regexes@, children@[i] as nat, candidate, word, numeric_equality(), numeric_order(), Some(0u64))
                         == source_regex(template, children@[i] as nat, theta, numeric) by {
                     lemma_flat_regex(template, children@[i] as nat, candidate, request, word, numeric, theta);
                 }
             },
             FlatRegex::Concat(children) => {
-                if portable::flat_lang(template.tests@, template.regexes@, id, candidate, word, numeric_equality(), Some(0u64)) {
+                if portable::flat_lang(template.tests@, template.regexes@, id, candidate, word, numeric_equality(), numeric_order(), Some(0u64)) {
                     let parts = choose|parts: Seq<Seq<Seq<u64>>>| parts.len() == children@.len() && word == parts.flatten()
-                        && (forall|i: int| 0 <= i < parts.len() ==> portable::flat_lang(template.tests@, template.regexes@, children@[i] as nat, candidate, parts[i], numeric_equality(), Some(0u64)));
+                        && (forall|i: int| 0 <= i < parts.len() ==> portable::flat_lang(template.tests@, template.regexes@, children@[i] as nat, candidate, parts[i], numeric_equality(), numeric_order(), Some(0u64)));
                     junco_core::verify::flatten::lemma_partition_arity(parts, candidate.len());
                     let reverse = |n: EventView, e: Seq<u64>| event_representation(e, n);
                     assert(pointwise(numeric, word, reverse));
@@ -1405,16 +1437,16 @@ pub mod verify {
                         && forall|i: int| 0 <= i < parts.len() ==> pointwise(lifted[i], parts[i], event_relation());
                     junco_core::verify::flatten::lemma_partition_arity(lifted, candidate.len());
                     assert forall|i: int| 0 <= i < parts.len() implies
-                        portable::flat_lang(template.tests@, template.regexes@, children@[i] as nat, candidate, lifted[i], numeric_equality(), Some(0u64)) by {
+                        portable::flat_lang(template.tests@, template.regexes@, children@[i] as nat, candidate, lifted[i], numeric_equality(), numeric_order(), Some(0u64)) by {
                         lemma_flat_regex(template, children@[i] as nat, candidate, request, lifted[i], parts[i], theta);
                     }
-                    assert(portable::flat_lang(template.tests@, template.regexes@, id, candidate, word, numeric_equality(), Some(0u64)));
+                    assert(portable::flat_lang(template.tests@, template.regexes@, id, candidate, word, numeric_equality(), numeric_order(), Some(0u64)));
                 }
             },
             FlatRegex::Star(child) => {
-                if portable::flat_lang(template.tests@, template.regexes@, id, candidate, word, numeric_equality(), Some(0u64)) {
+                if portable::flat_lang(template.tests@, template.regexes@, id, candidate, word, numeric_equality(), numeric_order(), Some(0u64)) {
                     let parts = choose|parts: Seq<Seq<Seq<u64>>>| word == parts.flatten()
-                        && (forall|i: int| 0 <= i < parts.len() ==> portable::flat_lang(template.tests@, template.regexes@, child as nat, candidate, parts[i], numeric_equality(), Some(0u64)));
+                        && (forall|i: int| 0 <= i < parts.len() ==> portable::flat_lang(template.tests@, template.regexes@, child as nat, candidate, parts[i], numeric_equality(), numeric_order(), Some(0u64)));
                     junco_core::verify::flatten::lemma_partition_arity(parts, candidate.len());
                     let reverse = |n: EventView, e: Seq<u64>| event_representation(e, n);
                     assert(pointwise(numeric, word, reverse));
@@ -1438,10 +1470,10 @@ pub mod verify {
                         && forall|i: int| 0 <= i < parts.len() ==> pointwise(lifted[i], parts[i], event_relation());
                     junco_core::verify::flatten::lemma_partition_arity(lifted, candidate.len());
                     assert forall|i: int| 0 <= i < parts.len() implies
-                        portable::flat_lang(template.tests@, template.regexes@, child as nat, candidate, lifted[i], numeric_equality(), Some(0u64)) by {
+                        portable::flat_lang(template.tests@, template.regexes@, child as nat, candidate, lifted[i], numeric_equality(), numeric_order(), Some(0u64)) by {
                         lemma_flat_regex(template, child as nat, candidate, request, lifted[i], parts[i], theta);
                     }
-                    assert(portable::flat_lang(template.tests@, template.regexes@, id, candidate, word, numeric_equality(), Some(0u64)));
+                    assert(portable::flat_lang(template.tests@, template.regexes@, id, candidate, word, numeric_equality(), numeric_order(), Some(0u64)));
                 }
             },
             FlatRegex::Complement(child) => {

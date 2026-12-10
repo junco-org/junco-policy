@@ -351,16 +351,54 @@ fn counterexample_replays_read_then_edit_in_chronological_order() {
 }
 
 #[test]
+fn integer_thresholds_order_inclusion() {
+    let read = || Head::new([("action", Pattern::constant("read"))]);
+    let above = |n| ever(resource_is(Comparison::Gt, Some(n)));
+    let mut analyzer = PolicyAnalyzer::new(finite_actions());
+    assert_eq!(
+        analyzer
+            .tail_included(&read(), &above(100), &above(50))
+            .unwrap(),
+        Inclusion::Holds
+    );
+    let verdict = analyzer
+        .tail_included(&read(), &above(50), &above(100))
+        .unwrap();
+    let Inclusion::Counterexample(witness) = verdict else {
+        panic!("a resource in 51..=100 is above 50 but not above 100");
+    };
+    let [record] = witness.history.as_slice() else {
+        panic!("expected a one-event witness, got {witness:?}");
+    };
+    assert!(
+        matches!(symbolic(record, "resource"), Some(Symbolic::Constant(Value::Int(v))) if (51..=100).contains(v)),
+        "{witness:?}"
+    );
+    let (gt_r, neq_r) = (
+        ever(resource_is(Comparison::Gt, None)),
+        ever(resource_is(Comparison::Neq, None)),
+    );
+    assert!(included(&gt_r, &neq_r));
+    assert!(!included(&neq_r, &gt_r));
+    let wide = analyzer.add_rule(&forbid(read(), above(50))).unwrap();
+    let narrow = analyzer.add_rule(&forbid(read(), above(100))).unwrap();
+    assert_eq!(analyzer.covered(narrow, &[wide]).unwrap(), Inclusion::Holds);
+    assert_ne!(analyzer.covered(wide, &[narrow]).unwrap(), Inclusion::Holds);
+}
+
+#[test]
 fn a_register_and_a_constant_give_five_letters() {
     // `R ≐ κ_R ∨ R ≐ k`: under κ_R = k the resource is k or other; otherwise k, κ_R or other.
     let atoms = [
         Atom {
             component: 2,
             operand: Operand::Register,
+            greater: false,
         },
         Atom {
             component: 2,
             operand: Operand::Constant(0),
+            greater: false,
         },
     ];
     let universes: Universes = Vec::from([None, None, None]);
@@ -384,10 +422,12 @@ fn bind_excludes_absence_from_candidate_but_not_history() {
         Atom {
             component: 0,
             operand: Operand::Register,
+            greater: false,
         },
         Atom {
             component: 0,
             operand: Operand::Constant(0),
+            greater: false,
         },
     ];
     let rows = steps(&g, &atoms, &domains).unwrap();

@@ -204,11 +204,17 @@ vstd::prelude::verus! {
     pub(crate) open spec fn field_key(field: Component) -> u64 {
         field.0 as u64
     }
+    pub(crate) open spec fn term_key_hash(field: Component, term: Term, base: u64) -> u64 {
+        match term {
+            Term::Constant(c) => hashconsius::spec_mix(hashconsius::spec_mix(field_key(field), base), c),
+            Term::Variable(v) => hashconsius::spec_mix(hashconsius::spec_mix(field_key(field), (base + 1) as u64), field_key(v)),
+            Term::Absent => hashconsius::spec_mix(field_key(field), (base + 2) as u64),
+        }
+    }
     pub(crate) open spec fn primitive_key_hash(p: Primitive) -> u64 {
         match p {
-            Primitive::Eq { field, term: Term::Constant(c) } => hashconsius::spec_mix(hashconsius::spec_mix(field_key(field), 0), c),
-            Primitive::Eq { field, term: Term::Variable(v) } => hashconsius::spec_mix(hashconsius::spec_mix(field_key(field), 1), field_key(v)),
-            Primitive::Eq { field, term: Term::Absent } => hashconsius::spec_mix(field_key(field), 2),
+            Primitive::Eq { field, term } => term_key_hash(field, term, 0),
+            Primitive::Gt { field, term } => term_key_hash(field, term, 3),
         }
     }
     impl hashconsius::HashKey for TestNode {
@@ -226,11 +232,17 @@ vstd::prelude::verus! {
             match v {
                 TestNode::True => 0,
                 TestNode::False => 1,
-                TestNode::Atom { primitive, positive } => hashconsius::mix(hashconsius::mix(2, match primitive {
-                    Primitive::Eq { field, term: Term::Constant(c) } => hashconsius::mix(hashconsius::mix(field.index() as u64, 0), c),
-                    Primitive::Eq { field, term: Term::Variable(variable) } => hashconsius::mix(hashconsius::mix(field.index() as u64, 1), variable.index() as u64),
-                    Primitive::Eq { field, term: Term::Absent } => hashconsius::mix(field.index() as u64, 2),
-                }), positive as u64),
+                TestNode::Atom { primitive, positive } => {
+                    let (field, term, base) = match primitive {
+                        Primitive::Eq { field, term } => (field, term, 0u64),
+                        Primitive::Gt { field, term } => (field, term, 3u64),
+                    };
+                    hashconsius::mix(hashconsius::mix(2, match term {
+                        Term::Constant(c) => hashconsius::mix(hashconsius::mix(field.index() as u64, base), c),
+                        Term::Variable(variable) => hashconsius::mix(hashconsius::mix(field.index() as u64, base + 1), variable.index() as u64),
+                        Term::Absent => hashconsius::mix(field.index() as u64, base + 2),
+                    }), positive as u64)
+                },
                 TestNode::And(s) => hashconsius::mix(3, s as u64),
                 TestNode::Or(s) => hashconsius::mix(4, s as u64),
             }
@@ -247,6 +259,25 @@ vstd::prelude::verus! {
                     },
                     TestNode::Atom {
                         primitive: Primitive::Eq { field: b, term: y },
+                        positive: q,
+                    },
+                ) => {
+                    a == b
+                        && p == q
+                        && match (x, y) {
+                            (Term::Constant(c), Term::Constant(d)) => c == d,
+                            (Term::Variable(c), Term::Variable(d)) => c == d,
+                            (Term::Absent, Term::Absent) => true,
+                            _ => false,
+                        }
+                },
+                (
+                    TestNode::Atom {
+                        primitive: Primitive::Gt { field: a, term: x },
+                        positive: p,
+                    },
+                    TestNode::Atom {
+                        primitive: Primitive::Gt { field: b, term: y },
                         positive: q,
                     },
                 ) => {
@@ -1430,7 +1461,8 @@ impl CanonicalStore {
         pub proof fn lemma_constant_bounds(&self)
             ensures forall|i: int| #![trigger self.graph().tests[i]]
                 0 <= i < self.graph().tests.len() ==> match self.graph().tests[i] {
-                model::TestNode::Atom(model::Primitive::Eq(_, model::GTerm::Constant(v)), _) => v <= u64::MAX,
+                model::TestNode::Atom(model::Primitive::Eq(_, model::GTerm::Constant(v)), _)
+                | model::TestNode::Atom(model::Primitive::Gt(_, model::GTerm::Constant(v)), _) => v <= u64::MAX,
                 _ => true,
             },
         {
@@ -1439,13 +1471,15 @@ impl CanonicalStore {
                     assert forall|i: int| #![trigger self.graph().tests[i]]
                         0 <= i < self.graph().tests.len() implies
                         match self.graph().tests[i] {
-                            model::TestNode::Atom(model::Primitive::Eq(_, model::GTerm::Constant(v)), _) => v <= u64::MAX,
+                            model::TestNode::Atom(model::Primitive::Eq(_, model::GTerm::Constant(v)), _)
+                            | model::TestNode::Atom(model::Primitive::Gt(_, model::GTerm::Constant(v)), _) => v <= u64::MAX,
                             _ => true,
                         } by {
                         match t.tests@[i] {
                             TestNode::Atom { primitive, .. } => {
                                 match primitive {
-                                    Primitive::Eq { term: Term::Constant(value), .. } => {},
+                                    Primitive::Eq { term: Term::Constant(value), .. }
+                                    | Primitive::Gt { term: Term::Constant(value), .. } => {},
                                     _ => {},
                                 }
                             },
@@ -2245,7 +2279,8 @@ pub mod verify {
         ensures (a == b) == (a@ == b@),
     {
         match (a, b) {
-            (Primitive::Eq { term: x, .. }, Primitive::Eq { term: y, .. }) => {
+            (Primitive::Eq { term: x, .. }, Primitive::Eq { term: y, .. })
+            | (Primitive::Gt { term: x, .. }, Primitive::Gt { term: y, .. }) => {
                 match (x, y) {
                     (junco_core::kernel::Term::Constant(_), junco_core::kernel::Term::Constant(_)) => {},
                     (junco_core::kernel::Term::Variable(_), junco_core::kernel::Term::Variable(_)) => {},
@@ -2253,6 +2288,7 @@ pub mod verify {
                     _ => {},
                 }
             },
+            _ => {},
         }
     }
     pub(super) proof fn lemma_arena_test_eq_iff_node_eq(t: &ArenaTables, a: TestNode, b: TestNode)

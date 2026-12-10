@@ -86,6 +86,7 @@ pub(crate) struct Refutation {
     crate::verify::constraint_unique::universes_distinct(*universes),
     1 <= universes@.len() <= history_syntax::MAX_ARITY, constraint@.len() == universes@.len(),
     paper_search::atoms_bounded(symbolic::regex_primitives(model::lift_regex(facade::graph(*old(language)),facade::root(*old(language)))),universes@.len()),
+    paper_search::atoms_ordered(crate::verify::ndomains(*universes),symbolic::regex_primitives(model::lift_regex(facade::graph(*old(language)),facade::root(*old(language))))),
     ensures facade::primitives_search_safe(symbolic::regex_primitives(
             model::lift_regex(facade::graph(*old(language)),facade::root(*old(language)))))
             ==> junco_core::verify::history_specs::no_invariant_failure(result),
@@ -327,6 +328,7 @@ impl Search<'_> {
             lemma_vocabulary_frame(entry,*self,vocabulary);
             assert(paper_search::atoms_bounded(facade::residual_primitives(*self.language,residual),vocabulary.len()));
             assert(atoms_wf(atoms@,vocabulary.len()));
+            crate::verify::lemma_atoms_ordered_wf(atoms@,facade::residual_primitives(*self.language,residual),*self.universes);
             lemma_edges_frame(entry,*self);
             assert forall|j: int| #![trigger self.items@[j]] 0 < j < self.items@.len() implies match self.items@[j].parent {
                 None => false,Some((p,_)) => p < index,
@@ -479,6 +481,7 @@ impl Search<'_> {
                     assert(facade::primitives_search_safe(symbolic::regex_primitives(start.state))
                         ==> facade::residual_search_safe(*self.language,successor));
                     assert(paper_search::atoms_bounded(facade::residual_primitives(*self.language,successor),vocabulary.len()));
+                    assert(paper_search::atoms_ordered(crate::verify::ndomains(universes),facade::residual_primitives(*self.language,successor)));
                     lemma_successor_nf(facade::graph(*before_successor.language),residual@,transition@,
                         facade::graph(*self.language),successor@);
                     lemma_resolved_successor(*self.language,residual,transition,successor,atoms@,letter,words.view());
@@ -885,7 +888,7 @@ fn derive_atoms(
     atom_valid(primitive) ==> junco_core::verify::history_specs::no_invariant_failure(result),
     atom_valid(primitive) ==> (result matches Err(error) ==> resource_error(error)))]
 fn validate_atom(primitive: Primitive) -> Result<(), HistoryError> {
-    let Primitive::Eq { field, term } = primitive;
+    let (Primitive::Eq { field, term } | Primitive::Gt { field, term }) = primitive;
     match term {
         Term::Constant(code) => {
             if code > u32::MAX as u64 {
@@ -913,7 +916,10 @@ fn validate_atom(primitive: Primitive) -> Result<(), HistoryError> {
 #[verus_spec(result => requires atom_valid(primitive), ensures result.component <= u8::MAX
     && result@ == primitive@ && paper_search::atoms_local(Set::empty().insert(result@)))]
 fn atom(primitive: Primitive) -> Atom {
-    let Primitive::Eq { field, term } = primitive;
+    let (greater, field, term) = match primitive {
+        Primitive::Eq { field, term } => (false, field, term),
+        Primitive::Gt { field, term } => (true, field, term),
+    };
     let operand = match term {
         Term::Constant(code) => Operand::Constant(code as ConstId),
         Term::Variable(_) => Operand::Register,
@@ -922,6 +928,7 @@ fn atom(primitive: Primitive) -> Atom {
     Atom {
         component: field.index(),
         operand,
+        greater,
     }
 }
 

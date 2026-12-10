@@ -692,6 +692,8 @@ pub enum SrcTest {
     Or(Seq<SrcTest>),
     Eq(Component, Term),
     Neq(Component, Term),
+    Gt(Component, Term),
+    Ngt(Component, Term),
 }
 
 pub enum HeadField { Any, Constant(nat), Bind }
@@ -738,6 +740,8 @@ pub open spec fn src_test_holds(theta: Subst, test: SrcTest, event: EventView) -
             && src_test_holds(theta, children[i], event),
         SrcTest::Eq(field, term) => field_value(event, field) == term_value(theta, term),
         SrcTest::Neq(field, term) => field_value(event, field) != term_value(theta, term),
+        SrcTest::Gt(field, term) => field_value(event, field) > term_value(theta, term),
+        SrcTest::Ngt(field, term) => !(field_value(event, field) > term_value(theta, term)),
     }
 }
 
@@ -763,7 +767,8 @@ pub open spec fn test_wf(test: SrcTest, head: Head) -> bool
         SrcTest::Bool(_) => true,
         SrcTest::And(children) | SrcTest::Or(children) => forall|i: int|
             0 <= i < children.len() ==> test_wf(children[i], head),
-        SrcTest::Eq(field, term) | SrcTest::Neq(field, term) => term_wf(field, term, head),
+        SrcTest::Eq(field, term) | SrcTest::Neq(field, term)
+        | SrcTest::Gt(field, term) | SrcTest::Ngt(field, term) => term_wf(field, term, head),
     }
 }
 

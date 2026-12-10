@@ -168,8 +168,9 @@ pub proof fn theorem_vacuity_corollaries(a: AnalyzerView,r: nat,f: nat,v_never: 
 /// it does not turn a type or resource error from the second validator into a grant.
 pub proof fn theorem_analyzer_to_monitor<M>(a: AnalyzerView,p: Seq<nat>,q: Seq<nat>,vp: ValidatorView,vq: ValidatorView,
     request: Request<M>, txp: Transaction, txq: Transaction, result_p: Result<Decision<M>,HistoryError>,result_q: Result<Decision<M>,HistoryError>)
-    requires at_least_as_strict_spec(a,p,q,InclusionView::Holds),vp.rules==rules_of(a,p),vq.rules==rules_of(a,q),vq.history==vp.history,
-        in_domains(a.domains,request.event@,history_view(vp.history)),check_step(vp,txp,request,result_p),check_step(vq,txq,request,result_q),
+    requires at_least_as_strict_verdict(a,p,q,InclusionView::Holds),vp.rules==rules_of(a,p),vq.rules==rules_of(a,q),vq.history==vp.history,
+        in_domains(a.domains,request.event@,history_view(vp.history)),inputs_int(policy_orders(a.rules),request.event@,history_view(vp.history)),
+        check_step(vp,txp,request,result_p),check_step(vq,txq,request,result_q),
         result_p is Ok && result_p->Ok_0 is Grant,
     ensures policy_permits(vq.rules,request.event,vq.history), !(result_q matches Ok(Decision::Denied(_))),
 {
@@ -181,6 +182,56 @@ pub proof fn theorem_analyzer_to_monitor<M>(a: AnalyzerView,p: Seq<nat>,q: Seq<n
         assert(least_violation(vq.rules,request.event,vq.history,d.index as int));
         assert(policy_denies(vq.rules,request.event,vq.history));
     }
+}
+
+/// A public verdict is the plain verdict on the ordered view, and it extends to every input in the
+/// declared domains holding integers at the `>`-compared fields.
+pub open spec fn stmt_analyzer_verdicts() -> bool {
+    &&& forall|a: AnalyzerView, r: nat, by: Seq<nat>, v: InclusionView| #[trigger] covered_verdict(a,r,by,v) ==> {
+        let fs = policy_orders(a.rules); let o = ordered_view(a,fs); let rules = rules_of(a,by);
+        &&& covered_spec(o,r,by,v)
+        &&& v is Holds ==> covers_typed(fs,a.domains,rules,a.rules[r as int])
+        &&& v matches InclusionView::Counterexample(cex) ==> (cex_has_instance(o.domains,o.known,cex)
+            ==> !covers_typed(fs,a.domains,rules,a.rules[r as int]))
+    }
+    &&& forall|a: AnalyzerView, p: Seq<nat>, q: Seq<nat>, v: InclusionView| #[trigger] at_least_as_strict_verdict(a,p,q,v) ==> {
+        let fs = policy_orders(a.rules); let o = ordered_view(a,fs);
+        &&& at_least_as_strict_spec(o,p,q,v)
+        &&& v is Holds ==> refines_typed(fs,a.domains,rules_of(a,p),rules_of(a,q))
+        &&& v matches InclusionView::Counterexample(cex) ==> (cex_has_instance(o.domains,o.known,cex)
+            ==> !refines_typed(fs,a.domains,rules_of(a,p),rules_of(a,q)))
+    }
+    &&& forall|a: AnalyzerView, r: nat, p: Seq<nat>, v: InclusionView| #[trigger] redundant_verdict(a,r,p,v) ==> {
+        let fs = policy_orders(a.rules); let o = ordered_view(a,fs);
+        &&& redundant_spec(o,r,p,v)
+        &&& v is Holds ==> removal_preserves_decisions_typed(fs,a,r,p)
+        &&& v matches InclusionView::Counterexample(cex) ==> (p.contains(r) && cex_has_instance(o.domains,o.known,cex)
+            ==> !removal_preserves_decisions_typed(fs,a,r,p))
+    }
+    &&& forall|a: AnalyzerView, head: HeadView, l: RegexView, r: RegexView, v: InclusionView|
+        #[trigger] tail_included_verdict(a,head,l,r,v) ==> {
+        let fs = tail_orders(l,r); let o = ordered_view(a,fs);
+        &&& tail_included_spec(o,head,l,r,v)
+        &&& v is Holds ==> tails_included_typed(fs,a.domains,head,l,r)
+        &&& v matches InclusionView::Counterexample(cex) ==> (cex_has_instance(o.domains,o.known,cex)
+            ==> !tails_included_typed(fs,a.domains,head,l,r))
+    }
+}
+pub proof fn theorem_verdicts() ensures stmt_analyzer_verdicts() {}
+
+/// Without a `>` comparison the verdicts are exactly the plain ones over the declared domains.
+pub proof fn theorem_unordered_analyzer(a: AnalyzerView)
+    requires policy_orders(a.rules) =~= Set::<FieldView>::empty(), a.domains.dom().subset_of(a.known.dom()),
+    ensures forall|r: nat, by: Seq<nat>, v: InclusionView| #[trigger] covered_verdict(a,r,by,v) == covered_spec(a,r,by,v),
+        forall|p: Seq<nat>, q: Seq<nat>, v: InclusionView| #[trigger] at_least_as_strict_verdict(a,p,q,v) == at_least_as_strict_spec(a,p,q,v),
+        forall|r: nat, p: Seq<nat>, v: InclusionView| #[trigger] redundant_verdict(a,r,p,v) == redundant_spec(a,r,p,v),
+{
+    let fs = policy_orders(a.rules);
+    assert(fs == Set::<FieldView>::empty());
+    lemma_unordered(a.domains, a.known);
+    assert(ordered_view(a,fs) =~= a);
+    assert forall|c: RecordView, h: Seq<RecordView>| #[trigger] inputs_int(fs,c,h) by {}
+    assert forall|r: nat, p: Seq<nat>| #[trigger] removal_preserves_decisions_typed(fs,a,r,p) == removal_preserves_decisions(a,r,p) by {}
 }
 
 pub proof fn theorem_capacity_int(d: DomainsView,known: KnownView,field: FieldView,k: nat)
@@ -197,10 +248,10 @@ fn analyzer_client(rule: &Rule,head: &Head,l: &RegexExpr,r: &RegexExpr)
     ensures result matches Ok((a,covered,redundant,strict,tails)) ==> {
         let v = AnalyzerView { domains: Map::empty(), known: rule_known(rule@), rules: seq![rule@] };
         &&& a.wf() && sem::rule_wf(rule@) && a@.domains == v.domains && a@.rules == v.rules
-        &&& covered matches Ok(c) ==> covered_spec(v,0,seq![0nat],c@)
-        &&& redundant matches Ok(c) ==> redundant_spec(v,0,seq![0nat],c@)
-        &&& strict matches Ok(c) ==> at_least_as_strict_spec(v,seq![0nat],seq![0nat],c@)
-        &&& tails matches Ok(c) ==> tail_included_spec(a@,head@,l@,r@,c@)
+        &&& covered matches Ok(c) ==> covered_verdict(v,0,seq![0nat],c@)
+        &&& redundant matches Ok(c) ==> redundant_verdict(v,0,seq![0nat],c@)
+        &&& strict matches Ok(c) ==> at_least_as_strict_verdict(v,seq![0nat],seq![0nat],c@)
+        &&& tails matches Ok(c) ==> tail_included_verdict(a@,head@,l@,r@,c@)
         &&& no_invariant_failure(covered) && no_invariant_failure(redundant) && no_invariant_failure(strict)
         &&& covered matches Err(e) ==> sem::resource_error(e)
         &&& redundant matches Err(e) ==> sem::resource_error(e)

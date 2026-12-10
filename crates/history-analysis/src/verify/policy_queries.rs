@@ -94,6 +94,18 @@ pub(crate) proof fn lemma_firing_prefix(a: PolicyAnalyzer, ids: Seq<RuleId>,
     }
 }
 
+pub(crate) proof fn lemma_templates_ordered(a: PolicyAnalyzer, ids: Seq<RuleId>, exclude: Option<RuleId>)
+    requires valid_ids(a, ids), stored_ordered(a),
+    ensures bridge::policy_ordered(a, templates(a, ids, exclude)),
+{
+    lemma_selected_ids(a, ids, exclude);
+    assert forall|i: int| 0 <= i < templates(a, ids, exclude).len()
+        implies pair_ordered(a, #[trigger] templates(a, ids, exclude)[i]) by {
+        let id = selected_ids(ids, exclude)[i];
+        assert(templates(a, ids, exclude)[i] == a.rules@[id.0 as int].numeric);
+    }
+}
+
 pub(crate) proof fn lemma_selected_ids(a: PolicyAnalyzer, ids: Seq<RuleId>, exclude: Option<RuleId>)
     requires valid_ids(a, ids),
     ensures valid_ids(a, selected_ids(ids, exclude)),
@@ -154,7 +166,7 @@ pub(crate) proof fn lemma_stored_policy(a: PolicyAnalyzer, ids: Seq<RuleId>, exc
 
 pub(crate) proof fn lemma_covered_holds(a: PolicyAnalyzer, rule: RuleId,
     ids: Seq<RuleId>, exclude: Option<RuleId>)
-    requires analyzer_state_wf(a),
+    requires analyzer_state_wf(a), stored_ordered(a),
         rule.0 < a.rules@.len(), valid_ids(a, ids),
         inclusion::n_covers(views::ndomains(a.universes), numeric_policy(a, ids, exclude),
             stored_numeric(a.rules@[rule.0 as int])),
@@ -163,6 +175,7 @@ pub(crate) proof fn lemma_covered_holds(a: PolicyAnalyzer, rule: RuleId,
     lemma_stored_rule(a, rule);
     lemma_stored_policy(a, ids, exclude);
     let left = a.rules@[rule.0 as int];
+    lemma_templates_ordered(a, ids, exclude);
     bridge::lemma_policy_covers(a, left.original@, left.numeric, stored_numeric(left),
         originals(a, ids, exclude), templates(a, ids, exclude), numeric_policy(a, ids, exclude));
 }
@@ -208,7 +221,7 @@ pub(crate) proof fn lemma_covered_decision(a: PolicyAnalyzer, rule: RuleId,
 pub(crate) proof fn lemma_covered_decision_full(a: PolicyAnalyzer, rule: RuleId,
     ids: Seq<RuleId>, exclude: Option<RuleId>, input: verdict::NumericInput,
     g: implementation::ConstraintView, decision: NumericDecision)
-    requires analyzer_state_wf(a),
+    requires analyzer_state_wf(a), stored_ordered(a),
         rule.0 < a.rules@.len(), valid_ids(a, ids),
         input.left == inclusion::denial(stored_numeric(a.rules@[rule.0 as int])),
         input.right == inclusion::firing_denials(views::ndomains(a.universes), numeric_policy(a, ids, exclude),
@@ -236,6 +249,7 @@ pub(crate) proof fn lemma_covered_decision_full(a: PolicyAnalyzer, rule: RuleId,
             decision.outcome@ == search::Outcome::Refuted(implementation::constraint_of(refutation@),
                 exec::chain_assignments(letters, alphabets))
             && slots::reconstructed(a.constants, a.universes, refutation, letters, alphabets, c);
+        lemma_templates_ordered(a, ids, exclude);
         bridge::lemma_policy_counterexample(a, left.original@, left.numeric, stored_numeric(left),
             originals(a, ids, exclude), templates(a, ids, exclude), by,
             refutation, letters, alphabets, c);

@@ -91,7 +91,7 @@ pub(crate) proof fn lemma_unsatisfiable_head_does_not_fire(
 /// Restrict the concrete split's larger comparison set to a policy's head pairs.
 pub(crate) proof fn lemma_policy_split(g: Constraint, operands: Operands, universes: Universes,
     atoms: Seq<Atom>, cases: Seq<Constraint>, policy: Seq<encoding::NRule>)
-    requires shape_wf(g, operands, universes), operands_of(operands, atoms),
+    requires shape_wf(g, operands, universes), operands_of(operands, atoms), atoms_eq_closed(atoms),
         split_contract(g, operands, universes, cases),
         inclusion::satisfiable(ndomains(universes), implementation::constraint_of(g@)),
         forall|p: (history_syntax::syntax::Component, nat)| #[trigger] inclusion::head_pairs(policy).contains(p)

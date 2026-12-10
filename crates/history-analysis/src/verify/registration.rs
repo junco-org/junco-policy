@@ -29,8 +29,8 @@ spec fn represents_literal(p: FlatPair<Value>, fields: RegistryView, k: FieldVie
 }
 
 proof fn lemma_test_literal(p: FlatPair<Value>, id: nat, t: TestView, head: HeadView, fields: RegistryView,
-    k: FieldView, v: ValueView)
-    requires fl::test_represents(p.tests@, id, t, head, fields),
+    k: FieldView, v: ValueView, negated: bool)
+    requires fl::test_represents(p.tests@, id, t, head, fields, negated),
         dsl::test_occurrences(t).contains((k, PatternView::Constant(v))),
     ensures exists|f: Component, x: Value| #[trigger] represents_literal(p, fields, k, v, f, x),
     decreases t,
@@ -42,11 +42,11 @@ proof fn lemma_test_literal(p: FlatPair<Value>, id: nat, t: TestView, head: Head
         TestView::Atom { comparison, pattern } => {
             assert(row == (pattern.field, pattern.pattern));
             fl::lemma_test_operands(p.tests@[id as int]);
-            // Neq lowers to an And: its first operand tests the literal, the second tests absence.
-            let i = if comparison is Eq { id as int } else { fl::test_operands(p.tests@[id as int])[0] as int };
+            // Neq lowers to an And or Or: its first operand tests the literal, the second tests absence.
+            let i = if comparison is Neq { fl::test_operands(p.tests@[id as int])[0] as int } else { id as int };
             assert(0 <= i < p.tests@.len());
-            assert(p.tests@[i] is Atom);
-            if let FlatTest::Atom { field, term, .. } = p.tests@[i] {
+            assert(p.tests@[i] is Atom || p.tests@[i] is Gt);
+            if let FlatTest::Atom { field, term, .. } | FlatTest::Gt { field, term, .. } = p.tests@[i] {
                 assert(fl::atom_term_represents(field, term, pattern, head, fields));
                 if let FlatTerm::Constant(x) = term {
                     enc::lemma_test_source_constant(p, i);
@@ -62,8 +62,9 @@ proof fn lemma_test_literal(p: FlatPair<Value>, id: nat, t: TestView, head: Head
             let i = choose|i: int| 0 <= i < parts.len() && (#[trigger] parts[i]).contains(row);
             let ids = fl::test_operands(p.tests@[id as int]);
             assert(parts[i] == dsl::test_occurrences(xs[i]));
-            lemma_test_literal(p, ids[i] as nat, xs[i], head, fields, k, v);
+            lemma_test_literal(p, ids[i] as nat, xs[i], head, fields, k, v, negated);
         },
+        TestView::Not(child) => lemma_test_literal(p, id, *child, head, fields, k, v, !negated),
         _ => {},
     }
 }
@@ -79,7 +80,7 @@ proof fn lemma_regex_literal(p: FlatPair<Value>, id: nat, r: RegexView, head: He
     occurrence::lemma_regex_occurrences(r);
     match r {
         RegexView::Test(t) => if let FlatRegex::Test(j) = p.regexes@[id as int] {
-            lemma_test_literal(p, j as nat, t, head, fields, k, v);
+            lemma_test_literal(p, j as nat, t, head, fields, k, v, false);
         },
         RegexView::Star(child) | RegexView::Not(child) => match p.regexes@[id as int] {
             FlatRegex::Star(j) | FlatRegex::Complement(j) =>
@@ -181,7 +182,7 @@ proof fn lemma_rule_member(rule: RuleView, k: FieldView, v: ValueView)
     }
 }
 
-proof fn lemma_lowered_literal(p: FlatPair<Value>, target: FlatPair<u64>, book: enc::Codebook<Value>,
+pub(crate) proof fn lemma_lowered_literal(p: FlatPair<Value>, target: FlatPair<u64>, book: enc::Codebook<Value>,
     f: Component, x: Value)
     requires enc::source_constant(p, f, x), enc::lowering(p, target, book, record::value_equality()),
     ensures exists|code: u64| #[trigger] enc::encoded(book, record::value_equality(), f, x, code),
@@ -194,12 +195,16 @@ proof fn lemma_lowered_literal(p: FlatPair<Value>, target: FlatPair<u64>, book: 
         }
     } else {
         let i = choose|i: int| 0 <= i < p.tests@.len() && match #[trigger] p.tests@[i] {
-            FlatTest::Atom { field, term: FlatTerm::Constant(value), .. } => field == f && value == x,
+            FlatTest::Atom { field, term: FlatTerm::Constant(value), .. }
+            | FlatTest::Gt { field, term: FlatTerm::Constant(value), .. } => field == f && value == x,
             _ => false,
         };
         assert(enc::test_encoded(p.tests@[i], target.tests@[i], book, record::value_equality()));
-        if let FlatTest::Atom { term: FlatTerm::Constant(code), .. } = target.tests@[i] {
-            assert(enc::encoded(book, record::value_equality(), f, x, code));
+        match target.tests@[i] {
+            FlatTest::Atom { term: FlatTerm::Constant(code), .. } | FlatTest::Gt { term: FlatTerm::Constant(code), .. } => {
+                assert(enc::encoded(book, record::value_equality(), f, x, code));
+            },
+            _ => {},
         }
     }
 }
@@ -291,6 +296,25 @@ pub(crate) proof fn lemma_growth_bound(before: Constants, after: Constants, rule
             }
         }
     }
+}
+
+/// A stored rule's constants are known: lowering interned each of its literals.
+pub(crate) proof fn lemma_stored_known(c: Constants, rule: Rule, flat: FlatRule<Value>, target: FlatPair<u64>,
+    k: FieldView, v: ValueView)
+    requires constants_wf(c), fl::flattened(rule, flat, c.registry.fields()),
+        enc::lowering(flat.source, target, constant_book(c), record::value_equality()),
+        dsl::rule_constants(rule@).contains((k, v)),
+    ensures known_values(c).contains_key(k) && known_values(c)[k].contains(v),
+{
+    let fields = c.registry.fields(); let book = constant_book(c);
+    lemma_rule_literal(rule, flat, fields, k, v);
+    let (f, x) = choose|f: Component, x: Value| represents_literal(flat.source, fields, k, v, f, x);
+    lemma_lowered_literal(flat.source, target, book, f, x);
+    let code = choose|code: u64| enc::encoded(book, record::value_equality(), f, x, code);
+    lemma_encoded_code(c, f, x, code);
+    let j = code as int - 1;
+    assert(names_value(c, k, v, j));
+    lemma_known_member(c, k, v);
 }
 
 pub(crate) proof fn lemma_rule_evidence(before: Constants, after: Constants, rule: Rule,

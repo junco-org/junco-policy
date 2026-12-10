@@ -425,10 +425,10 @@ pub mod verify {
 
     /// Primitive payloads that the analyzer can represent without an invariant error.
     pub open spec fn primitives_search_safe(ps: Set<model::Primitive>) -> bool {
-        forall|p: model::Primitive| #[trigger] ps.contains(p) ==> match p {
-            model::Primitive::Eq(_, model::GTerm::Constant(code)) => code <= u32::MAX,
-            model::Primitive::Eq(field, model::GTerm::Variable(variable)) => field == variable,
-            model::Primitive::Eq(_, model::GTerm::Absent) => false, // Compiled as Constant(0).
+        forall|p: model::Primitive| #[trigger] ps.contains(p) ==> match enc::atom_term(p) {
+            model::GTerm::Constant(code) => code <= u32::MAX,
+            model::GTerm::Variable(variable) => enc::atom_field(p) == variable,
+            model::GTerm::Absent => false, // Compiled as Constant(0).
         }
     }
 
@@ -441,7 +441,8 @@ pub mod verify {
             residual_primitives(l, q).subset_of(numeric::source_primitives(template)),
             forall|i: int| #![trigger template.tests@[i]] 0 <= i < template.tests@.len()
                 ==> match template.tests@[i] {
-                    junco_core::flat::FlatTest::Atom { field, term, .. } => match term {
+                    junco_core::flat::FlatTest::Atom { field, term, .. }
+                    | junco_core::flat::FlatTest::Gt { field, term, .. } => match term {
                         junco_core::flat::FlatTerm::Constant(code) => code <= u32::MAX,
                         junco_core::flat::FlatTerm::Variable(variable) => field == variable,
                         junco_core::flat::FlatTerm::Absent => true,
@@ -451,29 +452,20 @@ pub mod verify {
         ensures residual_search_safe(l, q),
     {
         assert forall|p: model::Primitive| residual_primitives(l, q).contains(p)
-            implies match p {
-                model::Primitive::Eq(_, model::GTerm::Constant(code)) => code <= u32::MAX,
-                model::Primitive::Eq(field, model::GTerm::Variable(variable)) => field == variable,
-                model::Primitive::Eq(_, model::GTerm::Absent) => false,
+            implies match enc::atom_term(p) {
+                model::GTerm::Constant(code) => code <= u32::MAX,
+                model::GTerm::Variable(variable) => enc::atom_field(p) == variable,
+                model::GTerm::Absent => false,
             } by {
             numeric::lemma_source_primitive_prefix(template, template.tests@.len(), p);
             let i = choose|i: int| #![trigger template.tests@[i]] 0 <= i < template.tests@.len()
-                && match template.tests@[i] {
-                    junco_core::flat::FlatTest::Atom { field, term, .. } =>
-                        p == model::Primitive::Eq(field, numeric::term_view(term)),
-                    _ => false,
-                };
+                && numeric::flat_primitive(template.tests@[i]) == Some(p);
         }
     }
 
     pub open spec fn primitive_codes(ps: Set<model::Primitive>, c: Component) -> Set<nat> {
-        ps.filter(|p: model::Primitive| match p {
-            model::Primitive::Eq(field, model::GTerm::Constant(_) | model::GTerm::Absent) => field == c,
-            _ => false,
-        }).map(|p: model::Primitive| match p {
-            model::Primitive::Eq(_, model::GTerm::Constant(v)) => v,
-            _ => 0nat,
-        })
+        ps.filter(|p: model::Primitive| enc::atom_field(p) == c && enc::constant_atom(p) is Some)
+            .map(|p: model::Primitive| match enc::constant_atom(p) { Some(v) => v, None => 0nat })
     }
 
     pub open spec fn residual_codes(l: SymbolicLanguage, q: RegexId, c: Component) -> Set<nat> {
@@ -494,23 +486,15 @@ pub mod verify {
             == enc::atom_has_code(ps, c, v),
     {
         broadcast use vstd::set::group_set_lemmas;
-        let selected = ps.filter(|p: model::Primitive| match p {
-            model::Primitive::Eq(field, model::GTerm::Constant(_) | model::GTerm::Absent) => field == c,
-            _ => false,
-        });
-        let code = |p: model::Primitive| match p {
-            model::Primitive::Eq(_, model::GTerm::Constant(v)) => v,
-            _ => 0nat,
-        };
+        let selected = ps.filter(|p: model::Primitive| enc::atom_field(p) == c && enc::constant_atom(p) is Some);
+        let code = |p: model::Primitive| match enc::constant_atom(p) { Some(v) => v, None => 0nat };
         selected.lemma_map_contains(code, v);
         if primitive_codes(ps, c).contains(v) {
             let p = choose|p: model::Primitive| selected.contains(p) && code(p) == v;
-            assert(p == model::Primitive::Eq(c, model::GTerm::Constant(v))
-                || (v == 0 && p == model::Primitive::Eq(c, model::GTerm::Absent)));
+            assert(ps.contains(p) && enc::atom_field(p) == c && enc::constant_atom(p) == Some(v));
         } else if enc::atom_has_code(ps, c, v) {
-            let p = if ps.contains(model::Primitive::Eq(c, model::GTerm::Constant(v))) {
-                model::Primitive::Eq(c, model::GTerm::Constant(v))
-            } else { model::Primitive::Eq(c, model::GTerm::Absent) };
+            let p = choose|p: model::Primitive| #[trigger] ps.contains(p) && enc::atom_field(p) == c
+                && enc::constant_atom(p) == Some(v);
             assert(selected.contains(p));
             assert(code(p) == v);
         }
@@ -696,133 +680,6 @@ pub mod verify {
         lemma_interp_transition_atoms(g, t@, theta, e1, e2);
     }
 
-    spec fn node_code(n: model::TestNode) -> nat {
-        match n {
-            model::TestNode::Atom(model::Primitive::Eq(_, model::GTerm::Constant(v)), _) => v,
-            _ => 0,
-        }
-    }
-    spec fn graph_codes(g: model::Graph) -> Set<nat> {
-        g.tests.map_values(|n: model::TestNode| node_code(n)).to_set()
-    }
-
-    proof fn lemma_test_codes(g: model::Graph, id: nat)
-        requires model::graph_wf(g), id < g.tests.len(),
-        ensures forall|c: Component, v: nat|
-            enc::test_mentions(model::lift_test(g, id), c, v) ==> graph_codes(g).contains(v),
-        decreases id,
-    {
-        model::lemma_graph_test_wf(g, id);
-        reveal_with_fuel(model::lift_test, 1);
-        reveal_with_fuel(enc::test_mentions, 1);
-        let codes = g.tests.map_values(|n: model::TestNode| node_code(n));
-        codes.to_set_ensures();
-        assert(codes[id as int] == node_code(g.tests[id as int]));
-        assert(codes.to_set().contains(codes[id as int]));
-        assert(graph_codes(g) == codes.to_set());
-        assert forall|c: Component, v: nat| enc::test_mentions(model::lift_test(g, id), c, v)
-            implies graph_codes(g).contains(v) by {
-            match g.tests[id as int] {
-                model::TestNode::And(cs) | model::TestNode::Or(cs) => {
-                    let ts = model::lift_tests(g, cs, id);
-                    let j = choose|j: int| 0 <= j < ts.len() && enc::test_mentions(ts[j], c, v);
-                    assert(ts[j] == model::lift_test(g, cs[j]));
-                    lemma_test_codes(g, cs[j]);
-                },
-                _ => {},
-            }
-        }
-    }
-
-    proof fn lemma_regex_codes(g: model::Graph, id: nat)
-        requires model::graph_wf(g), id < g.regexes.len(),
-        ensures forall|c: Component, v: nat|
-            enc::regex_mentions(model::lift_regex(g, id), c, v) ==> graph_codes(g).contains(v),
-        decreases id,
-    {
-        norm::regex_unfold(g, id);
-        reveal_with_fuel(enc::regex_mentions, 1);
-        assert forall|c: Component, v: nat| enc::regex_mentions(model::lift_regex(g, id), c, v)
-            implies graph_codes(g).contains(v) by {
-            match g.regexes[id as int].kind {
-                model::RegexKindNode::Test(t) => {
-                    assert(enc::test_mentions(model::lift_test(g, t), c, v));
-                    lemma_test_codes(g, t);
-                    assert(graph_codes(g).contains(v));
-                },
-                model::RegexKindNode::Union(cs) | model::RegexKindNode::Concat(cs)
-                | model::RegexKindNode::Intersect(cs) => {
-                    let rs = model::lift_regexes(g, cs);
-                    let j = choose|j: int| 0 <= j < rs.len() && enc::regex_mentions(rs[j], c, v);
-                    assert(rs[j] == model::lift_regex(g, cs[j]));
-                    lemma_regex_codes(g, cs[j]);
-                    assert(graph_codes(g).contains(v));
-                },
-                model::RegexKindNode::Not(r) | model::RegexKindNode::Star(r) => {
-                    lemma_regex_codes(g, r);
-                    assert(enc::regex_mentions(model::lift_regex(g, r), c, v));
-                    assert(graph_codes(g).contains(v));
-                },
-                _ => { assert(!enc::regex_mentions(model::lift_regex(g, id), c, v)); },
-            }
-        }
-    }
-
-    proof fn lemma_bounded_renaming(fixed: Set<nat>, values: Set<nat>) -> (f: spec_fn(nat) -> nat)
-        requires fixed.len() + values.len() + 4 <= u64::MAX,
-            forall|x: nat| fixed.contains(x) ==> x <= u64::MAX,
-        ensures forall|x: nat, y: nat| #![trigger f(x), f(y)] f(x) == f(y) <==> x == y,
-            forall|x: nat| fixed.contains(x) ==> f(x) == x,
-            forall|x: nat| values.contains(x) ==> f(x) <= u64::MAX,
-        decreases values.len(),
-    {
-        broadcast use vstd::set::group_set_lemmas;
-        if values.len() == 0 {
-            values.lemma_len0_is_empty();
-            |x: nat| x
-        } else {
-            let x = values.choose();
-            if x <= u64::MAX {
-                let f = lemma_bounded_renaming(fixed.insert(x), values.remove(x));
-                assert forall|z: nat| fixed.contains(z) implies f(z) == z by {
-                    assert(fixed.insert(x).contains(z));
-                }
-                assert forall|z: nat| values.contains(z) implies f(z) <= u64::MAX by {
-                    if z == x { assert(fixed.insert(x).contains(x)); }
-                    else { assert(values.remove(x).contains(z)); }
-                }
-                f
-            } else {
-                let forbidden = fixed.union(values);
-                vstd::set_lib::lemma_len_union(fixed, values);
-                let candidates = Set::<nat>::range(0, forbidden.len() + 1);
-                vstd::set_lib::range_set_properties(0nat, forbidden.len() + 1);
-                assert(exists|y: nat| candidates.contains(y) && !forbidden.contains(y)) by {
-                    if !exists|y: nat| candidates.contains(y) && !forbidden.contains(y) {
-                        assert(candidates.subset_of(forbidden));
-                        vstd::set_lib::lemma_len_subset(candidates, forbidden);
-                    }
-                }
-                let y = choose|y: nat| candidates.contains(y) && !forbidden.contains(y);
-                let rest = lemma_bounded_renaming(fixed.insert(y), values.remove(x));
-                let swap = |z: nat| if z == x { y } else if z == y { x } else { z };
-                let f = |z: nat| rest(swap(z));
-                assert forall|a: nat, b: nat| #![trigger f(a), f(b)] f(a) == f(b) <==> a == b by {
-                    assert(swap(a) == swap(b) <==> a == b);
-                }
-                assert forall|z: nat| fixed.contains(z) implies f(z) == z by {
-                    assert(z != x && z != y);
-                    assert(fixed.insert(y).contains(z));
-                }
-                assert forall|z: nat| values.contains(z) implies f(z) <= u64::MAX by {
-                    if z == x { assert(fixed.insert(y).contains(y)); }
-                    else { assert(z != y); assert(values.remove(x).contains(z)); }
-                }
-                f
-            }
-        }
-    }
-
     pub open spec fn atom_primitives(l: SymbolicLanguage, t: TransitionId) -> Set<model::Primitive> {
         atom_ids(l, t).map_values(|id: TestId| match graph(l).tests[id@ as int] {
             model::TestNode::Atom(p, _) => p,
@@ -853,55 +710,27 @@ pub mod verify {
         }
     }
 
-    /// Renaming only candidate values permits the frozen all-`nat` completeness quantifier.
+    /// The atoms of a correct derivative decide the residual language for bounded valuations.
     pub proof fn lemma_atoms_complete(l: SymbolicLanguage, q: RegexId, t: TransitionId)
         requires language_wf(l), has_atoms(l, t), symbolic::derivative_correct(graph(l), q@, t),
         ensures crate::verify::refinement::search::atoms_complete(abs(l, q), atom_primitives(l, t)),
     {
         let g = graph(l);
-        let fixed = graph_codes(g);
         lemma_language_wf(l);
-        l.pair.store.lemma_constant_bounds();
-        l.pair.store.lemma_node_count_bounds();
-        g.tests.map_values(|n: model::TestNode| node_code(n)).lemma_cardinality_of_set();
-        g.tests.map_values(|n: model::TestNode| node_code(n)).to_set_ensures();
         let primitives = atom_ids(l, t).map_values(|id: TestId| match g.tests[id@ as int] {
             model::TestNode::Atom(p, _) => p,
             _ => model::Primitive::Eq(Component(0), model::GTerm::Constant(0)),
         });
         primitives.to_set_ensures();
         assert(primitives.to_set() == atom_primitives(l, t));
-        assert forall|v: nat| fixed.contains(v) implies v <= u64::MAX by {
-            let i = choose|i: int| 0 <= i < g.tests.len() && node_code(g.tests[i]) == v;
-            match g.tests[i] {
-                model::TestNode::Atom(model::Primitive::Eq(c, model::GTerm::Constant(k)), positive) => {
-                    assert(k <= u64::MAX);
-                },
-                _ => {},
-            }
-        }
-        lemma_regex_codes(g, q@);
         assert forall|theta: Subst, e1: EventView, e2: EventView, w: Seq<EventView>|
-            theta.len() <= history_syntax::MAX_ARITY
+            theta.len() <= history_syntax::MAX_ARITY && language::event_wf(theta, theta.len())
             && (forall|p: model::Primitive| atom_primitives(l, t).contains(p)
                 ==> model::primitive_holds(theta, p, e1) == model::primitive_holds(theta, p, e2))
             implies language::numeric_lang(model::gsem(theta), abs(l, q), w.push(e1))
                 == language::numeric_lang(model::gsem(theta), abs(l, q), w.push(e2)) by {
-            theta.lemma_cardinality_of_set();
-            theta.to_set_ensures();
-            let values = theta.to_set();
-            let f = lemma_bounded_renaming(fixed, values);
-            let ft = enc::n_rename_event(f, theta);
-            let fe1 = enc::n_rename_event(f, e1);
-            let fe2 = enc::n_rename_event(f, e2);
-            let fw = enc::n_rename_history(f, w);
-            assert forall|i: int| 0 <= i < ft.len() implies ft[i] <= u64::MAX by {
-                assert(values.contains(theta[i]));
-            }
-            assert(language::event_wf(ft, ft.len()));
-            assert(enc::n_renaming_ok(f, fixed.to_iset(), ISet::full()));
             assert forall|p: model::Primitive| reach::transition_reaches_primitive(g, t@, p) implies
-                model::primitive_holds(ft, p, fe1) == model::primitive_holds(ft, p, fe2) by {
+                model::primitive_holds(theta, p, e1) == model::primitive_holds(theta, p, e2) by {
                 assert(reach::has_positive(g, atom_ids(l, t), p));
                 let i = choose|i: int| 0 <= i < atom_ids(l, t).len()
                     && atom_ids(l, t)[i]@ < g.tests.len()
@@ -909,20 +738,8 @@ pub mod verify {
                 assert(primitives[i] == p);
                 assert(primitives.to_set().contains(primitives[i]));
                 assert(atom_primitives(l, t).contains(p));
-                let id = atom_ids(l, t)[i]@;
-                lemma_test_codes(g, id);
-                enc::lemma_test_rename(model::lift_test(g, id), theta, f, fixed.to_iset(), ISet::full(), e1);
-                enc::lemma_test_rename(model::lift_test(g, id), theta, f, fixed.to_iset(), ISet::full(), e2);
             }
-            lemma_transition_lang_atoms(g, t, ft, fe1, fe2, fw);
-            let u1 = w.push(e1);
-            let u2 = w.push(e2);
-            let v1 = fw.push(fe1);
-            let v2 = fw.push(fe2);
-            assert(junco_core::verify::encoding::pointwise(u1, v1, enc::n_renamed(f, ISet::full())));
-            assert(junco_core::verify::encoding::pointwise(u2, v2, enc::n_renamed(f, ISet::full())));
-            enc::lemma_lang_rename(abs(l, q), theta, f, fixed.to_iset(), ISet::full(), u1, v1);
-            enc::lemma_lang_rename(abs(l, q), theta, f, fixed.to_iset(), ISet::full(), u2, v2);
+            lemma_transition_lang_atoms(g, t, theta, e1, e2, w);
         }
     }
     }

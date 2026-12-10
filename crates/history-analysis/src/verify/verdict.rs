@@ -28,9 +28,10 @@ broadcast use {vstd::seq::group_seq_lemmas, vstd::set::group_set_lemmas};
 
 pub(crate) open spec fn test_fields_bounded<C>(test: FlatTest<C>, arity: nat) -> bool {
     match test {
-        FlatTest::Atom { field, term: FlatTerm::Variable(variable), .. } =>
+        FlatTest::Atom { field, term: FlatTerm::Variable(variable), .. }
+        | FlatTest::Gt { field, term: FlatTerm::Variable(variable), .. } =>
             field.0 < arity && variable.0 < arity,
-        FlatTest::Atom { field, .. } => field.0 < arity,
+        FlatTest::Atom { field, .. } | FlatTest::Gt { field, .. } => field.0 < arity,
         _ => true,
     }
 }
@@ -46,22 +47,13 @@ pub(crate) proof fn lemma_source_fields_bounded(source: FlatPair<u64>)
     requires source_fields_bounded(source),
     ensures search::atoms_bounded(numeric::source_primitives(source), source.head@.len()),
 {
-    assert forall|p: model::Primitive| numeric::source_primitives(source).contains(p) implies match p {
-        model::Primitive::Eq(c, model::GTerm::Constant(_)) => c.0 < source.head@.len(),
-        model::Primitive::Eq(c, model::GTerm::Variable(v)) => c.0 < source.head@.len() && v.0 < source.head@.len(),
-        model::Primitive::Eq(c, model::GTerm::Absent) => c.0 < source.head@.len(),
-    } by {
+    assert forall|p: model::Primitive| numeric::source_primitives(source).contains(p) implies
+        encoding::atom_field(p).0 < source.head@.len()
+        && (encoding::atom_term(p) matches model::GTerm::Variable(v) ==> v.0 < source.head@.len()) by {
         numeric::lemma_source_primitive_prefix(source, source.tests@.len(), p);
-        let i = choose|i: int| #![trigger source.tests@[i]] 0 <= i < source.tests@.len() && match source.tests@[i] {
-            FlatTest::Atom { field, term, .. } => p == model::Primitive::Eq(field, numeric::term_view(term)),
-            _ => false,
-        };
+        let i = choose|i: int| #![trigger source.tests@[i]] 0 <= i < source.tests@.len()
+            && numeric::flat_primitive(source.tests@[i]) == Some(p);
         assert(test_fields_bounded(source.tests@[i], source.head@.len()));
-        match source.tests@[i] {
-            FlatTest::Atom { term: FlatTerm::Constant(_), .. } => {},
-            FlatTest::Atom { term: FlatTerm::Variable(_), .. } => {},
-            _ => {},
-        }
     }
 }
 
@@ -70,8 +62,10 @@ pub(crate) open spec fn source_codes_wf(c: Constants, source: FlatPair<u64>) -> 
     &&& source_fields_bounded(source)
     &&& forall|i: int| #![trigger source.tests@[i]] 0 <= i < source.tests@.len()
         ==> match source.tests@[i] {
-            FlatTest::Atom { field, term: FlatTerm::Constant(v), .. } => v > 0 && code_field(c, field, v as nat),
-            FlatTest::Atom { field, term: FlatTerm::Variable(variable), .. } => field == variable,
+            FlatTest::Atom { field, term: FlatTerm::Constant(v), .. }
+            | FlatTest::Gt { field, term: FlatTerm::Constant(v), .. } => v > 0 && code_field(c, field, v as nat),
+            FlatTest::Atom { field, term: FlatTerm::Variable(variable), .. }
+            | FlatTest::Gt { field, term: FlatTerm::Variable(variable), .. } => field == variable,
             _ => true,
         }
 }
@@ -98,13 +92,17 @@ pub(crate) proof fn lemma_lowered_payload(c: Constants, source: FlatPair<Value>,
 {
     assert forall|i: int| #![trigger target.tests@[i]] 0 <= i < target.tests@.len()
         implies match target.tests@[i] {
-            FlatTest::Atom { field, term: FlatTerm::Constant(v), .. } => v > 0 && code_field(c, field, v as nat),
-            FlatTest::Atom { field, term: FlatTerm::Variable(variable), .. } => field == variable,
+            FlatTest::Atom { field, term: FlatTerm::Constant(v), .. }
+            | FlatTest::Gt { field, term: FlatTerm::Constant(v), .. } => v > 0 && code_field(c, field, v as nat),
+            FlatTest::Atom { field, term: FlatTerm::Variable(variable), .. }
+            | FlatTest::Gt { field, term: FlatTerm::Variable(variable), .. } => field == variable,
             _ => true,
         } by {
-        if let FlatTest::Atom { field, term: FlatTerm::Constant(v), .. } = target.tests@[i] {
+        if let FlatTest::Atom { field, term: FlatTerm::Constant(v), .. }
+            | FlatTest::Gt { field, term: FlatTerm::Constant(v), .. } = target.tests@[i] {
             let value = match source.tests@[i] {
-                FlatTest::Atom { term: FlatTerm::Constant(value), .. } => value,
+                FlatTest::Atom { term: FlatTerm::Constant(value), .. }
+                | FlatTest::Gt { term: FlatTerm::Constant(value), .. } => value,
                 _ => arbitrary(),
             };
             lemma_encoded_code(c, field, value, v);
@@ -112,6 +110,7 @@ pub(crate) proof fn lemma_lowered_payload(c: Constants, source: FlatPair<Value>,
             assert(junco_core::flat::verify::test_wf(source.head@, source.tests@[i], i as nat));
             match (source.tests@[i], target.tests@[i]) {
                 (FlatTest::Atom { .. }, FlatTest::Atom { .. }) => {},
+                (FlatTest::Gt { .. }, FlatTest::Gt { .. }) => {},
                 _ => {},
             }
         }
@@ -146,8 +145,10 @@ pub(crate) proof fn lemma_append_payload(c: Constants, before: FlatPair<u64>,
     assert forall|i: int| #![trigger after.tests@[i]] 0 <= i < after.tests@.len() implies
         test_fields_bounded(after.tests@[i], after.head@.len())
             && match after.tests@[i] {
-                FlatTest::Atom { field, term: FlatTerm::Constant(v), .. } => v > 0 && code_field(c, field, v as nat),
-                FlatTest::Atom { field, term: FlatTerm::Variable(variable), .. } => field == variable,
+                FlatTest::Atom { field, term: FlatTerm::Constant(v), .. }
+                | FlatTest::Gt { field, term: FlatTerm::Constant(v), .. } => v > 0 && code_field(c, field, v as nat),
+                FlatTest::Atom { field, term: FlatTerm::Variable(variable), .. }
+                | FlatTest::Gt { field, term: FlatTerm::Variable(variable), .. } => field == variable,
                 _ => true,
             } by {
         if i < before.tests@.len() { assert(after.tests@[i] == before.tests@[i]); }
@@ -155,9 +156,42 @@ pub(crate) proof fn lemma_append_payload(c: Constants, before: FlatPair<u64>,
             let j = i - before.tests@.len();
             assert(table::test_shift(source.tests@[j], after.tests@[i], before.tests@.len()));
             match (source.tests@[j], after.tests@[i]) {
-                (FlatTest::Atom { .. }, FlatTest::Atom { .. }) => {}, _ => {},
+                (FlatTest::Atom { .. }, FlatTest::Atom { .. }) => {},
+                (FlatTest::Gt { .. }, FlatTest::Gt { .. }) => {}, _ => {},
             }
         }
+    }
+}
+
+/// Appending an order-ready pair to order-ready tables keeps them order-ready.
+pub(crate) proof fn lemma_append_ordered(a: PolicyAnalyzer, before: FlatPair<u64>,
+    source: FlatPair<u64>, after: FlatPair<u64>)
+    requires pair_ordered(a, before), pair_ordered(a, source), table::frame(before, after),
+        table::tests_copied(source, after, before.tests@.len(), source.tests@.len()),
+        after.tests@.len() == before.tests@.len() + source.tests@.len(),
+    ensures pair_ordered(a, after),
+{
+    assert forall|i: int| 0 <= i < after.tests@.len() implies (#[trigger] after.tests@[i] matches FlatTest::Gt { field, .. } ==>
+        field.0 < a.universes@.len() && a.universes[field.0 as int] is Some && ascending_at(a.constants, field.0 as int)) by {
+        if i < before.tests@.len() {
+            assert(after.tests@[i] == before.tests@[i]);
+        } else {
+            let k = i - before.tests@.len();
+            assert(table::test_shift(source.tests@[k], after.tests@[i], before.tests@.len()));
+        }
+    }
+}
+
+/// Every `Gt` primitive of an order-ready pair reads a component with a declared universe.
+pub(crate) proof fn lemma_pair_atoms_ordered(a: PolicyAnalyzer, p: FlatPair<u64>, ps: Set<model::Primitive>)
+    requires pair_ordered(a, p), ps.subset_of(numeric::source_primitives(p)),
+    ensures search::atoms_ordered(ndomains(a.universes), ps),
+{
+    assert forall|q: model::Primitive| #[trigger] ps.contains(q) && q is Gt
+        implies encoding::n_domain(ndomains(a.universes), encoding::atom_field(q)) is Some by {
+        numeric::lemma_source_primitive_prefix(p, p.tests@.len(), q);
+        let i = choose|i: int| 0 <= i < p.tests@.len() && numeric::flat_primitive(p.tests@[i]) == Some(q);
+        assert(p.tests@[i] is Gt);
     }
 }
 
@@ -180,27 +214,25 @@ pub(crate) proof fn lemma_root_payload(a: PolicyAnalyzer, l: SymbolicLanguage,
     let ps = symbolic::regex_primitives(model::lift_regex(facade::graph(l), facade::root(l)));
     facade::lemma_primitive_codes_mono(ps, numeric::source_primitives(source));
     lemma_source_fields_bounded(source);
-    assert forall|p: model::Primitive| ps.contains(p) implies match p {
-        model::Primitive::Eq(c, model::GTerm::Constant(_)) => c.0 < a.universes@.len(),
-        model::Primitive::Eq(c, model::GTerm::Variable(v)) => c.0 < a.universes@.len() && v.0 < a.universes@.len(),
-        model::Primitive::Eq(c, model::GTerm::Absent) => c.0 < a.universes@.len(),
-    } by { assert(numeric::source_primitives(source).contains(p)); }
-    assert forall|p: model::Primitive| ps.contains(p) implies match p {
-        model::Primitive::Eq(_, model::GTerm::Constant(v)) => v <= u32::MAX,
-        model::Primitive::Eq(c, model::GTerm::Variable(v)) => c == v,
-        model::Primitive::Eq(_, model::GTerm::Absent) => false,
+    assert forall|p: model::Primitive| ps.contains(p) implies encoding::atom_field(p).0 < a.universes@.len()
+        && (encoding::atom_term(p) matches model::GTerm::Variable(v) ==> v.0 < a.universes@.len()) by {
+        assert(numeric::source_primitives(source).contains(p));
+    }
+    assert forall|p: model::Primitive| ps.contains(p) implies match encoding::atom_term(p) {
+        model::GTerm::Constant(v) => v <= u32::MAX,
+        model::GTerm::Variable(v) => encoding::atom_field(p) == v,
+        model::GTerm::Absent => false,
     } by {
         numeric::lemma_source_primitive_prefix(source, source.tests@.len(), p);
         let i = choose|i: int| #![trigger source.tests@[i]] 0 <= i < source.tests@.len()
-            && match source.tests@[i] {
-                FlatTest::Atom { field, term, .. } => p == model::Primitive::Eq(field, numeric::term_view(term)),
-                _ => false,
-            };
+            && numeric::flat_primitive(source.tests@[i]) == Some(p);
         match source.tests@[i] {
-            FlatTest::Atom { field, term: FlatTerm::Constant(v), .. } => {
+            FlatTest::Atom { field, term: FlatTerm::Constant(v), .. }
+            | FlatTest::Gt { field, term: FlatTerm::Constant(v), .. } => {
                 assert(code_field(a.constants, field, v as nat));
             },
-            FlatTest::Atom { field, term: FlatTerm::Variable(v), .. } => { assert(field == v); },
+            FlatTest::Atom { field, term: FlatTerm::Variable(v), .. }
+            | FlatTest::Gt { field, term: FlatTerm::Variable(v), .. } => { assert(field == v); },
             _ => {},
         }
     }
@@ -212,12 +244,15 @@ pub(crate) proof fn lemma_root_payload(a: PolicyAnalyzer, l: SymbolicLanguage,
             numeric::lemma_source_code_member(source, field, v);
             let i = choose|i: int| #![trigger source.tests@[i]] 0 <= i < source.tests@.len()
                 && match source.tests@[i] {
-                    FlatTest::Atom { field: f, term: FlatTerm::Constant(code), .. } => f == field && code as nat == v,
-                    FlatTest::Atom { field: f, term: FlatTerm::Absent, .. } => f == field && v == 0,
+                    FlatTest::Atom { field: f, term: FlatTerm::Constant(code), .. }
+                    | FlatTest::Gt { field: f, term: FlatTerm::Constant(code), .. } => f == field && code as nat == v,
+                    FlatTest::Atom { field: f, term: FlatTerm::Absent, .. }
+                    | FlatTest::Gt { field: f, term: FlatTerm::Absent, .. } => f == field && v == 0,
                     _ => false,
                 };
             match source.tests@[i] {
-                FlatTest::Atom { field: f, term: FlatTerm::Constant(code), .. } => {
+                FlatTest::Atom { field: f, term: FlatTerm::Constant(code), .. }
+                | FlatTest::Gt { field: f, term: FlatTerm::Constant(code), .. } => {
                     assert(code_field(a.constants, f, code as nat));
                     assert(code_field(a.constants, field, v));
                 },
@@ -270,6 +305,7 @@ pub(crate) open spec fn difference_language(i: TailInput, q: language::Regex<mod
 
 pub(crate) open spec fn tail_ready(a: PolicyAnalyzer, i: TailInput, q: language::Regex<model::Test>) -> bool {
     analyzer_state_wf(a) && tail_input_wf(a.constants, i) && difference_language(i, q)
+        && pair_ordered(a, i.left_numeric) && pair_ordered(a, i.right_numeric)
 }
 
 
@@ -308,6 +344,8 @@ proof fn lemma_embed_failure(a: PolicyAnalyzer, i: TailInput, q: language::Regex
         q, language::Regex::Empty, coding.theta, coding.w), coding.w.len() == h.len(),
 {
     let coding = bridge::lemma_pair_in_domains(a, c, h);
+    typed::lemma_pair_order_ready(a, i.left_numeric, c, h);
+    typed::lemma_pair_order_ready(a, i.right_numeric, c, h);
     typed::lemma_source_failure(i.left, i.right, i.left_numeric, i.right_numeric, a.constants, coding, c, h);
     lemma_numeric_head_sat(typed::template_head(i.left_numeric), coding.theta);
     lemma_empty_language(coding.theta, coding.w);
@@ -342,6 +380,7 @@ pub(crate) proof fn lemma_shortest(a: PolicyAnalyzer, i: TailInput, q: language:
 
 pub(crate) proof fn lemma_no_candidates(a: PolicyAnalyzer, i: TailInput)
     requires analyzer_state_wf(a), tail_input_wf(a.constants, i),
+        pair_ordered(a, i.left_numeric), pair_ordered(a, i.right_numeric),
         !inclusion::satisfiable(ndomains(a.universes), inclusion::head_constraint(typed::template_head(i.left_numeric))),
     ensures tails_included(a@.domains, i.left.head@, i.left.tail@, i.right.tail@),
 {
@@ -349,6 +388,8 @@ pub(crate) proof fn lemma_no_candidates(a: PolicyAnalyzer, i: TailInput)
         implies !tail_fails(i.left.head@, i.left.tail@, i.right.tail@)(c, h) by {
         if tail_fails(i.left.head@, i.left.tail@, i.right.tail@)(c, h) {
             let coding = bridge::lemma_pair_in_domains(a, c, h);
+            typed::lemma_pair_order_ready(a, i.left_numeric, c, h);
+            typed::lemma_pair_order_ready(a, i.right_numeric, c, h);
             typed::lemma_source_failure(i.left, i.right, i.left_numeric, i.right_numeric, a.constants, coding, c, h);
             let theta = coding.theta;
             lemma_numeric_head_sat(typed::template_head(i.left_numeric), theta);
@@ -380,6 +421,8 @@ pub(crate) proof fn lemma_counterexample(a: PolicyAnalyzer, i: TailInput, q: lan
         assert(inclusion::inclusion_cex(ndomains(a.universes), inclusion::head_constraint(typed::template_head(i.left_numeric)),
             q, language::Regex::Empty, theta, w));
         lemma_numeric_head_sat(typed::template_head(i.left_numeric), theta);
+        typed::lemma_pair_order_ready(a, i.left_numeric, c, h);
+        typed::lemma_pair_order_ready(a, i.right_numeric, c, h);
         typed::lemma_source_failure(i.left, i.right, i.left_numeric, i.right_numeric, a.constants, coding, c, h);
     }
     bridge::lemma_reconstructed_has_instance(a, g, letters, alphabets, result);
@@ -485,6 +528,7 @@ pub(crate) open spec fn decision_ready(a: PolicyAnalyzer, i: NumericInput, g: Co
     &&& g@.len() == a.universes@.len() && difference.head@.len() == a.universes@.len()
     &&& table::dag(difference) && difference.root < difference.regexes@.len()
     &&& inclusion::satisfiable(ndomains(a.universes), implementation::constraint_of(g@))
+    &&& pair_ordered(a, difference)
 }
 
 
@@ -552,11 +596,11 @@ pub(crate) open spec fn head_atoms_ok(a: PolicyAnalyzer, ids: Seq<crate::analyze
     &&& forall|j: int, k: int| 0 <= j < ids.len() && !excluded_id(ids[j], exclude) && 0 <= k < (history_syntax::MAX_ARITY as nat)
         ==> match #[trigger] head_comparison(a.rules@[ids[j].0 as int].numeric.head@[k]) {
             Some(v) => atoms.contains(crate::constraint::Atom { component: k as usize,
-                operand: crate::constraint::Operand::Constant(v) })
+                operand: crate::constraint::Operand::Constant(v), greater: false })
                 && atoms.contains(crate::constraint::Atom { component: k as usize,
-                    operand: crate::constraint::Operand::Register }), None => true,
+                    operand: crate::constraint::Operand::Register, greater: false }), None => true,
         }
-    &&& forall|j: int| 0 <= j < atoms.len() ==> match #[trigger] atoms[j].operand {
+    &&& forall|j: int| 0 <= j < atoms.len() ==> !atoms[j].greater && match #[trigger] atoms[j].operand {
         crate::constraint::Operand::Constant(v) => v == 0 || code_field(a.constants, Component(atoms[j].component as u8), v as nat),
         _ => true,
     }

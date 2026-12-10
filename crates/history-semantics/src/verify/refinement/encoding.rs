@@ -168,7 +168,7 @@ pub open spec fn stmt_front_end_denies() -> bool {
         record::compiled(rule, template, old_fields, maps) && represents(n, rule.mode, template)
         && registry_extends(old_fields, fields) && registry_wf(old_fields, template.head@.len())
         && registry_wf(fields, template.head@.len()) && later.len() == template.head@.len()
-        && enc::extends(maps, later, record::value_equality()) && enc::maps_wf(later, record::value_equality(), record::value_domain())
+        && enc::extends(maps, later, record::value_equality()) && enc::maps_wf(later, record::value_equality(), record::value_domain()) && record::int_ordered(fields, later)
         && record::record_encoded(fields, later, candidate, request) && record::word_encoded(fields, later, history, word)
         && enc::event_representation(request, theta) && enc::word_representation(word, w) ==> (rule_violated_view(rule@, candidate, history) == n_rule_denies(n, theta, w))
 }
@@ -179,10 +179,11 @@ pub open spec fn stmt_front_end_denies() -> bool {
 /// rules' constants, preserves denial. Together with `stmt_front_end_denies` this transfers a
 /// numeric verdict to encoded record pairs and their fresh-value instantiations.
 pub open spec fn n_renaming_ok(f: spec_fn(nat) -> nat, fixed: ISet<nat>, values: ISet<nat>) -> bool {
-    &&& forall|x: nat, y: nat| values.contains(x) && values.contains(y) ==> (#[trigger] f(x) == #[trigger] f(y) <==> x == y)
+    &&& forall|x: nat, y: nat| values.contains(x) && values.contains(y)
+        ==> (#[trigger] f(x) == #[trigger] f(y) <==> x == y) && (f(x) > f(y) <==> x > y)
     &&& forall|x: nat| #[trigger] fixed.contains(x) ==> f(x) == x
     &&& forall|x: nat, k: nat| #![trigger values.contains(x), fixed.contains(k)]
-        values.contains(x) && fixed.contains(k) ==> (f(x) == k <==> x == k)
+        values.contains(x) && fixed.contains(k) ==> (f(x) == k <==> x == k) && (f(x) > k <==> x > k)
 }
 
 pub open spec fn n_rename_event(f: spec_fn(nat) -> nat, e: EventView) -> EventView {
@@ -193,10 +194,27 @@ pub open spec fn n_rename_history(f: spec_fn(nat) -> nat, w: Seq<EventView>) -> 
     w.map(|i: int, e: EventView| n_rename_event(f, e))
 }
 
-/// Numeric comparisons can mention zero via either the raw sentinel or the canonical constant.
+/// The component an atom reads.
+pub open spec fn atom_field(p: model::Primitive) -> Component {
+    match p { model::Primitive::Eq(c, _) | model::Primitive::Gt(c, _) => c }
+}
+
+pub open spec fn atom_term(p: model::Primitive) -> model::GTerm {
+    match p { model::Primitive::Eq(_, t) | model::Primitive::Gt(_, t) => t }
+}
+
+/// The code a constant atom compares with; the raw absent sentinel is the code zero.
+pub open spec fn constant_atom(p: model::Primitive) -> Option<nat> {
+    match atom_term(p) {
+        model::GTerm::Constant(v) => Some(v),
+        model::GTerm::Absent => Some(0),
+        model::GTerm::Variable(_) => None,
+    }
+}
+
+/// Some atom compares `field` with `code` (by `=` or `>`).
 pub open spec fn atom_has_code(ps: Set<model::Primitive>, field: Component, code: nat) -> bool {
-    ps.contains(model::Primitive::Eq(field, model::GTerm::Constant(code)))
-        || (code == 0 && ps.contains(model::Primitive::Eq(field, model::GTerm::Absent)))
+    exists|p: model::Primitive| #[trigger] ps.contains(p) && atom_field(p) == field && constant_atom(p) == Some(code)
 }
 
 /// The rule's head or tail compares component `c` with the code `v`.
@@ -227,8 +245,7 @@ pub open spec fn test_mentions(t: model::Test, c: Component, v: nat) -> bool
     decreases t,
 {
     match t {
-        model::Test::Atom(model::Primitive::Eq(field, model::GTerm::Constant(k)), _) => field == c && k == v,
-        model::Test::Atom(model::Primitive::Eq(field, model::GTerm::Absent), _) => field == c && v == 0,
+        model::Test::Atom(p, _) => atom_field(p) == c && constant_atom(p) == Some(v),
         model::Test::And(cs) | model::Test::Or(cs) => exists|i: int| #![trigger test_mention_child(t, i)] 0 <= i < cs.len() && test_mentions(cs[i], c, v),
         _ => false,
     }
@@ -290,7 +307,7 @@ pub proof fn lemma_source_test_local(template: FlatPair<u64>, index: nat, a: Sub
     if index < template.tests@.len() {
         assert(portable::test_wf(template.head@, template.tests@[index as int], index));
         match template.tests@[index as int] {
-            FlatTest::Atom { field, term, positive } => {
+            FlatTest::Atom { field, term, positive } | FlatTest::Gt { field, term, positive } => {
                 if let FlatTerm::Variable(v) = term {
                     let j = portable::field_index(v);
                     assert(0 <= j < template.head@.len());
@@ -410,7 +427,7 @@ pub proof fn lemma_front_end_denies(rule: Rule, template: FlatPair<u64>, old_fie
     requires record::compiled(rule, template, old_fields, maps) && represents(n, rule.mode, template)
         && registry_extends(old_fields, fields) && registry_wf(old_fields, template.head@.len())
         && registry_wf(fields, template.head@.len()) && later.len() == template.head@.len()
-        && enc::extends(maps, later, record::value_equality()) && enc::maps_wf(later, record::value_equality(), record::value_domain())
+        && enc::extends(maps, later, record::value_equality()) && enc::maps_wf(later, record::value_equality(), record::value_domain()) && record::int_ordered(fields, later)
         && record::record_encoded(fields, later, candidate, request) && record::word_encoded(fields, later, history, word)
         && enc::event_representation(request, theta) && enc::word_representation(word, w),
     ensures (rule_violated_view(rule@, candidate, history) == n_rule_denies(n, theta, w)),
@@ -466,7 +483,7 @@ pub proof fn theorem_front_end_denies()
         record::compiled(rule, template, old_fields, maps) && represents(n, rule.mode, template)
         && registry_extends(old_fields, fields) && registry_wf(old_fields, template.head@.len())
         && registry_wf(fields, template.head@.len()) && later.len() == template.head@.len()
-        && enc::extends(maps, later, record::value_equality()) && enc::maps_wf(later, record::value_equality(), record::value_domain())
+        && enc::extends(maps, later, record::value_equality()) && enc::maps_wf(later, record::value_equality(), record::value_domain()) && record::int_ordered(fields, later)
         && record::record_encoded(fields, later, candidate, request) && record::word_encoded(fields, later, history, word)
         && enc::event_representation(request, theta) && enc::word_representation(word, w) implies (rule_violated_view(rule@, candidate, history) == n_rule_denies(n, theta, w)) by {
         lemma_front_end_denies(rule, template, old_fields, maps, fields, later, n, candidate, history, request, word, theta, w);
@@ -509,7 +526,9 @@ pub proof fn lemma_test_rename(t: model::Test, theta: Subst, f: spec_fn(nat) -> 
     reveal_with_fuel(test_mentions, 1);
     reveal_with_fuel(model::test_holds, 1);
     match t {
-        model::Test::Atom(model::Primitive::Eq(field, term), positive) => {
+        model::Test::Atom(p, positive) => {
+            let field = atom_field(p);
+            let term = atom_term(p);
             if (field.0 as nat) < e.len() {
                 lemma_rename_field(f, e, field);
                 lemma_in_values_field(values, e, field);
@@ -518,19 +537,19 @@ pub proof fn lemma_test_rename(t: model::Test, theta: Subst, f: spec_fn(nat) -> 
                     model::GTerm::Constant(k) => {
                         assert(test_mentions(t, field, k));
                         assert(fixed.contains(k));
-                        assert(f(x) == k <==> x == k);
+                        assert((f(x) == k <==> x == k) && (f(x) > k <==> x > k));
                     },
                     model::GTerm::Absent => {
                         assert(test_mentions(t, field, 0));
                         assert(fixed.contains(0));
-                        assert(f(x) == 0 <==> x == 0);
+                        assert((f(x) == 0 <==> x == 0) && (f(x) > 0 <==> x > 0));
                     },
                     model::GTerm::Variable(v) => {
                         if (v.0 as nat) < theta.len() {
                             lemma_rename_field(f, theta, v);
                             lemma_in_values_field(values, theta, v);
                             let y = language::field_value(theta, v);
-                            assert(f(x) == f(y) <==> x == y);
+                            assert((f(x) == f(y) <==> x == y) && (f(x) > f(y) <==> x > y));
                         }
                     },
                 }

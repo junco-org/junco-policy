@@ -61,6 +61,7 @@ pub(crate) proof fn lemma_policy_shortest_in_case(a: PolicyAnalyzer, left: Rule,
             implementation::constraint_of(g0@)),
         inclusion::n_no_uncovered_shorter(views::ndomains(a.universes), by_n, left_n,
             implementation::constraint_of(g0@), letters.len()),
+        pair_ordered(a, left_template), bridge::policy_ordered(a, by_templates),
     ensures minimal_in_case(a@.domains, a@.known, result@,
         uncovered(bridge::rule_views(by), left@)),
 {
@@ -81,6 +82,7 @@ pub(crate) proof fn lemma_policy_shortest_in_case(a: PolicyAnalyzer, left: Rule,
             implies !#[trigger] fails(c2, h2) by {
             let coding = bridge::lemma_pair_in_domains_with_padding(a, c2, h2, first_coding.theta);
             profile::lemma_same_profile_case(a, g0, c, h, c2, h2, first_coding, coding);
+            bridge::lemma_policy_order_ready(a, left_template, by_templates, c2, h2);
             bridge::lemma_rule_violated(a.constants, left, left_template, left_n, coding, c2, h2);
             bridge::lemma_policy_denies(a.constants, by, by_templates, by_n, coding, c2, h2);
             assert(result@.history.len() == letters.len());
@@ -94,7 +96,7 @@ pub(crate) proof fn lemma_policy_shortest_in_case(a: PolicyAnalyzer, left: Rule,
 pub(crate) proof fn lemma_covered_decision_minimal(a: PolicyAnalyzer, rule: RuleId,
     ids: Seq<RuleId>, exclude: Option<RuleId>, input: verdict::NumericInput,
     g0: Constraint, decision: NumericDecision)
-    requires analyzer_state_wf(a),
+    requires analyzer_state_wf(a), stored_ordered(a),
         rule.0 < a.rules@.len(), valid_ids(a, ids),
         verdict::constraint_codes_wf(a.constants, g0@),
         input.left == inclusion::denial(queries::stored_numeric(a.rules@[rule.0 as int])),
@@ -127,6 +129,7 @@ pub(crate) proof fn lemma_covered_decision_minimal(a: PolicyAnalyzer, rule: Rule
             && slots::reconstructed(a.constants, a.universes, g_ref, letters, alphabets, c);
         lemma_refutation_entails_start(d, implementation::constraint_of(g0@), implementation::constraint_of(g_ref@),
             input, exec::chain_assignments(letters, alphabets));
+        queries::lemma_templates_ordered(a, ids, exclude);
         lemma_policy_shortest_in_case(a, left.original@, left.numeric, queries::stored_numeric(left),
             queries::originals(a, ids, exclude), queries::templates(a, ids, exclude), by,
             g0, g_ref, letters, alphabets, c);

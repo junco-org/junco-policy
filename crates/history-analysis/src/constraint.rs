@@ -56,7 +56,7 @@ pub(crate) enum Operand {
     Constant(ConstId),
 }
 
-/// Equality between one component of an event and an operand.
+/// Equality, or integer order (`greater`), between one component of an event and an operand.
 #[verus_verify]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct Atom {
@@ -64,6 +64,8 @@ pub(crate) struct Atom {
     pub(crate) component: usize,
     /// The operand it is compared with.
     pub(crate) operand: Operand,
+    /// The component's id is greater than the operand's, rather than equal to it.
+    pub(crate) greater: bool,
 }
 
 /// What a constraint states about one register.
@@ -420,6 +422,21 @@ impl Letter {
     self.classes@.len() == self.registers@.len(),
         ensures result == implementation::letter_holds(self@, atom@))]
     pub(crate) fn holds(&self, atom: Atom) -> bool {
+        if atom.greater {
+            // Ids of an ordered component are interned in integer order.
+            let own = match self.classes[atom.component] {
+                Some(Class::Constant(value)) => value,
+                _ => return false,
+            };
+            let other = match atom.operand {
+                Operand::Constant(value) => value,
+                Operand::Register => match self.registers[atom.component] {
+                    Class::Constant(value) => value,
+                    Class::Register => return false,
+                },
+            };
+            return own > other;
+        }
         let class = match atom.operand {
             Operand::Register => self.registers[atom.component],
             Operand::Constant(value) => Class::Constant(value),
@@ -639,7 +656,6 @@ forall|i: int| 0 <= i < index ==> *refs@[i] == choices@[i],
         result matches Ok(values) ==> letter_views(values@) == letters_views(*constraint, *operands, *universes)
         && letters_contract(*constraint, *operands, *universes, values@)
         && letter_sequence(values@).no_duplicates()
-        && letter_alpha_unique(*constraint, *operands, *universes, values@)
         && forall|i: int| 0 <= i < values@.len() ==> letter_wf(values@[i]) && values@[i]@.classes.len() == constraint@.len())]
 fn letters(
     constraint: &Constraint,
@@ -693,7 +709,6 @@ forall|i: int| 0 <= i < index ==> *refs@[i] == choices@[i],
         assert(refs@.map_values(|c: &ClassChoices| option_views(c@)) =~= letter_axes(*constraint, *operands, *universes));
         assert(registers@ =~= constraint.0@.map_values(|r: RegisterConstraint| raw_register_class(r)));
         lemma_letters_contract(*constraint, *operands, *universes, result@);
-        lemma_letter_alpha_unique(*constraint, *operands, *universes, result@);
     }
     Ok(result)
 }
@@ -719,7 +734,7 @@ fn register_classes(constraint: &Constraint) -> Vec<Class> {
 /// exhaustion propagates to the analyzer.
 #[verus_verify]
 #[verus_spec(result => requires atoms_wf(atoms@, universes@.len()), constraint_wf(*constraint),
-    constraint@.len() == universes@.len(),
+    constraint@.len() == universes@.len(), atoms_ordered_wf(atoms@, *universes),
     inclusion::satisfiable(ndomains(*universes), implementation::constraint_of(constraint@)),
     ensures junco_core::verify::history_specs::no_invariant_failure(result),
         result matches Err(error) ==> resource_error(error),
@@ -732,7 +747,8 @@ pub(crate) fn steps(
     atoms: &[Atom],
     universes: &Universes,
 ) -> Result<Vec<(Constraint, Vec<Letter>)>, HistoryError> {
-    let operands = Operands::of(atoms, universes.len());
+    let extended = ordered_atoms(atoms, universes);
+    let operands = Operands::of(&extended, universes.len());
     let refinements = split(constraint, &operands, universes)?;
     let count = refinements.len();
     proof_decl! { let ghost source = refinements@; }
@@ -741,16 +757,15 @@ pub(crate) fn steps(
     let mut index = 0;
     #[cfg_attr(verus_keep_ghost, verus_spec(invariant
         index <= count, count == source.len(), result@.len() == index,
-        shape_wf(*constraint, operands, *universes), operands_of(operands, atoms@),
+        shape_wf(*constraint, operands, *universes), operands_of(operands, extended@),
+        ordered_extension(atoms@, *universes, extended@), atoms_wf(extended@, universes@.len()),
+        atoms_wf(atoms@, universes@.len()),
         constraint_views(source) == split_views(*constraint, operands, *universes),
         forall|i: int| 0 <= i < source.len() ==> constraint_wf(source[i]) && source[i]@.len() == universes@.len(),
         universes_distinct(*universes) ==> constraint_sequence(source).no_duplicates(),
         iter.obeys_prophetic_iter_laws(), iter.remaining() == source.subrange(index as int, count as int),
         forall|i: int| 0 <= i < index ==> result@[i].0 == source[i]
-            && letter_views(result@[i].1@) == letters_views(source[i], operands, *universes)
-            && letter_sequence(result@[i].1@).no_duplicates()
-            && letter_alpha_unique(source[i], operands, *universes, result@[i].1@)
-            && forall|j: int| 0 <= j < result@[i].1@.len() ==> letter_wf(result@[i].1@[j]) && result@[i].1@[j]@.classes.len() == universes@.len(),
+            && distinct_letters_result(atoms@, letters_views(source[i], operands, *universes), result@[i].1@, universes@.len()),
         decreases count - index))]
     while index < count {
         let refined = match iter.next() {
@@ -759,32 +774,308 @@ pub(crate) fn steps(
         };
         proof! { assert(refined == source[index as int]); }
         let choices = letters(&refined, &operands, universes)?;
+        let choices = distinct_letters(atoms, &choices, universes.len());
         result.push((refined, choices));
         index += 1;
     }
     proof! {
-            assert(group_constraints(result@) =~= source);
-    assert forall|i: int| 0 <= i < result@.len() implies
-        constraint_wf(result@[i].0) && result@[i].0@.len() == universes@.len()
-        && letter_views(result@[i].1@) == letters_views(result@[i].0, operands, *universes)
-        && letter_alpha_unique(result@[i].0, operands, *universes, result@[i].1@)
-        && (forall|j: int| 0 <= j < result@[i].1@.len() ==> letter_wf(result@[i].1@[j])
-            && result@[i].1@[j]@.classes.len() == universes@.len()) by {
-        assert(result@[i].0 == source[i]);
-        assert(letter_alpha_unique(source[i], operands, *universes, result@[i].1@));
-    }
-    lemma_steps_alphas_unique(*constraint, atoms@, *universes, operands, result@);
-    assert(steps_result(*constraint, atoms@, *universes, result@));
-    assert forall|i: int| 0 <= i < result@.len() implies letter_sequence(result@[i].1@).no_duplicates() by {
-        assert(result@[i].0 == source[i]);
-    }
-    if universes_distinct(*universes) {
-        assert(constraint_sequence(group_constraints(result@)) =~= constraint_sequence(source));
-        assert(constraint_sequence(group_constraints(result@)).no_duplicates());
-    }
-    assert(steps_alphas_unique(*constraint, atoms@, *universes, result@));
+        assert(group_constraints(result@) =~= source);
+        assert forall|i: int| 0 <= i < result@.len() implies
+            constraint_wf(result@[i].0) && result@[i].0@.len() == universes@.len()
+            && letter_views(result@[i].1@).subset_of(letters_views(result@[i].0, operands, *universes))
+            && letters_views(result@[i].0, operands, *universes).map(|l: implementation::LetterView|
+                implementation::letter_assignment(l, atom_set(atoms@))).subset_of(letter_views(result@[i].1@).map(
+                |l: implementation::LetterView| implementation::letter_assignment(l, atom_set(atoms@))))
+            && (forall|j: int| 0 <= j < result@[i].1@.len() ==> letter_wf(result@[i].1@[j])
+                && result@[i].1@[j]@.classes.len() == universes@.len()) by {
+            assert(result@[i].0 == source[i]);
         }
+        assert(steps_witness(*constraint, atoms@, *universes, result@, extended@, operands));
+        assert(steps_result(*constraint, atoms@, *universes, result@));
+        assert forall|i: int| 0 <= i < result@.len() implies letter_sequence(result@[i].1@).no_duplicates() by {
+            assert(result@[i].0 == source[i]);
+        }
+        if universes_distinct(*universes) {
+            assert(constraint_sequence(group_constraints(result@)) =~= constraint_sequence(source));
+            assert(constraint_sequence(group_constraints(result@)).no_duplicates());
+        }
+        assert forall|i: int| 0 <= i < result@.len() implies
+            result@[i].1@.map_values(|l: Letter| implementation::letter_assignment(l@, atom_set(atoms@))).no_duplicates() by {
+            assert(result@[i].0 == source[i]);
+        }
+        assert(steps_alphas_unique(*constraint, atoms@, *universes, result@));
+    }
     Ok(result)
+}
+
+/// `atoms` followed by the equality atoms that make every value of an ordered component a named
+/// class: the counterpart of each order atom and each value of the component's universe.
+#[allow(clippy::collapsible_if, reason = "Verus does not support let chains")]
+#[verus_verify]
+#[verus_spec(ext => requires atoms_wf(atoms@, universes@.len()), atoms_ordered_wf(atoms@, *universes),
+    ensures ordered_extension(atoms@, *universes, ext@), atoms_wf(ext@, universes@.len()))]
+fn ordered_atoms(atoms: &[Atom], universes: &Universes) -> Vec<Atom> {
+    let mut ext: Vec<Atom> = Vec::with_capacity(atoms.len());
+    let mut index = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(invariant
+        index <= atoms@.len(), ext@ == atoms@.subrange(0, index as int),
+        decreases atoms@.len() - index))]
+    while index < atoms.len() {
+        ext.push(atoms[index]);
+        index += 1;
+    }
+    proof! { assert(ext@ =~= atoms@); }
+    let mut index = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(invariant
+        index <= atoms@.len(), atoms_wf(atoms@, universes@.len()), atoms_ordered_wf(atoms@, *universes),
+        atoms@.len() <= ext@.len(), ext@.subrange(0, atoms@.len() as int) == atoms@,
+        atoms_wf(ext@, universes@.len()),
+        forall|j: int| 0 <= j < index && #[trigger] atoms@[j].greater ==> ext@.contains(equality_atom(atoms@[j])),
+        forall|j: int| atoms@.len() <= j < ext@.len() ==> !(#[trigger] ext@[j]).greater
+            && atoms@.contains(Atom { component: ext@[j].component, operand: ext@[j].operand, greater: true }),
+        decreases atoms@.len() - index))]
+    while index < atoms.len() {
+        let atom = atoms[index];
+        if atom.greater {
+            proof_decl! { let ghost before = ext@; }
+            ext.push(Atom {
+                component: atom.component,
+                operand: atom.operand,
+                greater: false,
+            });
+            proof! {
+                assert(ext@.subrange(0, atoms@.len() as int) =~= before.subrange(0, atoms@.len() as int));
+                assert(ext@[before.len() as int] == equality_atom(atom));
+                assert forall|j: int| 0 <= j < index && #[trigger] atoms@[j].greater implies ext@.contains(equality_atom(atoms@[j])) by {
+                    let i = choose|i: int| 0 <= i < before.len() && before[i] == equality_atom(atoms@[j]);
+                    assert(ext@[i] == before[i]);
+                }
+                assert(atoms@[index as int] == Atom { component: ext@[before.len() as int].component, operand: ext@[before.len() as int].operand, greater: true });
+            }
+        }
+        index += 1;
+    }
+    let mut component = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(invariant
+        component <= universes@.len(), atoms_wf(atoms@, universes@.len()), atoms_ordered_wf(atoms@, *universes),
+        atoms@.len() <= ext@.len(), ext@.subrange(0, atoms@.len() as int) == atoms@,
+        atoms_wf(ext@, universes@.len()),
+        forall|j: int| 0 <= j < atoms@.len() && #[trigger] atoms@[j].greater ==> ext@.contains(equality_atom(atoms@[j])),
+        forall|j: int| atoms@.len() <= j < ext@.len() ==> !(#[trigger] ext@[j]).greater
+            && (atoms@.contains(Atom { component: ext@[j].component, operand: ext@[j].operand, greater: true })
+                || (ext@[j].operand matches Operand::Constant(v) && greater_at(atoms@, ext@[j].component as int)
+                    && universe_has(universes[ext@[j].component as int], v))),
+        forall|k: int, v: u32| 0 <= k < component && greater_at(atoms@, k) && #[trigger] universe_has(universes[k], v)
+            ==> ext@.contains(Atom { component: k as usize, operand: Operand::Constant(v), greater: false }),
+        decreases universes@.len() - component))]
+    while component < universes.len() {
+        if has_greater(atoms, component) {
+            if let Some(values) = &universes[component] {
+                let values: &[ConstId] = values;
+                let mut index = 0;
+                #[cfg_attr(verus_keep_ghost, verus_spec(invariant
+                    index <= values@.len(), component < universes@.len(), greater_at(atoms@, component as int),
+                    universes[component as int] is Some, (*(universes[component as int]->Some_0))@ == values@,
+                    atoms_wf(atoms@, universes@.len()), atoms_ordered_wf(atoms@, *universes),
+                    atoms@.len() <= ext@.len(), ext@.subrange(0, atoms@.len() as int) == atoms@,
+                    atoms_wf(ext@, universes@.len()),
+                    forall|j: int| 0 <= j < atoms@.len() && #[trigger] atoms@[j].greater ==> ext@.contains(equality_atom(atoms@[j])),
+                    forall|j: int| atoms@.len() <= j < ext@.len() ==> !(#[trigger] ext@[j]).greater
+                        && (atoms@.contains(Atom { component: ext@[j].component, operand: ext@[j].operand, greater: true })
+                            || (ext@[j].operand matches Operand::Constant(v) && greater_at(atoms@, ext@[j].component as int)
+                                && universe_has(universes[ext@[j].component as int], v))),
+                    forall|k: int, v: u32| 0 <= k < component && greater_at(atoms@, k) && #[trigger] universe_has(universes[k], v)
+                        ==> ext@.contains(Atom { component: k as usize, operand: Operand::Constant(v), greater: false }),
+                    forall|i: int| 0 <= i < index ==> ext@.contains(Atom { component, operand: Operand::Constant(#[trigger] values@[i]), greater: false }),
+                    decreases values@.len() - index))]
+                while index < values.len() {
+                    proof_decl! { let ghost before = ext@; }
+                    let atom = Atom {
+                        component,
+                        operand: Operand::Constant(values[index]),
+                        greater: false,
+                    };
+                    ext.push(atom);
+                    proof! {
+                        assert(ext@.subrange(0, atoms@.len() as int) =~= before.subrange(0, atoms@.len() as int));
+                        assert(ext@[before.len() as int] == atom);
+                        assert(universe_has(universes[component as int], values@[index as int]));
+                        assert forall|x: Atom| before.contains(x) implies ext@.contains(x) by {
+                            let i = choose|i: int| 0 <= i < before.len() && before[i] == x;
+                            assert(ext@[i] == before[i]);
+                        }
+                    }
+                    index += 1;
+                }
+                proof! {
+                    assert forall|v: u32| #[trigger] universe_has(universes[component as int], v)
+                        implies ext@.contains(Atom { component, operand: Operand::Constant(v), greater: false }) by {
+                        let i = choose|i: int| 0 <= i < values@.len() && values@[i] == v;
+                    }
+                }
+            }
+        }
+        component += 1;
+    }
+    proof! { lemma_ordered_extension(atoms@, *universes, ext@); }
+    ext
+}
+
+#[verus_verify]
+#[verus_spec(result => ensures result == greater_at(atoms@, component as int))]
+fn has_greater(atoms: &[Atom], component: usize) -> bool {
+    let mut index = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(invariant
+        index <= atoms@.len(),
+        forall|j: int| 0 <= j < index ==> !(#[trigger] atoms@[j].greater && atoms@[j].component == component),
+        decreases atoms@.len() - index))]
+    while index < atoms.len() {
+        if atoms[index].greater && atoms[index].component == component {
+            return true;
+        }
+        index += 1;
+    }
+    false
+}
+
+/// The first letter of each assignment of `atoms`: letters naming different values of an
+/// ordered component may agree on every atom.
+// shortcut: quadratic in a refined constraint's letters; hash the truth rows if ordered groups grow large
+#[verus_verify]
+#[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
+#[verus_spec(result => requires atoms_wf(atoms@, arity as nat),
+    forall|j: int| 0 <= j < letters@.len() ==> letter_wf(letters@[j]) && letters@[j]@.classes.len() == arity,
+    ensures distinct_letters_result(atoms@, letter_views(letters@), result@, arity as nat))]
+// `arity` only appears in the contracts.
+fn distinct_letters(
+    atoms: &[Atom],
+    letters: &[Letter],
+    #[allow(unused_variables)] arity: usize,
+) -> Vec<Letter> {
+    let mut seen: Vec<Vec<bool>> = Vec::new();
+    let mut result: Vec<Letter> = Vec::new();
+    let mut index = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(invariant
+        index <= letters@.len(), seen@.len() == result@.len(), atoms_wf(atoms@, arity as nat),
+        forall|j: int| 0 <= j < letters@.len() ==> letter_wf(letters@[j]) && letters@[j]@.classes.len() == arity,
+        forall|i: int| 0 <= i < result@.len() ==> (#[trigger] seen@[i])@ == truth_row(atoms@, result@[i]@)
+            && letter_views(letters@).contains(result@[i]@)
+            && letter_wf(result@[i]) && result@[i]@.classes.len() == arity,
+        forall|j: int| 0 <= j < index ==> row_seen(atoms@, result@, truth_row(atoms@, (#[trigger] letters@[j])@)),
+        forall|i: int, k: int| 0 <= i < k < result@.len() ==> truth_row(atoms@, (#[trigger] result@[i])@) != truth_row(atoms@, (#[trigger] result@[k])@),
+        decreases letters@.len() - index))]
+    while index < letters.len() {
+        let letter = &letters[index];
+        let row = truths(atoms, letter);
+        if !contains_row(&seen, &row) {
+            proof_decl! { let ghost before = result@; let ghost seen_before = seen@; let ghost new_row = row@; }
+            seen.push(row);
+            result.push(letter.copy());
+            proof! {
+                let n = before.len() as int;
+                assert(letters@.to_set().contains(letters@[index as int]));
+                assert(result@[n]@ == letters@[index as int]@);
+                assert(letter_views(letters@).contains(result@[n]@));
+                assert(forall|i: int| 0 <= i < n ==> result@[i] == before[i] && seen@[i] == seen_before[i]);
+                assert(seen@[n]@ == new_row);
+                assert forall|i: int| 0 <= i < result@.len() implies (#[trigger] seen@[i])@ == truth_row(atoms@, result@[i]@)
+                    && letter_views(letters@).contains(result@[i]@)
+                    && letter_wf(result@[i]) && result@[i]@.classes.len() == arity by {
+                    if i < n { assert(result@[i] == before[i] && seen@[i] == seen_before[i]); }
+                    else { assert(result@[i]@ == letters@[index as int]@); }
+                }
+                assert forall|j: int| 0 <= j < index + 1 implies row_seen(atoms@, result@, truth_row(atoms@, (#[trigger] letters@[j])@)) by {
+                    if j < index {
+                        let i = choose|i: int| 0 <= i < before.len()
+                            && truth_row(atoms@, #[trigger] before[i]@) == truth_row(atoms@, letters@[j]@);
+                        assert(result@[i] == before[i]);
+                        assert(truth_row(atoms@, result@[i]@) == truth_row(atoms@, letters@[j]@));
+                    } else {
+                        assert(truth_row(atoms@, result@[n]@) == truth_row(atoms@, letters@[j]@));
+                    }
+                }
+                assert forall|i: int, k: int| 0 <= i < k < result@.len() implies
+                    truth_row(atoms@, (#[trigger] result@[i])@) != truth_row(atoms@, (#[trigger] result@[k])@) by {
+                    assert(result@[i] == before[i] && seen_before[i]@ == truth_row(atoms@, before[i]@));
+                    if k < n { assert(result@[k] == before[k]); }
+                    else { assert(seen_before[i]@ != new_row); }
+                }
+            }
+        } else {
+            proof! {
+                let i = choose|i: int| 0 <= i < seen@.len() && (#[trigger] seen@[i])@ == row@;
+                assert(truth_row(atoms@, result@[i]@) == truth_row(atoms@, letters@[index as int]@));
+            }
+        }
+        index += 1;
+    }
+    proof! {
+        assert forall|i: int| 0 <= i < result@.len() implies letter_views(letters@).contains(#[trigger] result@[i]@)
+            && letter_wf(result@[i]) && result@[i]@.classes.len() == arity by {
+            assert(seen@[i]@ == truth_row(atoms@, result@[i]@));
+        }
+        assert(index == letters@.len());
+        assert forall|j: int| 0 <= j < letters@.len() implies row_seen(atoms@, result@, truth_row(atoms@, (#[trigger] letters@[j])@)) by {
+            assert(0 <= j < index);
+        }
+        lemma_distinct_letters(atoms@, letters@, result@, arity as nat);
+    }
+    result
+}
+
+#[verus_verify]
+#[verus_spec(row => requires atoms_wf(atoms@, letter.classes@.len()), letter.classes@.len() == letter.registers@.len(),
+    ensures row@ == truth_row(atoms@, letter@))]
+fn truths(atoms: &[Atom], letter: &Letter) -> Vec<bool> {
+    let mut row = Vec::with_capacity(atoms.len());
+    let mut index = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(invariant
+        index <= atoms@.len(), atoms_wf(atoms@, letter.classes@.len()), letter.classes@.len() == letter.registers@.len(),
+        row@ == truth_row(atoms@, letter@).subrange(0, index as int),
+        decreases atoms@.len() - index))]
+    while index < atoms.len() {
+        row.push(letter.holds(atoms[index]));
+        index += 1;
+    }
+    proof! { assert(row@ =~= truth_row(atoms@, letter@)); }
+    row
+}
+
+#[verus_verify]
+#[verus_spec(result => ensures result == exists|i: int| 0 <= i < seen@.len() && (#[trigger] seen@[i])@ == row@)]
+fn contains_row(seen: &[Vec<bool>], row: &[bool]) -> bool {
+    let mut index = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(invariant
+        index <= seen@.len(), forall|i: int| 0 <= i < index ==> (#[trigger] seen@[i])@ != row@,
+        decreases seen@.len() - index))]
+    while index < seen.len() {
+        if same_row(&seen[index], row) {
+            return true;
+        }
+        index += 1;
+    }
+    false
+}
+
+#[verus_verify]
+#[verus_spec(result => ensures result == (left@ == right@))]
+fn same_row(left: &[bool], right: &[bool]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut index = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(invariant
+        index <= left@.len(), left@.len() == right@.len(),
+        forall|i: int| 0 <= i < index ==> left@[i] == right@[i],
+        decreases left@.len() - index))]
+    while index < left.len() {
+        if left[index] != right[index] {
+            return false;
+        }
+        index += 1;
+    }
+    proof! { assert(left@ =~= right@); }
+    true
 }
 
 #[verus_verify]

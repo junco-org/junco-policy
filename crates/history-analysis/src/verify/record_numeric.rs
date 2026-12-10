@@ -53,7 +53,7 @@ pub(crate) proof fn lemma_value_is_code(c: Constants, coding: NatCoding, q: Reco
         q.contains_key(c.registry.fields()[field.0 as int].0) && q[c.registry.fields()[field.0 as int].0] == c.values@[id as int - 1].1@),
 { assert(c.values@[id as int - 1].0 == field); }
 
-spec fn matches_entry(c: Constants, k: int, v: ValueView, j: int) -> bool {
+pub(crate) open spec fn matches_entry(c: Constants, k: int, v: ValueView, j: int) -> bool {
     0 <= j < c.values@.len() && c.values@[j].0.0 == k && c.values@[j].1@ == v
 }
 
@@ -152,6 +152,36 @@ pub(crate) proof fn lemma_pair_embedding(c: Constants, q: RecordView, h: Seq<Rec
     NatCoding { theta, w }
 }
 
+/// A `Gt` node of `p` compares component `k`.
+pub(crate) open spec fn gt_at(p: FlatPair<u64>, k: int) -> bool {
+    exists|i: int| 0 <= i < p.tests@.len() && (#[trigger] p.tests@[i] matches FlatTest::Gt { field, .. } && field.0 == k)
+}
+
+/// The value of `r` at component `k`, when present, is a stored constant.
+pub(crate) open spec fn value_named(c: Constants, k: int, r: RecordView) -> bool {
+    let f = c.registry.fields()[k].0;
+    r.contains_key(f) ==> exists|j: int| matches_entry(c,k,r[f],j)
+}
+
+/// Codes compare like the values at every component `p` orders.
+pub(crate) open spec fn order_ready(c: Constants, p: FlatPair<u64>, r: RecordView) -> bool {
+    forall|k: int| #[trigger] gt_at(p,k) ==> ascending_at(c,k) && value_named(c,k,r)
+}
+
+pub(crate) open spec fn pair_order_ready(c: Constants, p: FlatPair<u64>, q: RecordView, h: Seq<RecordView>) -> bool {
+    order_ready(c,p,q) && forall|i: int| 0 <= i < h.len() ==> order_ready(c,p,#[trigger] h[i])
+}
+
+spec fn ordered_row(c: Constants, p: FlatPair<u64>, q: RecordView, theta: Subst) -> spec_fn(RecordView, EventView) -> bool {
+    |r: RecordView, n: EventView| history_row(c,q,theta)(r,n) && order_ready(c,p,r)
+}
+
+proof fn lemma_ascending_gt(c: Constants, k: int, j: int, i: int)
+    requires ascending_at(c,k), 0 <= i < c.values@.len(), 0 <= j < c.values@.len(),
+        c.values@[i].0.0 == k, c.values@[j].0.0 == k,
+    ensures dsl::value_gt(c.values@[j].1@, c.values@[i].1@) == (j > i),
+{}
+
 pub(crate) open spec fn template_head(p: FlatPair<u64>) -> encoding::NHead {
     p.head@.map(|i:int,x: FlatHead<u64>| encoding::head_code(x))
 }
@@ -219,11 +249,48 @@ proof fn lemma_atom(c: Constants, head: HeadView, atom: AtomView, src: FlatPair<
     }
 }
 
-proof fn lemma_test(c: Constants, head: HeadView, t: TestView, src: FlatPair<Value>, p: FlatPair<u64>, id: nat,
-    q: RecordView, theta: Subst, r: RecordView, n: EventView)
+proof fn lemma_order_atom(c: Constants, head: HeadView, atom: AtomView, src: FlatPair<Value>, p: FlatPair<u64>, id: nat,
+    field: Component, t: FlatTerm<Value>, positive: bool, q: RecordView, theta: Subst, r: RecordView, n: EventView)
     requires constants_wf(c), row_covered(c,q,theta), history_row(c,q,theta)(r,n), dsl::head_matches(head,q),
-        enc::lowering(src,p,constant_book(c),rec::value_equality()), fl::test_represents(src.tests@,id,t,head,c.registry.fields()),
-    ensures numeric::source_test(p,id,theta,n) == dsl::test_sem(t,head,q,r),
+        enc::lowering(src,p,constant_book(c),rec::value_equality()), fl::atom_term_represents(field,t,atom,head,c.registry.fields()),
+        id < src.tests@.len(), src.tests@[id as int] == (FlatTest::Gt { field, term: t, positive }),
+        ascending_at(c,field.0 as int), value_named(c,field.0 as int,q), value_named(c,field.0 as int,r),
+    ensures numeric::source_test(p,id,theta,n) == (positive == dsl::atom_sem(Comparison::Gt,atom,head,q,r)),
+{
+    reveal_with_fuel(numeric::source_test,1);
+    assert(enc::test_encoded(src.tests@[id as int],p.tests@[id as int],constant_book(c),rec::value_equality()));
+    let k = field.0 as int;
+    let f = atom.field;
+    if let FlatTerm::Variable(_) = t {
+        junco_core::verify::dsl::lemma_head_pattern_lookup(head,f);
+        assert(q.contains_key(f));
+    }
+    if r.contains_key(f) {
+        let j = choose|j: int| matches_entry(c,k,r[f],j);
+        assert(n[k] == j + 1);
+        match (t,p.tests@[id as int]) {
+            (FlatTerm::Constant(x),FlatTest::Gt {term: FlatTerm::Constant(code),..}) => {
+                lemma_encoded_code(c,field,x,code);
+                lemma_ascending_gt(c,k,j,code as int - 1);
+            },
+            (FlatTerm::Variable(_),_) => {
+                let i = choose|i: int| matches_entry(c,k,q[f],i);
+                assert(theta[k] == i + 1);
+                lemma_ascending_gt(c,k,j,i);
+            },
+            _ => {},
+        }
+    } else {
+        assert(n[k] == 0);
+    }
+}
+
+proof fn lemma_test(c: Constants, head: HeadView, t: TestView, src: FlatPair<Value>, p: FlatPair<u64>, id: nat,
+    negated: bool, q: RecordView, theta: Subst, r: RecordView, n: EventView)
+    requires constants_wf(c), row_covered(c,q,theta), history_row(c,q,theta)(r,n), dsl::head_matches(head,q),
+        order_ready(c,p,q), order_ready(c,p,r),
+        enc::lowering(src,p,constant_book(c),rec::value_equality()), fl::test_represents(src.tests@,id,t,head,c.registry.fields(),negated),
+    ensures numeric::source_test(p,id,theta,n) == (dsl::test_sem(t,head,q,r) != negated),
     decreases t,
 {
     reveal_with_fuel(fl::test_represents,1);
@@ -235,15 +302,28 @@ proof fn lemma_test(c: Constants, head: HeadView, t: TestView, src: FlatPair<Val
             Comparison::Eq => if let FlatTest::Atom {field,term,positive} = src.tests@[id as int] {
                 lemma_atom(c,head,pattern,src,p,id,field,term,positive,q,theta,r,n);
             },
-            Comparison::Neq => if let FlatTest::And(ids) = src.tests@[id as int] {
-                let cmp = ids@[0] as nat; let guard = ids@[1] as nat;
+            Comparison::Gt => if let FlatTest::Gt {field,term,positive} = src.tests@[id as int] {
+                assert(p.tests@[id as int] matches FlatTest::Gt { field: g, .. } && g == field);
+                assert(gt_at(p,field.0 as int));
+                lemma_order_atom(c,head,pattern,src,p,id,field,term,positive,q,theta,r,n);
+            },
+            Comparison::Neq => {
+                let ids = fl::test_operands(src.tests@[id as int]);
+                let cmp = ids[0] as nat; let guard = ids[1] as nat;
                 if let FlatTest::Atom {field,term,positive} = src.tests@[cmp as int] {
                     lemma_atom(c,head,pattern,src,p,cmp,field,term,positive,q,theta,r,n);
                     assert(enc::test_encoded(src.tests@[guard as int],p.tests@[guard as int],constant_book(c),rec::value_equality()));
-                    assert(numeric::source_test(p,guard,theta,n) == r.contains_key(pattern.field));
-                    assert(numeric::source_test(p,id,theta,n) == (numeric::source_test(p,cmp,theta,n) && numeric::source_test(p,guard,theta,n))) by {
-                        if numeric::source_test(p,cmp,theta,n) && numeric::source_test(p,guard,theta,n) {
-                            assert forall|i:int| 0 <= i < ids@.len() implies (#[trigger] ids@[i]) < id && numeric::source_test(p,ids@[i] as nat,theta,n) by { assert(i == 0 || i == 1); }
+                    assert(numeric::source_test(p,guard,theta,n) == (positive != r.contains_key(pattern.field)));
+                    let pids = match p.tests@[id as int] { FlatTest::And(x) | FlatTest::Or(x) => x@, _ => arbitrary() };
+                    assert(pids == ids);
+                    assert(numeric::source_test(p,id,theta,n) == if negated {
+                        numeric::source_test(p,cmp,theta,n) || numeric::source_test(p,guard,theta,n)
+                    } else { numeric::source_test(p,cmp,theta,n) && numeric::source_test(p,guard,theta,n) }) by {
+                        if negated {
+                            if numeric::source_test(p,cmp,theta,n) { assert(numeric::source_test(p,pids[0] as nat,theta,n)); }
+                            else if numeric::source_test(p,guard,theta,n) { assert(numeric::source_test(p,pids[1] as nat,theta,n)); }
+                        } else if numeric::source_test(p,cmp,theta,n) && numeric::source_test(p,guard,theta,n) {
+                            assert forall|i:int| 0 <= i < pids.len() implies (#[trigger] pids[i]) < id && numeric::source_test(p,pids[i] as nat,theta,n) by { assert(i == 0 || i == 1); }
                         }
                     }
                 }
@@ -252,17 +332,19 @@ proof fn lemma_test(c: Constants, head: HeadView, t: TestView, src: FlatPair<Val
         TestView::And(xs) | TestView::Or(xs) => {
             let ids = fl::test_operands(src.tests@[id as int]);
             assert forall|i:int| #![trigger ids[i]] #![trigger xs[i]] 0 <= i < xs.len() implies
-                numeric::source_test(p,ids[i] as nat,theta,n) == dsl::test_sem(xs[i],head,q,r) by {
-                lemma_test(c,head,xs[i],src,p,ids[i] as nat,q,theta,r,n);
+                numeric::source_test(p,ids[i] as nat,theta,n) == (dsl::test_sem(xs[i],head,q,r) != negated) by {
+                lemma_test(c,head,xs[i],src,p,ids[i] as nat,negated,q,theta,r,n);
             }
         },
+        TestView::Not(x) => lemma_test(c,head,*x,src,p,id,!negated,q,theta,r,n),
         _ => {},
     }
 }
 
 proof fn lemma_regex(c: Constants, head: HeadView, re: RegexView, src: FlatPair<Value>, p: FlatPair<u64>, id: nat,
     q: RecordView, theta: Subst, h: Seq<RecordView>, w: Seq<EventView>)
-    requires constants_wf(c), row_covered(c,q,theta), enc::pointwise(h,w,history_row(c,q,theta)), dsl::head_matches(head,q),
+    requires constants_wf(c), row_covered(c,q,theta), enc::pointwise(h,w,ordered_row(c,p,q,theta)), dsl::head_matches(head,q),
+        order_ready(c,p,q),
         enc::lowering(src,p,constant_book(c),rec::value_equality()), fl::regex_represents(src.tests@,src.regexes@,id,re,head,c.registry.fields()),
     ensures numeric::source_regex(p,id,theta,w) == dsl::lang(re,head,q,h),
     decreases re,
@@ -272,10 +354,10 @@ proof fn lemma_regex(c: Constants, head: HeadView, re: RegexView, src: FlatPair<
     reveal_with_fuel(dsl::lang,1);
     assert(enc::regex_same(src.regexes@[id as int],p.regexes@[id as int]));
     fl::lemma_regex_operands(src.regexes@[id as int]);
-    let rel = history_row(c,q,theta);
+    let rel = ordered_row(c,p,q,theta);
     match re {
         RegexView::Test(t) => if let FlatRegex::Test(k) = src.regexes@[id as int] {
-            if h.len() == 1 { lemma_test(c,head,t,src,p,k as nat,q,theta,h[0],w[0]); }
+            if h.len() == 1 { lemma_test(c,head,t,src,p,k as nat,false,q,theta,h[0],w[0]); }
         },
         RegexView::Union(xs) | RegexView::Intersect(xs) | RegexView::Concat(xs) => {
             let ids = fl::regex_operands(src.regexes@[id as int]);
@@ -306,13 +388,19 @@ proof fn lemma_regex(c: Constants, head: HeadView, re: RegexView, src: FlatPair<
 
 pub(crate) proof fn lemma_source_language(rule: Rule, p: FlatPair<u64>, c: Constants, coding: NatCoding, q: RecordView, h: Seq<RecordView>)
     requires constants_wf(c), pair_covered(c,coding,q,h), p.head@.len() == MAX_ARITY,
-        rec::compiled(rule,p,c.registry.fields(),constant_book(c)),
+        rec::compiled(rule,p,c.registry.fields(),constant_book(c)), pair_order_ready(c,p,q,h),
     ensures dsl::head_matches(rule.head@,q) == encoding::n_head_matches(template_head(p),coding.theta),
         dsl::head_matches(rule.head@,q) ==> dsl::lang(rule.tail@,rule.head@,q,h) == numeric::source_regex(p,p.root as nat,coding.theta,coding.w),
 {
     let flat = choose|flat: FlatRule<Value>| #[trigger] fl::flattened(rule,flat,c.registry.fields())
         && enc::lowering(flat.source,p,constant_book(c),rec::value_equality());
     lemma_head(c,rule.head@,flat.source,p,q,coding.theta);
+    assert(enc::pointwise(h,coding.w,ordered_row(c,p,q,coding.theta))) by {
+        assert forall|i: int| 0 <= i < h.len() implies ordered_row(c,p,q,coding.theta)(h[i],coding.w[i]) by {
+            assert(history_row(c,q,coding.theta)(h[i],coding.w[i]));
+            assert(order_ready(c,p,h[i]));
+        }
+    }
     if dsl::head_matches(rule.head@,q) { lemma_regex(c,rule.head@,rule.tail@,flat.source,p,p.root as nat,q,coding.theta,h,coding.w); }
 }
 
@@ -321,6 +409,7 @@ pub(crate) proof fn lemma_source_failure(left: Rule, right: Rule, lp: FlatPair<u
     requires constants_wf(c), pair_covered(c,coding,q,h), left.head@ == right.head@,
         lp.head@.len() == MAX_ARITY, rp.head@.len() == MAX_ARITY,
         rec::compiled(left,lp,c.registry.fields(),constant_book(c)), rec::compiled(right,rp,c.registry.fields(),constant_book(c)),
+        pair_order_ready(c,lp,q,h), pair_order_ready(c,rp,q,h),
     ensures (dsl::head_matches(left.head@,q) && dsl::lang(left.tail@,left.head@,q,h) && !dsl::lang(right.tail@,left.head@,q,h)) ==
         (encoding::n_head_matches(template_head(lp),coding.theta) && numeric::source_regex(lp,lp.root as nat,coding.theta,coding.w)
             && !numeric::source_regex(rp,rp.root as nat,coding.theta,coding.w)),
@@ -432,6 +521,41 @@ pub(crate) proof fn lemma_slot_embedding(a: PolicyAnalyzer, cand: Seq<imp::SlotV
 
 /// A declared domain admits exactly its booked present codes. This needs both directions:
 /// zero is never in the declaration, and a fresh code cannot stand for a declared value.
+/// Every value a declared universe admits is a stored constant of its component.
+proof fn lemma_value_named(a: PolicyAnalyzer, k: int, r: RecordView)
+    requires analyzer_state_wf(a), 0 <= k < MAX_ARITY, a.universes[k] is Some, ask::event_in(a@.domains,r),
+    ensures value_named(a.constants,k,r),
+{
+    let c = a.constants; let fields = c.registry.fields();
+    assert(k < fields.len());
+    let name = fields[k].0;
+    let vs = (*a.universes[k].unwrap())@;
+    let pick = |id:u32| c.values@[id as int - 1].1@;
+    assert(selected_values(c,a.universes[k]) == Some(vs.to_set().map(pick)));
+    assert(ask::domain_at(a@.domains,name) is Some);
+    vs.to_set().lemma_map_contains(pick,r[name]);
+    let id = choose|id:u32| vs.to_set().contains(id) && pick(id) == r[name];
+    let j = vs.index_of(id);
+    assert(vs[j] == id);
+    assert(matches_entry(c,k,r[name],id as int - 1));
+}
+
+/// Records within the declared domains are order-ready for every template `a` orders.
+pub(crate) proof fn lemma_pair_order_ready(a: PolicyAnalyzer, p: FlatPair<u64>, q: RecordView, h: Seq<RecordView>)
+    requires analyzer_state_wf(a), ask::in_domains(a@.domains,q,h), pair_ordered(a,p),
+    ensures pair_order_ready(a.constants,p,q,h),
+{
+    assert forall|r: RecordView| ask::event_in(a@.domains,r) implies order_ready(a.constants,p,r) by {
+        assert forall|k: int| #[trigger] gt_at(p,k) implies ascending_at(a.constants,k) && value_named(a.constants,k,r) by {
+            let i = choose|i: int| 0 <= i < p.tests@.len() && (#[trigger] p.tests@[i] matches FlatTest::Gt { field, .. } && field.0 == k);
+            lemma_value_named(a,k,r);
+        }
+    }
+    assert forall|i: int| 0 <= i < h.len() implies order_ready(a.constants,p,#[trigger] h[i]) by {
+        assert(ask::event_in(a@.domains,h[i]));
+    }
+}
+
 pub(crate) proof fn lemma_domain_event(a: PolicyAnalyzer, r: RecordView, n: EventView)
     requires analyzer_state_wf(a), row_covered(a.constants,r,n),
     ensures ask::event_in(a@.domains,r) == encoding::n_event_in(super::ndomains(a.universes),n),

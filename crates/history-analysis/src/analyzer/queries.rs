@@ -1,12 +1,18 @@
 //! Coverage, redundancy, refinement and tail inclusion use the same numeric search.
-use super::{Inclusion, PolicyAnalyzer, RuleId, excluded};
+#[cfg(verus_keep_ghost)]
+use super::ordered::{
+    lemma_covered_verdict, lemma_redundant_verdict, lemma_same_rules, lemma_strict_verdict,
+    lemma_tail_orders, lemma_tail_verdict, lemma_unordered_view,
+};
+use super::{Inclusion, PolicyAnalyzer, RuleId, StoredRule, excluded};
 use crate::constraint::{Atom, ConstId, Constraint, Operand, Operands, split};
 use crate::tables::Tables;
+use alloc::vec;
 use alloc::vec::Vec;
-use history_syntax::{Head, RegexExpr, RuleMode};
+use history_syntax::{Head, RegexExpr, Rule, RuleMode, Value};
 use junco_core::{
     CompileError, HistoryError,
-    flat::{FlatHead, FlatPair, FlatRegex},
+    flat::{FlatHead, FlatPair, FlatRegex, FlatRule},
 };
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
@@ -27,12 +33,15 @@ use {
         compile_verify as numeric,
         verify::refinement::{encoding, implementation, inclusion},
     },
-    history_syntax::{Component, MAX_ARITY, Rule, spec::records::compatible},
+    history_syntax::{
+        Component, MAX_ARITY,
+        spec::records::{RuleView, compatible},
+    },
     junco_core::{
         compile::{registry_names, registry_ty},
         observation::SmallVecSpecFns,
         spec::{questions::covers, semantics as sem},
-        verify::flatten as fl,
+        verify::{encoding as enc, flatten as fl, record_language as rl},
     },
 };
 
@@ -40,14 +49,14 @@ verus! {
 broadcast use {vstd::std_specs::vec::group_vec_axioms, vstd::seq::group_seq_lemmas,
     vstd::seq_lib::lemma_seq_contains_after_push};
 impl PolicyAnalyzer {
-    /// Whether `by` covers every violation of the stored rule (`covered_spec`).
+    /// Whether `by` covers every violation of the stored rule (`covered_verdict`).
     pub fn covered(&self, rule: RuleId, by: &[RuleId]) -> (result: Result<Inclusion, HistoryError>)
         requires self.wf(),
         ensures junco_core::verify::history_specs::no_invariant_failure(result),
             ids_owned(self, seq![rule] + by@) ==> (result matches Err(error) ==> sem::resource_error(error)),
             !ids_owned(self, seq![rule] + by@) ==> result matches Err(HistoryError::UnknownId { .. }),
             ids_owned(self, seq![rule] + by@) ==> (result matches Ok(v)
-                ==> crate::spec::analyzer::covered_spec(self@, rule@, ids_of(by@), v@)),
+                ==> crate::spec::analyzer::covered_verdict(self@, rule@, ids_of(by@), v@)),
     {
         proof { lemma_ids_owned_concat(self, seq![rule], by@); }
         self.check_id(rule)?;
@@ -57,8 +66,19 @@ impl PolicyAnalyzer {
             lemma_owned_valid(self, seq![rule]);
             lemma_owned_valid(self, by@);
         }
-        let result = self.covered_with(rule, by, None);
-        proof { policy_q::lemma_selected_ids(*self, by@, None); }
+        let ordered = self.ordered()?;
+        let target = match &ordered { Some(s) => s, None => self };
+        proof { lemma_same_rules(*self, *target, by@); }
+        let result = target.covered_with(rule, by, None);
+        proof {
+            policy_q::lemma_selected_ids(*target, by@, None);
+            if let Ok(v) = &result {
+                match &ordered {
+                    None => lemma_unordered_view(*self, crate::spec::analyzer::policy_orders(self@.rules)),
+                    Some(s) => lemma_covered_verdict(*self, s@, rule@, ids_of(by@), (*v)@),
+                }
+            }
+        }
         result
     }
 
@@ -98,14 +118,14 @@ impl PolicyAnalyzer {
     }
 
     /// Checks coverage after excluding every occurrence of `rule`, without a filtered allocation
-    /// (`redundant_spec`; `Holds` proves removal preserves every decision).
+    /// (`redundant_verdict`; `Holds` proves removal preserves every decision).
     pub fn redundant(&self, rule: RuleId, policy: &[RuleId]) -> (result: Result<Inclusion, HistoryError>)
         requires self.wf(),
         ensures junco_core::verify::history_specs::no_invariant_failure(result),
             ids_owned(self, seq![rule] + policy@) ==> (result matches Err(error) ==> sem::resource_error(error)),
             !ids_owned(self, seq![rule] + policy@) ==> result matches Err(HistoryError::UnknownId { .. }),
             ids_owned(self, seq![rule] + policy@) ==> (result matches Ok(v)
-                ==> crate::spec::analyzer::redundant_spec(self@, rule@, ids_of(policy@), v@)),
+                ==> crate::spec::analyzer::redundant_verdict(self@, rule@, ids_of(policy@), v@)),
     {
         proof { lemma_ids_owned_concat(self, seq![rule], policy@); }
         self.check_id(rule)?;
@@ -115,21 +135,24 @@ impl PolicyAnalyzer {
             lemma_owned_valid(self, seq![rule]);
             lemma_owned_valid(self, policy@);
         }
-        let result = self.covered_with(rule, policy, Some(rule))?;
+        let ordered = self.ordered()?;
+        let target = match &ordered { Some(s) => s, None => self };
+        proof { lemma_same_rules(*self, *target, policy@); }
+        let result = target.covered_with(rule, policy, Some(rule))?;
         proof {
-            policy_q::lemma_selected_ids(*self, policy@, Some(rule));
+            policy_q::lemma_selected_ids(*target, policy@, Some(rule));
             assert(policy_q::selected_rule_ids(policy@, Some(rule)) == without_rule(rule_ids(policy@), rule@));
-            assert forall|i: int| 0 <= i < rule_ids(policy@).len()
-                implies #[trigger] rule_ids(policy@)[i] < self@.rules.len() by {
-                assert(policy@[i].0 < self.rules@.len());
+            removal::lemma_redundant_decisions(target@, rule@, rule_ids(policy@), result@);
+            match ordered {
+                None => lemma_unordered_view(*self, crate::spec::analyzer::policy_orders(self@.rules)),
+                Some(s) => lemma_redundant_verdict(*self, s@, rule@, ids_of(policy@), result@),
             }
-            removal::lemma_redundant_decisions(self@, rule@, rule_ids(policy@), result@);
         }
         Ok(result)
     }
 
     /// Whether `stricter` denies everything denied by `than` (`def:policy-refinement`:
-    /// `at_least_as_strict_spec`).
+    /// `at_least_as_strict_verdict`).
     pub fn at_least_as_strict(&self, stricter: &[RuleId], than: &[RuleId])
         -> (result: Result<Inclusion, HistoryError>)
         requires self.wf(),
@@ -137,27 +160,44 @@ impl PolicyAnalyzer {
             ids_owned(self, stricter@ + than@) ==> (result matches Err(error) ==> sem::resource_error(error)),
             !ids_owned(self, stricter@ + than@) ==> result matches Err(HistoryError::UnknownId { .. }),
             ids_owned(self, stricter@ + than@) ==> (result matches Ok(v)
-                ==> crate::spec::analyzer::at_least_as_strict_spec(self@, ids_of(stricter@), ids_of(than@), v@)),
+                ==> crate::spec::analyzer::at_least_as_strict_verdict(self@, ids_of(stricter@), ids_of(than@), v@)),
     {
         proof { lemma_ids_owned_concat(self, stricter@, than@); }
         self.check_ids(stricter)?;
         self.check_ids(than)?;
         proof { lemma_owned_valid(self, stricter@); lemma_owned_valid(self, than@); }
+        let ordered = self.ordered()?;
+        let target = match &ordered { Some(s) => s, None => self };
+        proof { lemma_same_rules(*self, *target, stricter@); lemma_same_rules(*self, *target, than@); }
+        let result = target.strict_core(stricter, than);
+        proof {
+            if let Ok(v) = &result {
+                match &ordered {
+                    None => lemma_unordered_view(*self, crate::spec::analyzer::policy_orders(self@.rules)),
+                    Some(s) => lemma_strict_verdict(*self, s@, ids_of(stricter@), ids_of(than@), (*v)@),
+                }
+            }
+        }
+        result
+    }
+
+    /// `at_least_as_strict_spec` on an order-ready analyzer, one coverage question per rule of `than`.
+    fn strict_core(&self, stricter: &[RuleId], than: &[RuleId]) -> (result: Result<Inclusion, HistoryError>)
+        requires analyzer_state_wf(*self), stored_ordered(*self), valid_ids(*self, stricter@), valid_ids(*self, than@),
+        ensures junco_core::verify::history_specs::no_invariant_failure(result),
+            result matches Err(error) ==> sem::resource_error(error),
+            result matches Ok(v) ==> crate::spec::analyzer::at_least_as_strict_spec(self@, ids_of(stricter@), ids_of(than@), v@),
+    {
         let mut index = 0;
         while index < than.len()
-            invariant index <= than@.len(), analyzer_state_wf(*self),
-                ids_owned(self, stricter@), ids_owned(self, than@),
+            invariant index <= than@.len(), analyzer_state_wf(*self), stored_ordered(*self),
                 valid_ids(*self, stricter@), valid_ids(*self, than@),
                 forall|j: int| 0 <= j < index ==> covers(self@.domains,
                     rules_of(self@, rule_ids(stricter@)), self@.rules[than@[j]@ as int]),
             decreases than@.len() - index,
         {
-            proof {
-                lemma_ids_owned_concat(self, stricter@, than@);
-                assert(seq![than@[index as int]][0] == than@[index as int]);
-                lemma_ids_owned_concat(self, seq![than@[index as int]], stricter@);
-            }
-            let inclusion = self.covered(than[index], stricter)?;
+            let inclusion = self.covered_with(than[index], stricter, None)?;
+            proof { policy_q::lemma_selected_ids(*self, stricter@, None); }
             match inclusion {
                 Inclusion::Holds => {},
                 _ => {
@@ -170,16 +210,13 @@ impl PolicyAnalyzer {
             }
             index += 1;
         }
-        proof {
-            lemma_ids_owned_concat(self, stricter@, than@);
-            bridge::lemma_refinement_holds(self@, rule_ids(stricter@), rule_ids(than@));
-        }
+        proof { bridge::lemma_refinement_holds(self@, rule_ids(stricter@), rule_ids(than@)); }
         Ok(Inclusion::Holds)
     }
 
     fn covered_with(&self, rule: RuleId, by: &[RuleId], exclude: Option<RuleId>)
         -> (result: Result<Inclusion, HistoryError>)
-        requires analyzer_state_wf(*self),
+        requires analyzer_state_wf(*self), stored_ordered(*self),
             rule.0 < self.rules@.len(), valid_ids(*self, by@),
         ensures junco_core::verify::history_specs::no_invariant_failure(result),
             result matches Err(error) ==> sem::resource_error(error),
@@ -221,7 +258,7 @@ impl PolicyAnalyzer {
         proof { firing::lemma_policy_split(*constraint, operands, self.universes, atoms@, cases@, policy); }
         let mut index = 0;
         while index < cases.len()
-            invariant index <= cases@.len(), analyzer_state_wf(*self),
+            invariant index <= cases@.len(), analyzer_state_wf(*self), stored_ordered(*self),
                 rule.0 < self.rules@.len(), valid_ids(*self, by@),
                 policy == policy_q::numeric_policy(*self, by@, exclude),
                 left == policy_q::stored_numeric(self.rules@[rule.0 as int]),
@@ -290,10 +327,10 @@ impl PolicyAnalyzer {
                 forall|j: int| 0 <= j < atoms@.len() ==> #[trigger] atoms@[j].component < component,
                 forall|j: int, k: int| 0 <= j < by@.len() && !excluded_id(by@[j], exclude) && 0 <= k < component
                     ==> match #[trigger] head_comparison(self.rules@[by@[j].0 as int].numeric.head@[k]) {
-                        Some(v) => atoms@.contains(Atom { component: k as usize, operand: Operand::Constant(v) })
-                            && atoms@.contains(Atom { component: k as usize, operand: Operand::Register }), None => true,
+                        Some(v) => atoms@.contains(Atom { component: k as usize, operand: Operand::Constant(v), greater: false })
+                            && atoms@.contains(Atom { component: k as usize, operand: Operand::Register, greater: false }), None => true,
                     },
-                forall|j: int| 0 <= j < atoms@.len() ==> match #[trigger] atoms@[j].operand {
+                forall|j: int| 0 <= j < atoms@.len() ==> !atoms@[j].greater && match #[trigger] atoms@[j].operand {
                     Operand::Constant(v) => v == 0 || views::reconstruction::code_field(self.constants, Component(atoms@[j].component as u8), v as nat),
                     _ => true,
                 },
@@ -304,15 +341,15 @@ impl PolicyAnalyzer {
             while index < by.len()
                 invariant index <= by@.len(), component < self.universes@.len(),
                     analyzer_state_wf(*self), valid_ids(*self, by@), views::atoms_wf(atoms@, (history_syntax::MAX_ARITY as nat)),
-                    registered ==> atoms@.contains(Atom { component, operand: Operand::Register }),
+                    registered ==> atoms@.contains(Atom { component, operand: Operand::Register, greater: false }),
                     forall|j: int| 0 <= j < atoms@.len() ==> #[trigger] atoms@[j].component <= component,
                     forall|j: int, k: int| 0 <= j < by@.len() && !excluded_id(by@[j], exclude)
                         && 0 <= k <= component && (k < component || j < index)
                         ==> match #[trigger] head_comparison(self.rules@[by@[j].0 as int].numeric.head@[k]) {
-                            Some(v) => atoms@.contains(Atom { component: k as usize, operand: Operand::Constant(v) })
-                                && atoms@.contains(Atom { component: k as usize, operand: Operand::Register }), None => true,
+                            Some(v) => atoms@.contains(Atom { component: k as usize, operand: Operand::Constant(v), greater: false })
+                                && atoms@.contains(Atom { component: k as usize, operand: Operand::Register, greater: false }), None => true,
                         },
-                    forall|j: int| 0 <= j < atoms@.len() ==> match #[trigger] atoms@[j].operand {
+                    forall|j: int| 0 <= j < atoms@.len() ==> !atoms@[j].greater && match #[trigger] atoms@[j].operand {
                         Operand::Constant(v) => v == 0 || views::reconstruction::code_field(self.constants, Component(atoms@[j].component as u8), v as nat),
                         _ => true,
                     },
@@ -332,21 +369,21 @@ impl PolicyAnalyzer {
                     if let Some(value) = value {
                         if !registered {
                             let ghost previous = atoms@;
-                            atoms.push(Atom { component, operand: Operand::Register });
+                            atoms.push(Atom { component, operand: Operand::Register, greater: false });
                             proof {
                                 vstd::seq_lib::lemma_seq_contains_after_push(previous,
-                                    Atom { component, operand: Operand::Register },
-                                    Atom { component, operand: Operand::Register });
+                                    Atom { component, operand: Operand::Register, greater: false },
+                                    Atom { component, operand: Operand::Register, greater: false });
                             }
                             registered = true;
                         }
                         let ghost previous = atoms@;
-                        proof { assert(previous.contains(Atom { component, operand: Operand::Register })); }
-                        atoms.push(Atom { component, operand: Operand::Constant(value) });
+                        proof { assert(previous.contains(Atom { component, operand: Operand::Register, greater: false })); }
+                        atoms.push(Atom { component, operand: Operand::Constant(value), greater: false });
                         proof {
                             vstd::seq_lib::lemma_seq_contains_after_push(previous,
-                                Atom { component, operand: Operand::Constant(value) },
-                                Atom { component, operand: Operand::Register });
+                                Atom { component, operand: Operand::Constant(value), greater: false },
+                                Atom { component, operand: Operand::Register, greater: false });
                         }
                     }
                 }
@@ -362,7 +399,7 @@ impl PolicyAnalyzer {
         case: &Constraint,
         #[cfg(verus_keep_ghost)] start: &Constraint,
         #[cfg(verus_keep_ghost)] operands: &Operands) -> (result: Result<FlatPair<u64>, HistoryError>)
-        requires analyzer_state_wf(*self),
+        requires analyzer_state_wf(*self), stored_ordered(*self),
             rule.0 < self.rules@.len(), valid_ids(*self, by@),
             views::shape_wf(*start, *operands, self.universes),
             views::split_views(*start, *operands, self.universes).contains(case@),
@@ -393,6 +430,8 @@ impl PolicyAnalyzer {
         let denial = tables.denial(&analyzed.numeric, analyzed.mode)?;
         proof {
             lemma_append_payload(self.constants, empty, analyzed.numeric, tables@);
+            assert(pair_ordered(*self, analyzed.numeric));
+            lemma_append_ordered(*self, empty, analyzed.numeric, tables@);
             assert forall|theta: junco_core::verify::history_specs::Subst,
                 word: Seq<junco_core::verify::history_specs::EventView>|
                 junco_core::verify::history_specs::event_wf(theta, theta.len()) implies
@@ -404,7 +443,7 @@ impl PolicyAnalyzer {
         let mut matching: Vec<u32> = Vec::new();
         let mut index = 0;
         while index < by.len()
-            invariant index <= by@.len(), analyzer_state_wf(*self),
+            invariant index <= by@.len(), analyzer_state_wf(*self), stored_ordered(*self), pair_ordered(*self, tables@),
                 valid_ids(*self, by@), rule.0 < self.rules@.len(), views::table::dag(tables@),
                 denial < tables.regexes@.len(), source_codes_wf(self.constants, tables@),
                 views::shape_wf(*start, *operands, self.universes),
@@ -446,7 +485,11 @@ impl PolicyAnalyzer {
                             views::policy_source::lemma_numeric_rule(theirs.numeric, theirs.mode);
                         }
                         let root = tables.denial(&theirs.numeric, theirs.mode)?;
-                        proof { lemma_append_payload(self.constants, previous, theirs.numeric, tables@); }
+                        proof {
+                            lemma_append_payload(self.constants, previous, theirs.numeric, tables@);
+                            assert(pair_ordered(*self, theirs.numeric));
+                            lemma_append_ordered(*self, previous, theirs.numeric, tables@);
+                        }
                         proof {
                             added = Some(root);
                             assert(policy_q::stored_numeric(*theirs).head =~= pins(theirs.numeric.head@));
@@ -524,6 +567,7 @@ impl PolicyAnalyzer {
 
     /// Checks both tails under the same head. A counterexample has minimum history length.
     /// A failed lowering can retain field registrations and constants accepted before the error.
+    #[allow(clippy::vec_init_then_push, reason = "`verus!` erases `Ghost(..)` arguments only outside macros like `vec!`")]
     pub fn tail_included(&mut self, head: &Head, left: &RegexExpr, right: &RegexExpr)
         -> (result: Result<Inclusion, CompileError>)
         requires old(self).wf(),
@@ -540,13 +584,13 @@ impl PolicyAnalyzer {
                 ==> (result is Ok || (result matches Err(CompileError::Runtime(e)) && sem::resource_error(e))),
             result matches Ok(v) ==> sem::head_tails_wf(head@,left@,right@)
                 && final(self)@.known == known_with(old(self)@.known,tail_constants(head@,left@,right@))
-                && crate::spec::analyzer::tail_included_spec(final(self)@,head@,left@,right@,v@),
+                && crate::spec::analyzer::tail_included_verdict(final(self)@,head@,left@,right@,v@),
     {
         let ghost before = *self;
         let ghost left_rule = Rule { mode: RuleMode::Forbid, head: *head, tail: *left };
         let ghost right_rule = Rule { mode: RuleMode::Forbid, head: *head, tail: *right };
         let left_result = self.lower_parts(RuleMode::Forbid, head, left);
-        let (left_numeric, _left_flat) = match left_result {
+        let (left_numeric, left_flat) = match left_result {
             Ok(pair) => pair,
             Err(e) => {
                 proof {
@@ -563,23 +607,131 @@ impl PolicyAnalyzer {
             tail_proof::registry_growth(head@,left@,right@,before.registry_view(),first.registry_view(),self.registry_view());
             tail_proof::known_growth(before@.known,first@.known,self@.known,rule_known(left_rule@),rule_known(right_rule@));
         }
-        let (right_numeric, _right_flat) = match right_result {
+        let (right_numeric, right_flat) = match right_result {
             Ok(pair) => pair,
             Err(e) => {
                 proof { tail_proof::query_error(head@,left@,right@,before.registry_view(),first.registry_view(),true,e); }
                 return Err(e);
             },
         };
-        let ghost input = TailInput { left: left_rule, right: right_rule,
-            left_numeric, right_numeric };
         proof {
-            lemma_lowered_frame(first.constants,self.constants,left_rule,_left_flat@,left_numeric);
-            tail_proof::well_formed(left_rule,right_rule,_left_flat@,_right_flat@,self.registry_view());
-            lemma_lowered_payload(self.constants,_left_flat@.source,left_numeric);
+            lemma_lowered_frame(first.constants,self.constants,left_rule,left_flat,left_numeric);
+            tail_proof::well_formed(left_rule,right_rule,left_flat,right_flat,self.registry_view());
+        }
+        let mut tails: Vec<StoredRule> = Vec::new();
+        tails.push(self.stored_tail(&left_flat, left_numeric, Ghost(left_rule)));
+        tails.push(self.stored_tail(&right_flat, right_numeric, Ghost(right_rule)));
+        let flats = vec![left_flat, right_flat];
+        let result = match self.tails_verdict(tails, flats) {
+            Ok(v) => v,
+            Err(e) => return Err(CompileError::Runtime(e)),
+        };
+        proof { assert(junco_core::spec::semantics::head_tails_wf(head@, left@, right@)); }
+        Ok(result)
+    }
+
+    /// A lowered tail in stored-rule form.
+    fn stored_tail(&self, #[allow(unused_variables, reason = "read only by proofs")] flat: &FlatRule<Value>, numeric: FlatPair<u64>, Ghost(r): Ghost<Rule>) -> (out: StoredRule)
+        requires analyzer_state_wf(*self), r.mode == RuleMode::Forbid,
+            fl::flattened(r, *flat, self.registry_view()), flat.source.head@.len() == MAX_ARITY,
+            enc::lowering(flat.source, numeric, views::constant_book(self.constants), rl::value_equality()),
+            rl::compiled(r, numeric, self.registry_view(), views::constant_book(self.constants)),
+            junco_core::flat::verify::structural_wf(numeric), numeric_head_wf(numeric.head@),
+            numeric.head@.len() == MAX_ARITY,
+        ensures stored_rule_wf(self.constants, self.universes, out), out.original@ == r, out.flat@ == *flat,
+    {
+        proof { lemma_lowered_payload(self.constants, flat.source, numeric); }
+        let constraint = Constraint::head(&numeric.head, &self.universes);
+        proof { if let Some(g) = &constraint { lemma_head_payload(self.constants, numeric.head@, *g); } }
+        StoredRule {
+            #[cfg(verus_keep_ghost)] original: Ghost(r),
+            #[cfg(verus_keep_ghost)] flat: Ghost(*flat),
+            numeric, constraint, mode: RuleMode::Forbid,
+        }
+    }
+
+    /// Decides tail inclusion with the two lowered tails standing in as the stored rules, so `ordered`
+    /// derives the view for their `>` fields. Leaves the analyzer unchanged.
+    fn tails_verdict(&mut self, mut tails: Vec<StoredRule>, mut flats: Vec<FlatRule<Value>>)
+        -> (result: Result<Inclusion, HistoryError>)
+        requires old(self).wf(), tails@.len() == 2, flats@.len() == 2,
+            forall|i: int| 0 <= i < 2 ==> stored_rule_wf(old(self).constants, old(self).universes, #[trigger] tails@[i])
+                && flats@[i] == tails@[i].flat@ && tails@[i].original@.mode == RuleMode::Forbid,
+            tails@[0].original@.head@ == tails@[1].original@.head@,
+        ensures *final(self) == *old(self),
+            junco_core::verify::history_specs::no_invariant_failure(result),
+            result matches Err(error) ==> sem::resource_error(error),
+            result matches Ok(v) ==> crate::spec::analyzer::tail_included_verdict(old(self)@, tails@[0].original@.head@,
+                tails@[0].original@.tail@, tails@[1].original@.tail@, v@),
+    {
+        let ghost lowered = *self;
+        let ghost given = tails@;
+        let ghost head = given[0].original@.head@;
+        let ghost left = given[0].original@.tail@;
+        let ghost right = given[1].original@.tail@;
+        proof {
+            assert(given[0].original@@ == (RuleView { mode: RuleMode::Forbid, head, tail: left }));
+            assert(given[1].original@@ == (RuleView { mode: RuleMode::Forbid, head, tail: right }));
+        }
+        // The tails stand in as the stored rules so `ordered` derives the view for their `>` fields.
+        core::mem::swap(&mut self.rules, &mut tails);
+        core::mem::swap(&mut self.flats, &mut flats);
+        let ghost tailed = *self;
+        proof {
+            assert forall|i: int| 0 <= i < self.rules@.len() implies stored_rule_wf(self.constants, self.universes, #[trigger] self.rules@[i]) by {}
+            assert(tailed@.rules =~= seq![given[0].original@@, given[1].original@@]);
+        }
+        let ordered = self.ordered();
+        core::mem::swap(&mut self.rules, &mut tails);
+        core::mem::swap(&mut self.flats, &mut flats);
+        proof { assert(*self == lowered); }
+        let ordered = ordered?;
+        let decided = match &ordered {
+            None => {
+                proof {
+                    assert(pair_ordered(tailed, tails@[0].numeric) && pair_ordered(tailed, tails@[1].numeric));
+                }
+                self.tail_decision(&tails[0], &tails[1])
+            },
+            Some(s) => {
+                proof { assert(s@.rules.len() == s.rules@.len()); assert(s@.rules[0] == tails@[0].original@@ && s@.rules[1] == tails@[1].original@@); }
+                s.tail_decision(&s.rules[0], &s.rules[1])
+            },
+        };
+        let result = decided?;
+        proof {
+            match ordered {
+                None => {
+                    lemma_tail_orders(head, left, right);
+                    lemma_unordered_view(*self, crate::spec::analyzer::tail_orders(left, right));
+                },
+                Some(s) => lemma_tail_verdict(tailed, self@, s@, head, left, right, result@),
+            }
+        }
+        Ok(result)
+    }
+
+    /// Tail inclusion between two stored-form tails under their common head (`tail_included_spec`).
+    fn tail_decision(&self, left: &StoredRule, right: &StoredRule) -> (result: Result<Inclusion, HistoryError>)
+        requires analyzer_state_wf(*self), stored_rule_wf(self.constants, self.universes, *left),
+            stored_rule_wf(self.constants, self.universes, *right),
+            pair_ordered(*self, left.numeric), pair_ordered(*self, right.numeric),
+            left.original@.head@ == right.original@.head@,
+        ensures junco_core::verify::history_specs::no_invariant_failure(result),
+            result matches Err(error) ==> sem::resource_error(error),
+            result matches Ok(v) ==> crate::spec::analyzer::tail_included_spec(self@, left.original@.head@,
+                left.original@.tail@, right.original@.tail@, v@),
+    {
+        let left_numeric = &left.numeric;
+        let right_numeric = &right.numeric;
+        let ghost input = TailInput { left: left.original@, right: right.original@,
+            left_numeric: *left_numeric, right_numeric: *right_numeric };
+        proof {
+            lemma_lowered_payload(self.constants, left.flat@.source, *left_numeric);
             assert(tail_input_wf(self.constants, input));
         }
         proof {
-            assert(pins(left_numeric.head@) =~= crate::verify::record_numeric::template_head(left_numeric));
+            assert(pins(left_numeric.head@) =~= crate::verify::record_numeric::template_head(*left_numeric));
         }
         let result = match Constraint::head(&left_numeric.head, &self.universes) {
             Some(constraint) => {
@@ -587,20 +739,24 @@ impl PolicyAnalyzer {
                 let mut tables = Tables::new(self.universes.len());
                 let ghost empty = tables@;
                 proof {
-                    views::table::lemma_structural_dag(left_numeric);
-                    views::table::lemma_structural_dag(right_numeric);
+                    views::table::lemma_structural_dag(*left_numeric);
+                    views::table::lemma_structural_dag(*right_numeric);
                     assert(views::table::dag(tables@));
                     assert(source_codes_wf(self.constants, tables@));
                 }
-                let left_root = tables.append(&left_numeric)?;
-                proof { lemma_append_payload(self.constants, empty, left_numeric, tables@); }
-                let ghost first_tables = tables@;
-                let right_root = tables.append(&right_numeric)?;
+                let left_root = tables.append(left_numeric)?;
                 proof {
-                    lemma_append_payload(self.constants, first_tables, right_numeric, tables@);
+                    lemma_append_payload(self.constants, empty, *left_numeric, tables@);
+                    lemma_append_ordered(*self, empty, *left_numeric, tables@);
+                }
+                let ghost first_tables = tables@;
+                let right_root = tables.append(right_numeric)?;
+                proof {
+                    lemma_append_payload(self.constants, first_tables, *right_numeric, tables@);
+                    lemma_append_ordered(*self, first_tables, *right_numeric, tables@);
                     assert forall|theta: junco_core::verify::history_specs::Subst, word: Seq<junco_core::verify::history_specs::EventView>|
                         numeric::source_regex(tables@, left_root as nat, theta, word)
-                            == numeric::source_regex(left_numeric, left_numeric.root as nat, theta, word) by {}
+                            == numeric::source_regex(*left_numeric, left_numeric.root as nat, theta, word) by {}
                 }
                 let ghost assembled = tables@;
                 let difference = tables.difference(left_root, right_root)?;
@@ -628,10 +784,6 @@ impl PolicyAnalyzer {
                 Inclusion::Holds
             }
         };
-        proof {
-            assert(junco_core::spec::semantics::head_tails_wf(head@, left@, right@));
-            assert(crate::spec::analyzer::tail_included_spec(self@, head@, left@, right@, result@));
-        }
         Ok(result)
     }
 }
@@ -710,6 +862,16 @@ mod tail_proof {
             else if i < h.len() + left.len() { assert(left[i-h.len()] == rows[i]); assert(left.contains(rows[i])); }
             else { assert(right[i-h.len()-left.len()] == rows[i]); assert(right.contains(rows[i])); }
         }
+        fl::lemma_orders_typed(lf.source.tests@,lf.source.regexes@,lf.source.root as nat,l.tail@,h,fields, MAX_ARITY as nat);
+        fl::lemma_orders_typed(rf.source.tests@,rf.source.regexes@,rf.source.root as nat,r.tail@,h,fields, MAX_ARITY as nat);
+        let parts = sem::regex_child_orders(seq![l.tail@, r.tail@]);
+        assert(sem::rule_orders(joint) == parts.flatten());
+        assert forall|f: FieldView| #[trigger] sem::rule_orders(joint).contains(f)
+            implies registry_ty(fields).contains_key(f) && registry_ty(fields)[f] == Ty::Int by {
+            dsl::lemma_flatten_contains(parts, f);
+            let i = choose|i:int| 0 <= i < parts.len() && (#[trigger] parts[i]).contains(f);
+            if i == 0 { assert(parts[i] == sem::regex_orders(l.tail@)); } else { assert(parts[i] == sem::regex_orders(r.tail@)); }
+        }
         dsl::lemma_rule_types(joint, registry_ty(fields));
         dsl::lemma_rule_field_bound(joint,names);
         let both = seq![l.tail@, r.tail@];
@@ -738,6 +900,8 @@ mod tail_proof {
             &&& sem::rule_fields(a).subset_of(sem::rule_fields(j)) && sem::rule_fields(b).subset_of(sem::rule_fields(j))
             &&& forall|row:(FieldView,PatternView)| #[trigger] sem::rule_occurrences(a).contains(row) ==> sem::rule_occurrences(j).contains(row)
             &&& forall|row:(FieldView,PatternView)| #[trigger] sem::rule_occurrences(b).contains(row) ==> sem::rule_occurrences(j).contains(row)
+            &&& forall|x:(FieldView,Ty)| #[trigger] sem::rule_types(a).contains(x) ==> sem::rule_types(j).contains(x)
+            &&& forall|x:(FieldView,Ty)| #[trigger] sem::rule_types(b).contains(x) ==> sem::rule_types(j).contains(x)
         }),
     {
         let joint = tail_rule(h,l,r); let rows = sem::rule_occurrences(joint);
@@ -750,6 +914,17 @@ mod tail_proof {
             if i < h.len() { assert(rows[i] == rs[i]); } else { assert(rows[i + sem::regex_occurrences(l).len()] == rs[i]); }
         }
         subquery(joint,right);
+        let parts = sem::regex_child_orders(seq![l, r]);
+        assert(sem::rule_orders(joint) == parts.flatten());
+        assert(parts[0] == sem::regex_orders(l)); assert(parts[1] == sem::regex_orders(r));
+        assert forall|f: FieldView| #[trigger] sem::rule_orders(left).contains(f) implies sem::rule_orders(joint).contains(f) by {
+            dsl::lemma_flatten_contains(parts, f);
+        }
+        assert forall|f: FieldView| #[trigger] sem::rule_orders(right).contains(f) implies sem::rule_orders(joint).contains(f) by {
+            dsl::lemma_flatten_contains(parts, f);
+        }
+        dsl::lemma_types_sub(left, joint);
+        dsl::lemma_types_sub(right, joint);
     }
 
     /// Join the field provenance of both increments, including a partial second lowering.
@@ -765,9 +940,8 @@ mod tail_proof {
         lemma_registry_transitive(entry,mid,end); lemma_registry_monotone(mid,end,MAX_ARITY as nat);
         assert forall|k: FieldView| #[trigger] registry_ty(end).contains_key(k) && !registry_ty(entry).contains_key(k)
             implies fl::occurrence_has_type(joint,k,registry_ty(end)[k]) by {
-            let p = if registry_ty(mid).contains_key(k) { left } else { right };
-            let v = choose|v:ValueView| sem::rule_occurrences(p).contains((k,PatternView::Constant(v))) && value_ty(v) == registry_ty(end)[k];
-            assert(rows.contains((k,PatternView::Constant(v))));
+            if registry_ty(mid).contains_key(k) { assert(fl::occurrence_has_type(left,k,registry_ty(end)[k])); }
+            else { assert(fl::occurrence_has_type(right,k,registry_ty(end)[k])); }
         }
     }
 
@@ -792,18 +966,15 @@ mod tail_proof {
             },
             CompileError::FieldType {field,expected,found} => {
                 let f = field@;
-                let v = choose|v:ValueView| sem::rule_occurrences(part).contains((f, PatternView::Constant(v))) && value_ty(v) == found;
-                assert(rows.contains((f, PatternView::Constant(v))));
+                let ts = sem::rule_types(joint);
                 assert(fl::occurrence_has_type(joint, f, found));
                 if !(registry_ty(entry).contains_key(f) && registry_ty(entry)[f] == expected) {
                     let source = if fl::occurrence_has_type(part,f,expected) {part} else {left};
                     assert(fl::occurrence_has_type(source,f,expected));
-                    let w = choose|w: ValueView| sem::rule_occurrences(source).contains((f, PatternView::Constant(w))) && value_ty(w) == expected;
-                    assert(rows.contains((f,PatternView::Constant(w))));
                     assert(fl::occurrence_has_type(joint,f,expected));
-                    if sem::rule_consistently_typed(joint) { dsl::lemma_occurrence_type(joint,rows.index_of((f,PatternView::Constant(w)))); }
+                    if sem::rule_consistently_typed(joint) { dsl::lemma_type_row(joint, ts.index_of((f,expected))); }
                 }
-                if sem::rule_consistently_typed(joint) { dsl::lemma_occurrence_type(joint,rows.index_of((f,PatternView::Constant(v)))); }
+                if sem::rule_consistently_typed(joint) { dsl::lemma_type_row(joint, ts.index_of((f,found))); }
             },
             CompileError::UnboundVariable {..} => {
                 let both = seq![l,r]; assert(both[0] == l); assert(both[1] == r);

@@ -7,7 +7,7 @@ use crate::analyzer::{Domains, PolicyAnalyzer, RuleId, StoredRule};
 use crate::spec::analyzer::{AnalyzerView, declared_sets};
 use history_syntax::spec::records::*;
 use history_syntax::{Rule, Ty};
-use junco_core::flat::{FlatHead, FlatPair, FlatRule};
+use junco_core::flat::{FlatHead, FlatPair, FlatRule, FlatTest};
 use junco_core::spec::questions::*;
 use junco_core::verify::{encoding as enc, flatten as fl, record_language as rl};
 use junco_core::{
@@ -84,6 +84,23 @@ pub(crate) open spec fn constants_wf(c: Constants) -> bool {
 pub(crate) open spec fn constants_frame(a: Constants, b: Constants) -> bool {
     a.values@.is_prefix_of(b.values@) && registry_extends(a.registry.fields(),b.registry.fields())
 }
+/// Constant ids at component `k` follow integer order: comparing ids compares the values.
+pub(crate) open spec fn ascending_at(c: Constants, k: int) -> bool {
+    forall|i: int, j: int| 0 <= i < j < c.values@.len() && (#[trigger] c.values@[i]).0.0 == k && (#[trigger] c.values@[j]).0.0 == k ==>
+        match (c.values@[i].1@, c.values@[j].1@) { (ValueView::Int(x), ValueView::Int(y)) => x < y, _ => false }
+}
+
+/// Every field a `Gt` node of `p` compares has a declared universe and ascending ids.
+pub(crate) open spec fn pair_ordered(a: PolicyAnalyzer, p: FlatPair<u64>) -> bool {
+    forall|i: int| 0 <= i < p.tests@.len() ==> (#[trigger] p.tests@[i] matches FlatTest::Gt { field, .. } ==>
+        field.0 < a.universes@.len() && a.universes[field.0 as int] is Some && ascending_at(a.constants, field.0 as int))
+}
+
+/// Every stored template is order-ready (`pair_ordered`).
+pub(crate) open spec fn stored_ordered(a: PolicyAnalyzer) -> bool {
+    forall|i: int| 0 <= i < a.rules@.len() ==> pair_ordered(a, #[trigger] a.rules@[i].numeric)
+}
+
 pub(crate) open spec fn stored_code(c: Constants, f: Component, v:Value, id:u32) -> bool {
     0 < id <= c.values@.len() && c.values@[id as int-1].0 == f && c.values@[id as int-1].1@ == v@
 }

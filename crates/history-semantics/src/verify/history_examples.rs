@@ -341,7 +341,8 @@ pub(crate) fn flat_template_cached_decision<L: Limits>(
         Some(accepted) => junco_core::flat::verify::head_matches(template.head@, candidate,
             junco_core::verify::encoding::numeric_equality(), Some(0u64))
             && accepted == junco_core::flat::verify::flat_lang(template.tests@, template.regexes@,
-                template.root as nat, candidate, word, junco_core::verify::encoding::numeric_equality(), Some(0u64)),
+                template.root as nat, candidate, word, junco_core::verify::encoding::numeric_equality(),
+                junco_core::verify::encoding::numeric_order(), Some(0u64)),
     },
 {
     proof { source::lemma_flat_head(*template, candidate, request@); }

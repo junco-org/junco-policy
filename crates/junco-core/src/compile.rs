@@ -325,6 +325,7 @@ fn encode_test<C, M: FlatEncoder<C>, L: Limits>(source: &FlatTest<C>, encoder: &
         old(encoder).errors_are_resource() && encoder_wf::<C, M>(*old(encoder))
             && test_in_domain(*source, M::domain())
             && (source matches FlatTest::Atom { field, .. } ==> field.0 < old(encoder).maps().len())
+            && (source matches FlatTest::Gt { field, .. } ==> field.0 < old(encoder).maps().len())
             ==> (result matches Err(error) ==> crate::spec::semantics::resource_error(error)),
         encoder_wf::<C, M>(*old(encoder)) ==>
             final(encoder).encoding_calls() <= old(encoder).encoding_calls() + 1,
@@ -332,6 +333,7 @@ fn encode_test<C, M: FlatEncoder<C>, L: Limits>(source: &FlatTest<C>, encoder: &
             ==> no_invariant_failure(result)
                 && (test_in_domain(*source, M::domain())
                     && (source matches FlatTest::Atom { field, .. } ==> field.0 < old(encoder).maps().len())
+                    && (source matches FlatTest::Gt { field, .. } ==> field.0 < old(encoder).maps().len())
                     ==> !(result matches Err(HistoryError::InvalidPolicy { .. }))),
         encoder_wf::<C, M>(*old(encoder)) ==> encoder_wf::<C, M>(*final(encoder))
             && extends(old(encoder).maps(), final(encoder).maps(), M::equality())
@@ -356,6 +358,20 @@ fn encode_test<C, M: FlatEncoder<C>, L: Limits>(source: &FlatTest<C>, encoder: &
                 FlatTerm::Absent => FlatTerm::Absent,
             };
             Ok(FlatTest::Atom { field: *field, term, positive: *positive })
+        },
+        FlatTest::Gt { field, term, positive } => {
+            let term = match term {
+                FlatTerm::Constant(value) => {
+                    let result = encoder.encode(*field, value, limits, world);
+                    proof { if encoder_wf::<C, M>(*old(encoder)) {
+                        lemma_grows_by_weaken(old(encoder).maps(), encoder.maps(), only_value(*field, *value), added);
+                    } }
+                    FlatTerm::Constant(result?)
+                },
+                FlatTerm::Variable(variable) => FlatTerm::Variable(*variable),
+                FlatTerm::Absent => FlatTerm::Absent,
+            };
+            Ok(FlatTest::Gt { field: *field, term, positive: *positive })
         },
         FlatTest::And(children) => Ok(FlatTest::And(copy_ids(children, limits, world)?)),
         FlatTest::Or(children) => Ok(FlatTest::Or(copy_ids(children, limits, world)?)),
@@ -520,7 +536,8 @@ pub fn lower_flat<C, M: FlatEncoder<C>, L: Limits>(source: &FlatPair<C>, encoder
         let node = node?;
         proof {
             assert(crate::flat::verify::test_wf(source.head@, source.tests@[index as int], index as nat));
-            if let FlatTest::Atom { field, term: FlatTerm::Variable(_), .. } = node {
+            if let FlatTest::Atom { field, term: FlatTerm::Variable(_), .. }
+                | FlatTest::Gt { field, term: FlatTerm::Variable(_), .. } = node {
                 let f = crate::flat::verify::field_index(field);
                 assert(source.head@[f] is Bind);
                 assert(builder.head_view()[f] is Bind);

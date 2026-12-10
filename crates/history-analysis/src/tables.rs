@@ -396,6 +396,19 @@ fn copy_test(test: &FlatTest<u64>, by: u32) -> Result<FlatTest<u64>, HistoryErro
             },
             positive: *positive,
         },
+        FlatTest::Gt {
+            field,
+            term,
+            positive,
+        } => FlatTest::Gt {
+            field: *field,
+            term: match term {
+                FlatTerm::Constant(value) => FlatTerm::Constant(*value),
+                FlatTerm::Variable(variable) => FlatTerm::Variable(*variable),
+                FlatTerm::Absent => FlatTerm::Absent,
+            },
+            positive: *positive,
+        },
     })
 }
 

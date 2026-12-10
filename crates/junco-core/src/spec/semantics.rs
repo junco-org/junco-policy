@@ -2,7 +2,7 @@
 
 use crate::errors::HistoryError;
 use history_syntax::spec::records::*;
-use history_syntax::{Comparison, Record, Rule, RuleMode};
+use history_syntax::{Comparison, Record, Rule, RuleMode, Ty};
 use vstd::prelude::*;
 
 verus! {
@@ -101,6 +101,7 @@ pub open spec fn test_scoped(test: TestView, head: HeadView) -> bool
             forall|i: int| 0 <= i < children.len() ==> test_scoped(#[trigger] children[i], head),
         TestView::Or(children) =>
             forall|i: int| 0 <= i < children.len() ==> test_scoped(#[trigger] children[i], head),
+        TestView::Not(child) => test_scoped(*child, head),
     }
 }
 
@@ -121,6 +122,11 @@ pub open spec fn regex_scoped(regex: RegexView, head: HeadView) -> bool
     }
 }
 
+/// Integer order on record values; any other pair is unordered.
+pub open spec fn value_gt(a: ValueView, b: ValueView) -> bool {
+    a matches ValueView::Int(x) && b matches ValueView::Int(y) && x > y
+}
+
 /// An atom comparison against a resolved operand; an unresolved operand is false.
 pub open spec fn comparison_sem(comparison: Comparison, actual: ValueView, expected: Option<ValueView>) -> bool {
     match expected {
@@ -128,6 +134,7 @@ pub open spec fn comparison_sem(comparison: Comparison, actual: ValueView, expec
         Some(value) => match comparison {
             Comparison::Eq => actual == value,
             Comparison::Neq => actual != value,
+            Comparison::Gt => value_gt(actual, value),
         },
     }
 }
@@ -155,6 +162,7 @@ pub open spec fn test_sem(
             test_sem(children[i], head, candidate, event),
         TestView::Or(children) => exists|i: int| 0 <= i < children.len()
             && test_sem(children[i], head, candidate, event),
+        TestView::Not(child) => !test_sem(*child, head, candidate, event),
     }
 }
 
@@ -198,6 +206,7 @@ pub open spec fn test_occurrences(test: TestView) -> HeadView
         TestView::True | TestView::False => Seq::empty(),
         TestView::Atom { pattern, .. } => seq![(pattern.field, pattern.pattern)],
         TestView::And(xs) | TestView::Or(xs) => test_child_occurrences(xs).flatten(),
+        TestView::Not(child) => test_occurrences(*child),
     }
 }
 
@@ -227,6 +236,46 @@ pub open spec fn regex_child_occurrences(xs: Seq<RegexView>) -> Seq<HeadView>
         if 0 <= i < xs.len() { regex_occurrences(xs[i]) } else { Seq::empty() })
 }
 
+/// Fields compared by `>`, in source order, including repeated uses.
+pub open spec fn test_orders(test: TestView) -> Seq<FieldView>
+    decreases test,
+{
+    match test {
+        TestView::True | TestView::False => Seq::empty(),
+        TestView::Atom { comparison, pattern } => if comparison is Gt { seq![pattern.field] } else { Seq::empty() },
+        TestView::And(xs) | TestView::Or(xs) => test_child_orders(xs).flatten(),
+        TestView::Not(child) => test_orders(*child),
+    }
+}
+
+pub open spec fn test_child_orders(xs: Seq<TestView>) -> Seq<Seq<FieldView>>
+    decreases xs,
+{
+    Seq::new(xs.len(), |i: int| if 0 <= i < xs.len() { test_orders(xs[i]) } else { Seq::empty() })
+}
+
+pub open spec fn regex_orders(regex: RegexView) -> Seq<FieldView>
+    decreases regex,
+{
+    match regex {
+        RegexView::Empty | RegexView::All | RegexView::Epsilon => Seq::empty(),
+        RegexView::Test(test) => test_orders(test),
+        RegexView::Star(child) | RegexView::Not(child) => regex_orders(*child),
+        RegexView::Union(xs) | RegexView::Concat(xs) | RegexView::Intersect(xs) =>
+            regex_child_orders(xs).flatten(),
+    }
+}
+
+pub open spec fn regex_child_orders(xs: Seq<RegexView>) -> Seq<Seq<FieldView>>
+    decreases xs,
+{
+    Seq::new(xs.len(), |i: int| if 0 <= i < xs.len() { regex_orders(xs[i]) } else { Seq::empty() })
+}
+
+pub open spec fn rule_orders(rule: RuleView) -> Seq<FieldView> {
+    regex_orders(rule.tail)
+}
+
 pub open spec fn rule_occurrences(rule: RuleView) -> HeadView {
     rule.head + regex_occurrences(rule.tail)
 }
@@ -249,17 +298,23 @@ pub open spec fn rule_constants(rule: RuleView) -> Seq<(FieldView,ValueView)> {
     occurrence_constants(rule_occurrences(rule))
 }
 
-pub open spec fn rule_consistently_typed(rule: RuleView) -> bool {
-    let cs = rule_constants(rule);
-    forall|i: int,j: int| 0 <= i < cs.len() && 0 <= j < cs.len()
-        && (#[trigger] cs[i]).0 == (#[trigger] cs[j]).0 ==> value_ty(cs[i].1) == value_ty(cs[j].1)
+/// Field types a rule demands: each constant's type and `Int` for each `>`-compared field.
+pub open spec fn rule_types(rule: RuleView) -> Seq<(FieldView, Ty)> {
+    rule_constants(rule).map_values(|p: (FieldView,ValueView)| (p.0, value_ty(p.1)))
+        + rule_orders(rule).map_values(|f: FieldView| (f, Ty::Int))
 }
 
-/// The field types required by constants. For a consistently typed rule all witnesses agree.
+pub open spec fn rule_consistently_typed(rule: RuleView) -> bool {
+    let ts = rule_types(rule);
+    forall|i: int,j: int| 0 <= i < ts.len() && 0 <= j < ts.len()
+        && (#[trigger] ts[i]).0 == (#[trigger] ts[j]).0 ==> ts[i].1 == ts[j].1
+}
+
+/// The field types required by the rule. For a consistently typed rule all witnesses agree.
 pub open spec fn rule_ty(rule: RuleView) -> TyMap {
-    let cs = rule_constants(rule);
-    let names = occurrence_names(cs);
-    Map::new(names.to_set(), |f: FieldView| value_ty(cs[names.index_of(f)].1))
+    let ts = rule_types(rule);
+    let names = occurrence_names(ts);
+    Map::new(names.to_set(), |f: FieldView| ts[names.index_of(f)].1)
 }
 
 pub open spec fn rule_wf(rule: RuleView) -> bool {

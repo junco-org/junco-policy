@@ -354,63 +354,6 @@ pub(crate) proof fn lemma_field_class_injective(r: implementation::RegisterView,
     }
 }
 
-pub(crate) proof fn lemma_letter_assignment_injective(g: Constraint, operands: Operands, atoms: Seq<Atom>, universes: Universes,
-    a: implementation::LetterView, b: implementation::LetterView)
-    requires shape_wf(g, operands, universes), operands_of(operands, atoms),
-        letters_views(g, operands, universes).contains(a), letters_views(g, operands, universes).contains(b),
-        implementation::letter_assignment(a, atom_set(atoms)) == implementation::letter_assignment(b, atom_set(atoms)),
-    ensures a == b,
-{
-    lemma_letters_members(g, operands, universes); lemma_operand_atoms(operands, atoms);
-    assert forall|i: int| 0 <= i < g@.len() implies a.classes[i] == b.classes[i] by {
-        let c = Component(i as u8);
-        let k = component_index(c) as int;
-        let av = implementation::letter_class(a, c); let bv = implementation::letter_class(b, c);
-        assert(implementation::letter_register(a, c) == register_class(implementation::register_of(g@, c)));
-        assert(implementation::letter_register(b, c) == register_class(implementation::register_of(g@, c)));
-        assert forall|v: nat| codes(operands.constants[k].view()).contains(v) implies
-            (av == Some(implementation::ClassView::Constant(v))) == (bv == Some(implementation::ClassView::Constant(v))) by {
-            let p = model::Primitive::Eq(c, model::GTerm::Constant(v));
-            assert(atom_set(atoms).contains(p));
-            assert(implementation::letter_assignment(a, atom_set(atoms))[p] == implementation::letter_assignment(b, atom_set(atoms))[p]);
-            assert(implementation::letter_assignment(a, atom_set(atoms)).dom().contains(p));
-            assert(implementation::letter_assignment(a, atom_set(atoms))[p] == implementation::letter_holds(a, p));
-            assert(implementation::letter_assignment(b, atom_set(atoms))[p] == implementation::letter_holds(b, p));
-        }
-        if operands.register[k] {
-            let p = model::Primitive::Eq(c, model::GTerm::Variable(c));
-            assert(atom_set(atoms).contains(p));
-            assert(implementation::letter_assignment(a, atom_set(atoms))[p] == implementation::letter_assignment(b, atom_set(atoms))[p]);
-            assert(implementation::letter_assignment(a, atom_set(atoms)).dom().contains(p));
-            assert(implementation::letter_assignment(a, atom_set(atoms))[p] == implementation::letter_holds(a, p));
-            assert(implementation::letter_assignment(b, atom_set(atoms))[p] == implementation::letter_holds(b, p));
-        }
-        lemma_field_class_injective(implementation::register_of(g@, c), operands.register[k], codes(operands.constants[k].view()), universes[k], av, bv);
-    }
-    assert(a.classes =~= b.classes);
-    assert(a.registers =~= b.registers);
-}
-
-pub(crate) open spec fn letter_alpha_unique(g: Constraint, operands: Operands, universes: Universes, values: Seq<Letter>) -> bool {
-    forall|atoms: Seq<Atom>| atoms_wf(atoms, universes@.len()) && operands_of(operands, atoms) ==>
-        values.map_values(|l: Letter| implementation::letter_assignment(l@, atom_set(atoms))).no_duplicates()
-}
-pub(crate) proof fn lemma_letter_alpha_unique(g: Constraint, operands: Operands, universes: Universes, values: Seq<Letter>)
-    requires shape_wf(g, operands, universes), letter_sequence(values).no_duplicates(), letter_views(values) == letters_views(g, operands, universes),
-    ensures letter_alpha_unique(g, operands, universes, values),
-{
-    assert forall|atoms: Seq<Atom>| atoms_wf(atoms, universes@.len()) && operands_of(operands, atoms) implies
-        values.map_values(|l: Letter| implementation::letter_assignment(l@, atom_set(atoms))).no_duplicates() by {
-        assert forall|i: int, j: int| 0 <= i < j < values.len() implies
-            implementation::letter_assignment(values[i]@, atom_set(atoms)) != implementation::letter_assignment(values[j]@, atom_set(atoms)) by {
-            lemma_letter_view_at(values, i); lemma_letter_view_at(values, j);
-            if implementation::letter_assignment(values[i]@, atom_set(atoms)) == implementation::letter_assignment(values[j]@, atom_set(atoms)) {
-                lemma_letter_assignment_injective(g, operands, atoms, universes, values[i]@, values[j]@);
-                assert(letter_sequence(values)[i] != letter_sequence(values)[j]);
-            }
-        }
-    }
-}
 pub(crate) proof fn lemma_letter_view_at(values: Seq<Letter>, index: int)
     requires 0 <= index < values.len(), ensures letter_views(values).contains(values[index]@), decreases values.len(),
 {
@@ -423,16 +366,5 @@ pub(crate) proof fn lemma_letter_view_at(values: Seq<Letter>, index: int)
 pub(crate) open spec fn steps_alphas_unique(g: Constraint, atoms: Seq<Atom>, universes: Universes, groups: Seq<(Constraint, Vec<Letter>)>) -> bool {
     forall|i: int| 0 <= i < groups.len() ==>
         groups[i].1@.map_values(|l: Letter| implementation::letter_assignment(l@, atom_set(atoms))).no_duplicates()
-}
-pub(crate) proof fn lemma_steps_alphas_unique(g: Constraint, atoms: Seq<Atom>, universes: Universes, operands: Operands,
-    groups: Seq<(Constraint, Vec<Letter>)>)
-    requires atoms_wf(atoms, universes@.len()), operands_of(operands, atoms), operands.register@.len() == universes@.len(),
-        forall|i: int| 0 <= i < groups.len() ==> letter_alpha_unique(groups[i].0, operands, universes, groups[i].1@),
-    ensures steps_alphas_unique(g, atoms, universes, groups),
-{
-    assert forall|i: int| 0 <= i < groups.len() implies
-        groups[i].1@.map_values(|l: Letter| implementation::letter_assignment(l@, atom_set(atoms))).no_duplicates() by {
-        assert(letter_alpha_unique(groups[i].0, operands, universes, groups[i].1@));
-    }
 }
 }

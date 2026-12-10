@@ -61,8 +61,6 @@ fn byte_keys_keep_the_tag_and_entire_payload() {
 
 #[test]
 fn comparisons_and_atoms_preserve_field_identity() {
-    assert_eq!(!Comparison::Eq, Comparison::Neq);
-    assert_eq!(!Comparison::Neq, Comparison::Eq);
     let actor = AtomPattern::new("principal", Pattern::constant(1));
     let file = AtomPattern::new("resource", Pattern::constant(1));
     assert_ne!(actor, file);

@@ -238,4 +238,80 @@ pub open spec fn constants_at(constants: Seq<(FieldView, ValueView)>, k: FieldVi
     constants.filter(|p: (FieldView, ValueView)| p.0 == k).map_values(|p: (FieldView, ValueView)| p.1).to_set()
 }
 
+/// Every field of `fs` is present in `e` and holds an integer.
+pub open spec fn event_ints(fs: Set<FieldView>, e: RecordView) -> bool {
+    forall|k: FieldView| #[trigger] fs.contains(k) ==> e.contains_key(k) && e[k] is Int
+}
+
+pub open spec fn inputs_int(fs: Set<FieldView>, c: RecordView, h: Seq<RecordView>) -> bool {
+    event_ints(fs, c) && forall|i: int| 0 <= i < h.len() ==> #[trigger] event_ints(fs, h[i])
+}
+
+/// The integers within three of an integer value; empty for any other value.
+pub open spec fn near(v: ValueView) -> Set<ValueView> {
+    match v {
+        ValueView::Int(i) => Seq::new(7, |d: int| i as int + d - 3)
+            .filter(|x: int| i64::MIN <= x <= i64::MAX)
+            .map_values(|x: int| ValueView::Int(x as i64)).to_set(),
+        _ => Set::empty(),
+    }
+}
+
+/// Known integers and the three integers on each side of each; `0, 1, 2` when none is known.
+pub open spec fn int_points(ks: Set<ValueView>) -> Set<ValueView> {
+    if exists|v: ValueView| #[trigger] ks.contains(v) && v is Int {
+        ks.map(|v: ValueView| near(v)).flatten()
+    } else {
+        set![ValueView::Int(0), ValueView::Int(1), ValueView::Int(2)]
+    }
+}
+
+/// Whether `k` is a `>`-compared field without a declared domain.
+pub open spec fn gets_points(d: DomainsView, fs: Set<FieldView>, k: FieldView) -> bool {
+    fs.contains(k) && domain_at(d, k) is None
+}
+
+/// The finite domains the analyzer searches when `fs` are compared by `>`: each such field
+/// without a declared domain ranges over the points of its known constants.
+pub open spec fn ordered_domains(d: DomainsView, known: KnownView, fs: Set<FieldView>) -> DomainsView {
+    Map::new(d.dom() + fs, |k: FieldView| if gets_points(d, fs, k) { Some(int_points(known[k])) } else { domain_at(d, k) })
+}
+
+/// The known constants matching `ordered_domains`.
+pub open spec fn ordered_known(d: DomainsView, known: KnownView, fs: Set<FieldView>) -> KnownView {
+    Map::new(known.dom(), |k: FieldView| if gets_points(d, fs, k) { int_points(known[k]) } else { known[k] })
+}
+
+/// `covers` over inputs holding an integer at every field of `fs`.
+pub open spec fn covers_typed(fs: Set<FieldView>, d: DomainsView, p: Seq<RuleView>, rule: RuleView) -> bool {
+    forall|c: RecordView, h: Seq<RecordView>| in_domains(d, c, h) && inputs_int(fs, c, h)
+        && #[trigger] rule_violated_view(rule, c, h) ==> denies_view(p, c, h)
+}
+
+/// `refines` over inputs holding an integer at every field of `fs`.
+pub open spec fn refines_typed(fs: Set<FieldView>, d: DomainsView, p: Seq<RuleView>, q: Seq<RuleView>) -> bool {
+    forall|c: RecordView, h: Seq<RecordView>| in_domains(d, c, h) && inputs_int(fs, c, h) && !denies_view(p, c, h)
+        ==> !#[trigger] denies_view(q, c, h)
+}
+
+/// `tails_included` over inputs holding an integer at every field of `fs`.
+pub open spec fn tails_included_typed(fs: Set<FieldView>, d: DomainsView, head: HeadView, left: RegexView, right: RegexView) -> bool {
+    forall|c: RecordView, h: Seq<RecordView>| in_domains(d, c, h) && inputs_int(fs, c, h) && head_matches(head, c)
+        && #[trigger] lang(left, head, c, h) ==> lang(right, head, c, h)
+}
+
+/// With no `>`-compared field the ordered domains and typed questions are the plain ones.
+pub proof fn lemma_unordered(d: DomainsView, known: KnownView)
+    requires d.dom().subset_of(known.dom()),
+    ensures ordered_domains(d, known, Set::empty()) == d, ordered_known(d, known, Set::empty()) == known,
+        forall|p: Seq<RuleView>, rule: RuleView| #[trigger] covers_typed(Set::empty(), d, p, rule) == covers(d, p, rule),
+        forall|p: Seq<RuleView>, q: Seq<RuleView>| #[trigger] refines_typed(Set::empty(), d, p, q) == refines(d, p, q),
+        forall|head: HeadView, left: RegexView, right: RegexView| #[trigger] tails_included_typed(Set::empty(), d, head, left, right)
+            == tails_included(d, head, left, right),
+{
+    assert(ordered_domains(d, known, Set::empty()) =~= d);
+    assert(ordered_known(d, known, Set::empty()) =~= known);
+    assert forall|c: RecordView, h: Seq<RecordView>| #[trigger] inputs_int(Set::empty(), c, h) by {}
+}
+
 } // verus!

@@ -20,7 +20,11 @@ pub(crate) proof fn lemma_policy_operands(a: PolicyAnalyzer, ids: Seq<RuleId>,
         forall|i: int, v: nat| 0 <= i < (history_syntax::MAX_ARITY as nat)
             && #[trigger] codes(operands.constants[i].view()).contains(v)
             ==> v == 0 || reconstruction::code_field(a.constants, Component(i as u8), v),
+        atoms_eq_closed(atoms),
 {
+    assert forall|j: int| 0 <= j < atoms.len() && #[trigger] atoms[j].greater implies atoms.contains(equality_atom(atoms[j])) by {
+        assert(atoms[j].operand == atoms[j].operand);
+    }
     let selected = queries::selected_ids(ids, exclude);
     let policy = queries::numeric_policy(a, ids, exclude);
     inclusion::lemma_head_pairs(policy);
@@ -49,8 +53,8 @@ pub(crate) proof fn lemma_policy_operands(a: PolicyAnalyzer, ids: Seq<RuleId>,
         assert(policy[j].head == pins(r.numeric.head@));
         let x = verdict::head_comparison(r.numeric.head@[k])->Some_0;
         assert(x as nat == p.1);
-        assert(atoms.contains(Atom { component: k as usize, operand: Operand::Constant(x) }));
-        assert(atoms.contains(Atom { component: k as usize, operand: Operand::Register }));
+        assert(atoms.contains(Atom { component: k as usize, operand: Operand::Constant(x), greater: false }));
+        assert(atoms.contains(Atom { component: k as usize, operand: Operand::Register, greater: false }));
         assert(operands.constants[k].view().contains(x));
         lemma_codes(operands.constants[k].view());
     }

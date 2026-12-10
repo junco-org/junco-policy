@@ -45,11 +45,17 @@ pub(crate) open spec fn letter_coherent(final_constraint: implementation::Constr
     &&& 1 <= final_constraint.len() <= history_syntax::MAX_ARITY
     &&& letter.classes.len() == final_constraint.len()
     &&& letter.registers.len() == final_constraint.len()
-    &&& forall|p: model::Primitive| #[trigger] atoms.contains(p) ==> match p {
-        model::Primitive::Eq(c, model::GTerm::Variable(c2)) => c == c2 && c.0 < final_constraint.len(),
-        model::Primitive::Eq(c, model::GTerm::Constant(_)) => c.0 < final_constraint.len(),
-        model::Primitive::Eq(_, model::GTerm::Absent) => false,
-    }
+    &&& forall|p: model::Primitive| #[trigger] atoms.contains(p) ==> encoding::atom_field(p).0 < final_constraint.len()
+        && match encoding::atom_term(p) {
+            model::GTerm::Variable(c2) => encoding::atom_field(p) == c2,
+            model::GTerm::Constant(_) => true,
+            model::GTerm::Absent => false,
+        }
+    // An order atom reads a single named value, and its register operand is pinned.
+    &&& forall|p: model::Primitive| #[trigger] atoms.contains(p) && p is Gt ==>
+        (implementation::letter_class(letter, encoding::atom_field(p)) matches Some(implementation::ClassView::Constant(_)))
+        && (encoding::atom_term(p) is Variable ==>
+            implementation::letter_register(letter, encoding::atom_field(p)) is Constant)
     &&& forall|c: Component| #![trigger implementation::letter_register(letter, c)]
         c.0 < final_constraint.len() ==> match implementation::letter_register(letter, c) {
             implementation::ClassView::Constant(v) => implementation::register_of(
@@ -73,6 +79,15 @@ pub(crate) open spec fn letter_coherent(final_constraint: implementation::Constr
         ==> implementation::letter_register(letter, c) == implementation::ClassView::Register
 }
 
+/// Coherence on fewer atoms.
+pub(crate) proof fn lemma_letter_coherent_restrict(final_constraint: implementation::ConstraintView,
+    letter: implementation::LetterView, a: Set<model::Primitive>, b: Set<model::Primitive>)
+    requires letter_coherent(final_constraint, letter, a), b.subset_of(a),
+    ensures letter_coherent(final_constraint, letter, b),
+{
+    assert forall|p: model::Primitive| #[trigger] b.contains(p) implies a.contains(p) by {}
+}
+
 pub(crate) open spec fn letter_codes_ok(constants: Constants,
     domains: encoding::NDomains, letter: implementation::LetterView,
     atoms: Set<model::Primitive>) -> bool
@@ -88,10 +103,10 @@ pub(crate) open spec fn letter_codes_ok(constants: Constants,
         }
     &&& forall|c: Component| c.0 < domains.len() ==> (#[trigger] implementation::letter_register(letter, c)
         matches implementation::ClassView::Constant(v) ==> code_field(constants, c, v))
-    &&& forall|p: model::Primitive| #[trigger] atoms.contains(p) ==> match p {
-        model::Primitive::Eq(c, model::GTerm::Constant(v)) => code_field(constants, c, v),
-        model::Primitive::Eq(_, model::GTerm::Variable(_)) => true,
-        model::Primitive::Eq(_, model::GTerm::Absent) => false,
+    &&& forall|p: model::Primitive| #[trigger] atoms.contains(p) ==> match encoding::atom_term(p) {
+        model::GTerm::Constant(v) => code_field(constants, encoding::atom_field(p), v),
+        model::GTerm::Variable(_) => true,
+        model::GTerm::Absent => false,
     }
 }
 
@@ -371,7 +386,7 @@ pub(crate) proof fn lemma_letter_slots(constants: Constants, universes: Universe
     lemma_constraint_sat(constraint@, theta);
     assert forall|p: model::Primitive| #[trigger] atoms.contains(p)
         implies implementation::letter_holds(letter, p) == model::primitive_holds(theta, p, event) by {
-        let c = match p { model::Primitive::Eq(c, _) => c };
+        let c = encoding::atom_field(p);
         let k = component_index(c) as int;
         let r = implementation::register_of(constraint@, c);
         lemma_slots_field(candidate, c, fresh);
@@ -410,6 +425,13 @@ pub(crate) proof fn lemma_letter_slots(constants: Constants, universes: Universe
                 }
             },
             model::Primitive::Eq(_, model::GTerm::Absent) => {},
+            model::Primitive::Gt(_, model::GTerm::Variable(c2)) => {
+                assert(c2 == c);
+                if let implementation::ClassView::Constant(b) = implementation::letter_register(letter, c) {
+                    assert(r == implementation::RegisterView::Equals(b));
+                }
+            },
+            model::Primitive::Gt(_, _) => {},
         }
     }
     assert forall|k: int| #![trigger ndomains(universes)[k]] 0 <= k < universes@.len() implies

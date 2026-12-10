@@ -99,35 +99,49 @@ pub proof fn lemma_regex_operands(node: FlatRegex)
 { reveal(regex_operands); }
 
 /// This is a structural relation, not the semantic equivalence that the bridge must prove.
+/// `negated` records an odd number of enclosing `Not`s, pushed down to the leaves.
 pub open spec fn test_represents(tests: Seq<FlatTest<Value>>, id: nat,
-    source: TestView, head: HeadView, fields: RegistryView) -> bool
+    source: TestView, head: HeadView, fields: RegistryView, negated: bool) -> bool
     decreases source,
 {
     id < tests.len() && dsl::test_scoped(source, head) && match source {
-        TestView::True => tests[id as int] == FlatTest::Bool(true),
-        TestView::False => tests[id as int] == FlatTest::Bool(false),
+        TestView::True => tests[id as int] == FlatTest::Bool(!negated),
+        TestView::False => tests[id as int] == FlatTest::Bool(negated),
         TestView::Atom { comparison, pattern } => match comparison {
             history_syntax::Comparison::Eq => match tests[id as int] {
-                FlatTest::Atom { field, term, positive } => positive && atom_term_represents(field, term, pattern, head, fields),
+                FlatTest::Atom { field, term, positive } => positive == !negated && atom_term_represents(field, term, pattern, head, fields),
                 _ => false,
             },
             history_syntax::Comparison::Neq => match tests[id as int] {
-                FlatTest::And(ids) => ids@.len() == 2 && flat::references_before(ids@, id)
+                FlatTest::And(ids) => !negated && ids@.len() == 2 && flat::references_before(ids@, id)
                     && match tests[ids@[0] as int] {
                         FlatTest::Atom { field, term, positive } => !positive && atom_term_represents(field, term, pattern, head, fields)
                             && tests[ids@[1] as int] == (FlatTest::Atom { field, term: FlatTerm::Absent, positive: false }),
                         _ => false,
                     },
+                FlatTest::Or(ids) => negated && ids@.len() == 2 && flat::references_before(ids@, id)
+                    && match tests[ids@[0] as int] {
+                        FlatTest::Atom { field, term, positive } => positive && atom_term_represents(field, term, pattern, head, fields)
+                            && tests[ids@[1] as int] == (FlatTest::Atom { field, term: FlatTerm::Absent, positive: true }),
+                        _ => false,
+                    },
+                _ => false,
+            },
+            history_syntax::Comparison::Gt => match tests[id as int] {
+                FlatTest::Gt { field, term, positive } => positive == !negated
+                    && atom_term_represents(field, term, pattern, head, fields)
+                    && fields[field.0 as int].1 == Some(Ty::Int),
                 _ => false,
             },
         },
         TestView::And(children) | TestView::Or(children) => {
             let ids = test_operands(tests[id as int]);
-            ((source is And && tests[id as int] is And) || (source is Or && tests[id as int] is Or))
+            (((source is And) != negated && tests[id as int] is And) || ((source is And) == negated && tests[id as int] is Or))
                 && children.len() == ids.len() && flat::references_before(ids, id)
                 && forall|i: int| #![trigger ids[i]] 0 <= i < children.len() ==>
-                    test_represents(tests, ids[i] as nat, children[i], head, fields)
+                    test_represents(tests, ids[i] as nat, children[i], head, fields, negated)
         },
+        TestView::Not(child) => test_represents(tests, id, *child, head, fields, !negated),
     }
 }
 
@@ -140,7 +154,7 @@ pub open spec fn regex_represents(tests: Seq<FlatTest<Value>>, regexes: Seq<Flat
         RegexView::All => regexes[id as int] is All,
         RegexView::Epsilon => regexes[id as int] is Epsilon,
         RegexView::Test(test) => match regexes[id as int] {
-            FlatRegex::Test(test_id) => test_represents(tests, test_id as nat, test, head, fields),
+            FlatRegex::Test(test_id) => test_represents(tests, test_id as nat, test, head, fields, false),
             _ => false,
         },
         RegexView::Concat(children) | RegexView::Union(children) | RegexView::Intersect(children) => {
@@ -174,17 +188,43 @@ pub open spec fn flattened(rule: Rule, flat_rule: FlatRule<Value>, fields: Regis
 pub open spec fn test_views(children: Seq<TestExpr>) -> Seq<TestView> {
     children.map(|i: int, child: TestExpr| child@)
 }
+/// Strips leading negations into the polarity flag.
+pub open spec fn norm(source: TestView, negated: bool) -> (TestView, bool)
+    decreases source,
+{
+    match source { TestView::Not(child) => norm(*child, !negated), _ => (source, negated) }
+}
+
+/// The stack entries children leave behind when flattened under one polarity.
+pub open spec fn polar_views(children: Seq<TestView>, negated: bool) -> Seq<(TestView, bool)> {
+    children.map_values(|child: TestView| norm(child, negated))
+}
+
+/// A representation of the normalised source represents the source.
+pub proof fn lemma_norm_represents(tests: Seq<FlatTest<Value>>, id: nat, source: TestView,
+    head: HeadView, fields: RegistryView, negated: bool)
+    requires test_represents(tests, id, norm(source, negated).0, head, fields, norm(source, negated).1),
+    ensures test_represents(tests, id, source, head, fields, negated),
+        !(norm(source, negated).0 is Not),
+    decreases source,
+{
+    if let TestView::Not(child) = source {
+        lemma_norm_represents(tests, id, *child, head, fields, !negated);
+        reveal_with_fuel(test_represents, 1);
+        reveal_with_fuel(dsl::test_scoped, 1);
+    }
+}
 pub open spec fn regex_views(children: Seq<RegexExpr>) -> Seq<RegexView> {
     children.map(|i: int, child: RegexExpr| child@)
 }
 
 pub open spec fn result_stacks(tests: Seq<FlatTest<Value>>, regexes: Seq<FlatRegex>,
-    test_ids: Seq<u32>, regex_ids: Seq<u32>, test_sources: Seq<TestView>, regex_sources: Seq<RegexView>,
+    test_ids: Seq<u32>, regex_ids: Seq<u32>, test_sources: Seq<(TestView, bool)>, regex_sources: Seq<RegexView>,
     head: HeadView, fields: RegistryView) -> bool
 {
     test_ids.len() == test_sources.len() && regex_ids.len() == regex_sources.len()
         && (forall|i: int| 0 <= i < test_ids.len() ==>
-            #[trigger] test_represents(tests, test_ids[i] as nat, test_sources[i], head, fields))
+            #[trigger] test_represents(tests, test_ids[i] as nat, test_sources[i].0, head, fields, test_sources[i].1))
         && (forall|i: int| 0 <= i < regex_ids.len() ==>
             #[trigger] regex_represents(tests, regexes, regex_ids[i] as nat, regex_sources[i], head, fields))
 }
@@ -194,7 +234,7 @@ pub open spec fn result_stacks(tests: Seq<FlatTest<Value>>, regexes: Seq<FlatReg
 pub(crate) open spec fn work_scoped(work: Seq<Work<'_>>, head: HeadView) -> bool {
     forall|i: int| 0 <= i < work.len() ==> match #[trigger] work[i] {
         Work::Regex(source) | Work::FinishRegex(source, _) => dsl::regex_scoped(source@, head),
-        Work::Test(source) | Work::FinishTest(source, _) => dsl::test_scoped(source@, head),
+        Work::Test(source, _) | Work::FinishTest(source, _, _) => dsl::test_scoped(source@, head),
     }
 }
 
@@ -202,14 +242,14 @@ pub(crate) proof fn lemma_work_scoped_push<'a>(work: Seq<Work<'a>>,
     task: Work<'a>, head: HeadView)
     requires work_scoped(work, head), match task {
         Work::Regex(source) | Work::FinishRegex(source, _) => dsl::regex_scoped(source@, head),
-        Work::Test(source) | Work::FinishTest(source, _) => dsl::test_scoped(source@, head),
+        Work::Test(source, _) | Work::FinishTest(source, _, _) => dsl::test_scoped(source@, head),
     },
     ensures work_scoped(work.push(task), head),
 {
     reveal(work_scoped);
     assert forall|i: int| 0 <= i < work.push(task).len() implies match #[trigger] work.push(task)[i] {
         Work::Regex(source) | Work::FinishRegex(source, _) => dsl::regex_scoped(source@, head),
-        Work::Test(source) | Work::FinishTest(source, _) => dsl::test_scoped(source@, head),
+        Work::Test(source, _) | Work::FinishTest(source, _, _) => dsl::test_scoped(source@, head),
     } by {
         if i < work.len() { assert(work.push(task)[i] == work[i]); }
         else { assert(i == work.len()); }
@@ -220,13 +260,13 @@ pub(crate) proof fn lemma_work_scoped_pop(work: Seq<Work<'_>>, head: HeadView)
     requires work_scoped(work, head), work.len() > 0,
     ensures work_scoped(work.drop_last(), head), match work.last() {
         Work::Regex(source) | Work::FinishRegex(source, _) => dsl::regex_scoped(source@, head),
-        Work::Test(source) | Work::FinishTest(source, _) => dsl::test_scoped(source@, head),
+        Work::Test(source, _) | Work::FinishTest(source, _, _) => dsl::test_scoped(source@, head),
     },
 {
     reveal(work_scoped);
     assert forall|i: int| 0 <= i < work.drop_last().len() implies match #[trigger] work.drop_last()[i] {
         Work::Regex(source) | Work::FinishRegex(source, _) => dsl::regex_scoped(source@, head),
-        Work::Test(source) | Work::FinishTest(source, _) => dsl::test_scoped(source@, head),
+        Work::Test(source, _) | Work::FinishTest(source, _, _) => dsl::test_scoped(source@, head),
     } by { assert(work.drop_last()[i] == work[i]); }
 }
 
@@ -234,20 +274,27 @@ pub(crate) proof fn lemma_work_scoped_pop(work: Seq<Work<'_>>, head: HeadView)
 
 pub open spec fn regex_constants_within(source: RegexView, tail: RegexView) -> bool {
     subrows(dsl::regex_occurrences(source), dsl::regex_occurrences(tail))
+        && subrows(dsl::regex_orders(source), dsl::regex_orders(tail))
 }
 
 pub open spec fn test_constants_within(source: TestView, tail: RegexView) -> bool {
     subrows(dsl::test_occurrences(source), dsl::regex_occurrences(tail))
+        && subrows(dsl::test_orders(source), dsl::regex_orders(tail))
 }
 
-pub open spec fn subrows(a: HeadView, b: HeadView) -> bool {
+pub open spec fn subrows<T>(a: Seq<T>, b: Seq<T>) -> bool {
     forall|row| #[trigger] a.contains(row) ==> b.contains(row)
 }
 
+/// A `>` node's field is one the tail compares with `>`; its constant is one of the tail's.
 pub open spec fn flat_test_within(test: FlatTest<Value>, tail: RegexView, fields: RegistryView) -> bool {
     match test {
         FlatTest::Atom { field, term: FlatTerm::Constant(value), .. } => field.0 < fields.len()
             && dsl::regex_occurrences(tail).contains((fields[field.0 as int].0, PatternView::Constant(value@))),
+        FlatTest::Gt { field, term, .. } => field.0 < fields.len()
+            && dsl::regex_orders(tail).contains(fields[field.0 as int].0)
+            && (term matches FlatTerm::Constant(value) ==>
+                dsl::regex_occurrences(tail).contains((fields[field.0 as int].0, PatternView::Constant(value@)))),
         _ => true,
     }
 }
@@ -257,7 +304,7 @@ pub open spec fn flat_test_within(test: FlatTest<Value>, tail: RegexView, fields
 pub(crate) open spec fn work_within(work: Seq<Work<'_>>, tail: RegexView) -> bool {
     forall|i: int| 0 <= i < work.len() ==> match #[trigger] work[i] {
         Work::Regex(source) | Work::FinishRegex(source, _) => regex_constants_within(source@, tail),
-        Work::Test(source) | Work::FinishTest(source, _) => test_constants_within(source@, tail),
+        Work::Test(source, _) | Work::FinishTest(source, _, _) => test_constants_within(source@, tail),
     }
 }
 
@@ -265,14 +312,14 @@ pub(crate) proof fn lemma_work_within_push<'a>(work: Seq<Work<'a>>,
     task: Work<'a>, tail: RegexView)
     requires work_within(work, tail), match task {
         Work::Regex(source) | Work::FinishRegex(source, _) => regex_constants_within(source@, tail),
-        Work::Test(source) | Work::FinishTest(source, _) => test_constants_within(source@, tail),
+        Work::Test(source, _) | Work::FinishTest(source, _, _) => test_constants_within(source@, tail),
     },
     ensures work_within(work.push(task), tail),
 {
     reveal(work_within);
     assert forall|i: int| 0 <= i < work.push(task).len() implies match #[trigger] work.push(task)[i] {
         Work::Regex(source) | Work::FinishRegex(source, _) => regex_constants_within(source@, tail),
-        Work::Test(source) | Work::FinishTest(source, _) => test_constants_within(source@, tail),
+        Work::Test(source, _) | Work::FinishTest(source, _, _) => test_constants_within(source@, tail),
     } by {
         if i < work.len() { assert(work.push(task)[i] == work[i]); }
         else { assert(i == work.len()); }
@@ -283,13 +330,13 @@ pub(crate) proof fn lemma_work_within_pop(work: Seq<Work<'_>>, tail: RegexView)
     requires work_within(work, tail), work.len() > 0,
     ensures work_within(work.drop_last(), tail), match work.last() {
         Work::Regex(source) | Work::FinishRegex(source, _) => regex_constants_within(source@, tail),
-        Work::Test(source) | Work::FinishTest(source, _) => test_constants_within(source@, tail),
+        Work::Test(source, _) | Work::FinishTest(source, _, _) => test_constants_within(source@, tail),
     },
 {
     reveal(work_within);
     assert forall|i: int| 0 <= i < work.drop_last().len() implies match #[trigger] work.drop_last()[i] {
         Work::Regex(source) | Work::FinishRegex(source, _) => regex_constants_within(source@, tail),
-        Work::Test(source) | Work::FinishTest(source, _) => test_constants_within(source@, tail),
+        Work::Test(source, _) | Work::FinishTest(source, _, _) => test_constants_within(source@, tail),
     } by { assert(work.drop_last()[i] == work[i]); }
 }
 
@@ -301,12 +348,20 @@ pub proof fn lemma_regex_children_within(children: Seq<RegexView>, source: Regex
     let parts = children.map_values(|t:RegexView| dsl::regex_occurrences(t));
     crate::verify::dsl::lemma_regex_occurrences(source);
     match source { RegexView::Concat(_) | RegexView::Union(_) | RegexView::Intersect(_) => assert(dsl::regex_occurrences(source) =~= parts.flatten()), _=>{}, }
-    assert forall|i: int| 0 <= i < children.len() implies regex_constants_within(#[trigger] children[i], tail) by {
+    assert forall|i: int| 0 <= i < children.len() implies subrows(dsl::regex_occurrences(#[trigger] children[i]), dsl::regex_occurrences(tail)) by {
         assert(parts[i] == dsl::regex_occurrences(children[i]));
         assert forall|row| #[trigger] parts[i].contains(row) implies dsl::regex_occurrences(tail).contains(row) by {
             crate::verify::dsl::lemma_flatten_contains(parts, row);
             assert(parts.flatten().contains(row));
             assert(dsl::regex_occurrences(source).contains(row));
+        }
+    }
+    let orders = dsl::regex_child_orders(children);
+    assert forall|i: int| 0 <= i < children.len() implies subrows(dsl::regex_orders(#[trigger] children[i]), dsl::regex_orders(tail)) by {
+        assert(orders[i] == dsl::regex_orders(children[i]));
+        assert forall|f| #[trigger] orders[i].contains(f) implies dsl::regex_orders(tail).contains(f) by {
+            crate::verify::dsl::lemma_flatten_contains(orders, f);
+            assert(dsl::regex_orders(source).contains(f));
         }
     }
 }
@@ -318,12 +373,20 @@ pub proof fn lemma_test_children_within(children: Seq<TestView>, source: TestVie
     let parts = children.map_values(|t:TestView| dsl::test_occurrences(t));
     crate::verify::dsl::lemma_test_occurrences(source);
     match source { TestView::And(_) | TestView::Or(_) => assert(dsl::test_occurrences(source) =~= parts.flatten()), _=>{}, }
-    assert forall|i: int| 0 <= i < children.len() implies test_constants_within(#[trigger] children[i], tail) by {
+    assert forall|i: int| 0 <= i < children.len() implies subrows(dsl::test_occurrences(#[trigger] children[i]), dsl::regex_occurrences(tail)) by {
         assert(parts[i] == dsl::test_occurrences(children[i]));
         assert forall|row| #[trigger] parts[i].contains(row) implies dsl::regex_occurrences(tail).contains(row) by {
             crate::verify::dsl::lemma_flatten_contains(parts, row);
             assert(parts.flatten().contains(row));
             assert(dsl::test_occurrences(source).contains(row));
+        }
+    }
+    let orders = dsl::test_child_orders(children);
+    assert forall|i: int| 0 <= i < children.len() implies subrows(dsl::test_orders(#[trigger] children[i]), dsl::regex_orders(tail)) by {
+        assert(orders[i] == dsl::test_orders(children[i]));
+        assert forall|f| #[trigger] orders[i].contains(f) implies dsl::regex_orders(tail).contains(f) by {
+            crate::verify::dsl::lemma_flatten_contains(orders, f);
+            assert(dsl::test_orders(source).contains(f));
         }
     }
 }
@@ -347,7 +410,8 @@ pub proof fn lemma_flattened_constants(rule: Rule, flat: FlatRule<Value>, fields
             assert(dsl::rule_occurrences(rule@)[j] == row);
         } else {
             let i = choose|i: int| 0 <= i < source.tests@.len() && match #[trigger] source.tests@[i] {
-                FlatTest::Atom { field: f2, term: FlatTerm::Constant(v2), .. } => f2 == f && v2 == v,
+                FlatTest::Atom { field: f2, term: FlatTerm::Constant(v2), .. }
+                | FlatTest::Gt { field: f2, term: FlatTerm::Constant(v2), .. } => f2 == f && v2 == v,
                 _ => false,
             };
             assert(flat_test_within(source.tests@[i], rule.tail@, fields));
@@ -361,8 +425,8 @@ pub proof fn lemma_flattened_constants(rule: Rule, flat: FlatRule<Value>, fields
 /// Erased continuation interpreter: visits contribute original views; finish frames check order.
 /// It neither evaluates policies nor reconstructs any executable source tree.
 #[verifier::opaque]
-pub(crate) open spec fn run_work(work: Seq<Work<'_>>, tests: Seq<TestView>, regexes: Seq<RegexView>)
-    -> Option<(Seq<TestView>, Seq<RegexView>)>
+pub(crate) open spec fn run_work(work: Seq<Work<'_>>, tests: Seq<(TestView, bool)>, regexes: Seq<RegexView>)
+    -> Option<(Seq<(TestView, bool)>, Seq<RegexView>)>
     decreases work.len(),
 {
     if work.len() == 0 { Some((tests, regexes)) }
@@ -370,17 +434,17 @@ pub(crate) open spec fn run_work(work: Seq<Work<'_>>, tests: Seq<TestView>, rege
         let rest = work.drop_last();
         match work.last() {
             Work::Regex(source) => run_work(rest, tests, regexes.push(source@)),
-            Work::Test(source) => run_work(rest, tests.push(source@), regexes),
-            Work::FinishTest(source, start) => match source@ {
+            Work::Test(source, negated) => run_work(rest, tests.push(norm(source@, negated)), regexes),
+            Work::FinishTest(source, start, negated) => match source@ {
                 TestView::And(children) | TestView::Or(children) =>
-                    if start <= tests.len() && tests.subrange(start as int, tests.len() as int) == children {
-                        run_work(rest, tests.take(start as int).push(source@), regexes)
+                    if start <= tests.len() && tests.subrange(start as int, tests.len() as int) == polar_views(children, negated) {
+                        run_work(rest, tests.take(start as int).push((source@, negated)), regexes)
                     } else { None },
                 _ => None,
             },
             Work::FinishRegex(source, start) => match source@ {
                 RegexView::Test(child) =>
-                    if tests.len() == start + 1 && tests[start as int] == child {
+                    if tests.len() == start + 1 && tests[start as int] == norm(child, false) {
                         run_work(rest, tests.take(start as int), regexes.push(source@))
                     } else { None },
                 RegexView::Star(child) | RegexView::Not(child) =>
@@ -399,22 +463,22 @@ pub(crate) open spec fn run_work(work: Seq<Work<'_>>, tests: Seq<TestView>, rege
 
 /// A successful continuation fixes the next frame's operands and successor stacks.
 pub(crate) proof fn lemma_run_work_step(work: Seq<Work<'_>>,
-    tests: Seq<TestView>, regexes: Seq<RegexView>)
+    tests: Seq<(TestView, bool)>, regexes: Seq<RegexView>)
     requires work.len() > 0, run_work(work, tests, regexes) is Some,
     ensures match work.last() {
         Work::Regex(source) => run_work(work.drop_last(), tests, regexes.push(source@))
             == run_work(work, tests, regexes),
-        Work::Test(source) => run_work(work.drop_last(), tests.push(source@), regexes)
+        Work::Test(source, negated) => run_work(work.drop_last(), tests.push(norm(source@, negated)), regexes)
             == run_work(work, tests, regexes),
-        Work::FinishTest(source, start) => match source@ {
+        Work::FinishTest(source, start, negated) => match source@ {
             TestView::And(children) | TestView::Or(children) => start <= tests.len()
-                && tests.subrange(start as int, tests.len() as int) == children
-                && run_work(work.drop_last(), tests.take(start as int).push(source@), regexes)
+                && tests.subrange(start as int, tests.len() as int) == polar_views(children, negated)
+                && run_work(work.drop_last(), tests.take(start as int).push((source@, negated)), regexes)
                     == run_work(work, tests, regexes),
             _ => false,
         },
         Work::FinishRegex(source, start) => match source@ {
-            RegexView::Test(child) => tests.len() == start + 1 && tests[start as int] == child
+            RegexView::Test(child) => tests.len() == start + 1 && tests[start as int] == norm(child, false)
                 && run_work(work.drop_last(), tests.take(start as int), regexes.push(source@))
                     == run_work(work, tests, regexes),
             RegexView::Star(child) | RegexView::Not(child) => regexes.len() == start + 1
@@ -433,17 +497,17 @@ pub(crate) proof fn lemma_run_work_step(work: Seq<Work<'_>>,
     reveal_with_fuel(run_work, 1);
 }
 
-pub(crate) proof fn lemma_finish_test<'a>(work: Seq<Work<'a>>, source: &'a TestExpr, start: usize,
-    tests: Seq<TestView>, regexes: Seq<RegexView>, children: Seq<TestView>, head: HeadView,
+pub(crate) proof fn lemma_finish_test<'a>(work: Seq<Work<'a>>, source: &'a TestExpr, start: usize, negated: bool,
+    tests: Seq<(TestView, bool)>, regexes: Seq<RegexView>, children: Seq<TestView>, head: HeadView,
     tail: RegexView)
     requires start == tests.len(), source@ == TestView::And(children) || source@ == TestView::Or(children),
-    ensures run_work(work.push(Work::FinishTest(source, start)), tests + children, regexes)
-        == run_work(work, tests.push(source@), regexes),
+    ensures run_work(work.push(Work::FinishTest(source, start, negated)), tests + polar_views(children, negated), regexes)
+        == run_work(work, tests.push(norm(source@, negated)), regexes),
         work_scoped(work, head) && dsl::test_scoped(source@, head) ==>
-            work_scoped(work.push(Work::FinishTest(source, start)), head)
+            work_scoped(work.push(Work::FinishTest(source, start, negated)), head)
             && (forall|i: int| 0 <= i < children.len() ==> dsl::test_scoped(#[trigger] children[i], head)),
         work_within(work, tail) && test_constants_within(source@, tail) ==>
-            work_within(work.push(Work::FinishTest(source, start)), tail)
+            work_within(work.push(Work::FinishTest(source, start, negated)), tail)
             && (forall|i: int| 0 <= i < children.len() ==> test_constants_within(#[trigger] children[i], tail)),
 {
     hide(dsl::test_scoped);
@@ -452,48 +516,73 @@ pub(crate) proof fn lemma_finish_test<'a>(work: Seq<Work<'a>>, source: &'a TestE
             reveal_with_fuel(dsl::test_scoped, 2);
             match source@ { TestView::And(xs) | TestView::Or(xs) => assert(xs == children), _=>{} }
         }
-        lemma_work_scoped_push(work, Work::FinishTest(source, start), head);
+        lemma_work_scoped_push(work, Work::FinishTest(source, start, negated), head);
     }
     if work_within(work, tail) && test_constants_within(source@, tail) {
         lemma_test_children_within(children, source@, tail);
-        lemma_work_within_push(work, Work::FinishTest(source, start), tail);
+        lemma_work_within_push(work, Work::FinishTest(source, start, negated), tail);
     }
-    let operands = tests + children;
-    assert(operands.subrange(start as int, operands.len() as int) =~= children);
+    let operands = tests + polar_views(children, negated);
+    assert(operands.subrange(start as int, operands.len() as int) =~= polar_views(children, negated));
     assert(operands.take(start as int) =~= tests);
-    assert(work.push(Work::FinishTest(source, start)).drop_last() =~= work);
+    assert(work.push(Work::FinishTest(source, start, negated)).drop_last() =~= work);
+    reveal_with_fuel(run_work, 2);
+}
+
+/// Visiting a negation replaces it by its child under the opposite polarity.
+pub(crate) proof fn lemma_visit_not<'a>(work: Seq<Work<'a>>, source: &'a TestExpr, child: &'a TestExpr, negated: bool,
+    tests: Seq<(TestView, bool)>, regexes: Seq<RegexView>, head: HeadView, tail: RegexView)
+    requires source@ == TestView::Not(alloc::boxed::Box::new(child@)),
+    ensures run_work(work.push(Work::Test(child, !negated)), tests, regexes)
+        == run_work(work.push(Work::Test(source, negated)), tests, regexes),
+        work_scoped(work, head) && dsl::test_scoped(source@, head) ==>
+            work_scoped(work.push(Work::Test(child, !negated)), head),
+        work_within(work, tail) && test_constants_within(source@, tail) ==>
+            work_within(work.push(Work::Test(child, !negated)), tail),
+{
+    if work_scoped(work, head) && dsl::test_scoped(source@, head) {
+        reveal_with_fuel(dsl::test_scoped, 2);
+        lemma_work_scoped_push(work, Work::Test(child, !negated), head);
+    }
+    if work_within(work, tail) && test_constants_within(source@, tail) {
+        crate::verify::dsl::lemma_test_occurrences(source@);
+        lemma_work_within_push(work, Work::Test(child, !negated), tail);
+    }
+    assert(work.push(Work::Test(child, !negated)).drop_last() =~= work);
+    assert(work.push(Work::Test(source, negated)).drop_last() =~= work);
+    assert(norm(source@, negated) == norm(child@, !negated));
     reveal_with_fuel(run_work, 2);
 }
 
 pub(crate) proof fn lemma_visit_test_regex<'a>(work: Seq<Work<'a>>, source: &'a RegexExpr, child: &'a TestExpr,
-    start: usize, tests: Seq<TestView>, regexes: Seq<RegexView>, head: HeadView, tail: RegexView)
+    start: usize, tests: Seq<(TestView, bool)>, regexes: Seq<RegexView>, head: HeadView, tail: RegexView)
     requires start == tests.len(), source@ == RegexView::Test(child@),
-    ensures run_work(work.push(Work::FinishRegex(source, start)).push(Work::Test(child)), tests, regexes)
+    ensures run_work(work.push(Work::FinishRegex(source, start)).push(Work::Test(child, false)), tests, regexes)
         == run_work(work, tests, regexes.push(source@)),
         work_scoped(work, head) && dsl::regex_scoped(source@, head) ==>
-            work_scoped(work.push(Work::FinishRegex(source, start)).push(Work::Test(child)), head),
+            work_scoped(work.push(Work::FinishRegex(source, start)).push(Work::Test(child, false)), head),
         work_within(work, tail) && regex_constants_within(source@, tail) ==>
-            work_within(work.push(Work::FinishRegex(source, start)).push(Work::Test(child)), tail),
+            work_within(work.push(Work::FinishRegex(source, start)).push(Work::Test(child, false)), tail),
 {
     if work_scoped(work, head) && dsl::regex_scoped(source@, head) {
         reveal_with_fuel(dsl::regex_scoped, 1);
         lemma_work_scoped_push(work, Work::FinishRegex(source, start), head);
-        lemma_work_scoped_push(work.push(Work::FinishRegex(source, start)), Work::Test(child), head);
+        lemma_work_scoped_push(work.push(Work::FinishRegex(source, start)), Work::Test(child, false), head);
     }
     if work_within(work, tail) && regex_constants_within(source@, tail) {
         lemma_work_within_push(work, Work::FinishRegex(source, start), tail);
-        lemma_work_within_push(work.push(Work::FinishRegex(source, start)), Work::Test(child), tail);
+        lemma_work_within_push(work.push(Work::FinishRegex(source, start)), Work::Test(child, false), tail);
     }
     let finish = work.push(Work::FinishRegex(source, start));
-    let program = finish.push(Work::Test(child));
+    let program = finish.push(Work::Test(child, false));
     assert(program.drop_last() =~= finish);
     assert(finish.drop_last() =~= work);
-    assert(tests.push(child@).take(start as int) =~= tests);
+    assert(tests.push(norm(child@, false)).take(start as int) =~= tests);
     reveal_with_fuel(run_work, 3);
 }
 
 pub(crate) proof fn lemma_visit_unary_regex<'a>(work: Seq<Work<'a>>, source: &'a RegexExpr, child: &'a RegexExpr,
-    start: usize, tests: Seq<TestView>, regexes: Seq<RegexView>, head: HeadView, tail: RegexView)
+    start: usize, tests: Seq<(TestView, bool)>, regexes: Seq<RegexView>, head: HeadView, tail: RegexView)
     requires start == regexes.len(), source@ == RegexView::Star(alloc::boxed::Box::new(child@))
         || source@ == RegexView::Not(alloc::boxed::Box::new(child@)),
     ensures run_work(work.push(Work::FinishRegex(source, start)).push(Work::Regex(child)), tests, regexes)
@@ -521,7 +610,7 @@ pub(crate) proof fn lemma_visit_unary_regex<'a>(work: Seq<Work<'a>>, source: &'a
 }
 
 pub(crate) proof fn lemma_finish_many_regex<'a>(work: Seq<Work<'a>>, source: &'a RegexExpr, start: usize,
-    tests: Seq<TestView>, regexes: Seq<RegexView>, children: Seq<RegexView>, head: HeadView,
+    tests: Seq<(TestView, bool)>, regexes: Seq<RegexView>, children: Seq<RegexView>, head: HeadView,
     tail: RegexView)
     requires start == regexes.len(), source@ == RegexView::Concat(children)
         || source@ == RegexView::Union(children) || source@ == RegexView::Intersect(children),
@@ -558,6 +647,7 @@ pub open spec fn test_cost(test: TestView) -> nat
     match test {
         TestView::And(children) | TestView::Or(children) => 2 + test_forest_cost(children),
         TestView::Atom { comparison: history_syntax::Comparison::Neq, .. } => 3,
+        TestView::Not(child) => 1 + test_cost(*child),
         _ => 1,
     }
 }
@@ -587,7 +677,7 @@ pub(crate) open spec fn work_cost(work: Seq<Work<'_>>) -> nat
     if work.len() == 0 { 0 }
     else { work_cost(work.drop_last()) + match work.last() {
         Work::Regex(source) => regex_cost(source@),
-        Work::Test(source) => test_cost(source@),
+        Work::Test(source, _) => test_cost(source@),
         _ => 1,
     } }
 }
@@ -595,7 +685,7 @@ pub(crate) open spec fn work_cost(work: Seq<Work<'_>>) -> nat
 pub(crate) proof fn lemma_work_cost_push<'a>(work: Seq<Work<'a>>, task: Work<'a>)
     ensures work_cost(work.push(task)) == work_cost(work) + match task {
         Work::Regex(source) => regex_cost(source@),
-        Work::Test(source) => test_cost(source@),
+        Work::Test(source, _) => test_cost(source@),
         _ => 1,
     },
 {
@@ -626,17 +716,17 @@ pub proof fn lemma_regex_forest_cost_append(left: Seq<RegexView>, right: Seq<Reg
 }
 
 pub proof fn lemma_test_extension(tests: Seq<FlatTest<Value>>, more: Seq<FlatTest<Value>>,
-    id: nat, source: TestView, head: HeadView, before: RegistryView, fields: RegistryView)
+    id: nat, source: TestView, head: HeadView, before: RegistryView, fields: RegistryView, negated: bool)
     requires registry_extends(before, fields), more.len() >= tests.len(), more.take(tests.len() as int) == tests,
-        test_represents(tests, id, source, head, before),
-    ensures test_represents(more, id, source, head, fields),
+        test_represents(tests, id, source, head, before, negated),
+    ensures test_represents(more, id, source, head, fields, negated),
     decreases source,
 {
     reveal_with_fuel(test_represents, 2);
     assert(more[id as int] == tests[id as int]);
     match source {
         TestView::Atom { comparison: history_syntax::Comparison::Neq, .. } => {
-            if let FlatTest::And(ids) = tests[id as int] {
+            if let FlatTest::And(ids) | FlatTest::Or(ids) = tests[id as int] {
                 assert(more[ids@[0] as int] == tests[ids@[0] as int]);
                 assert(more[ids@[1] as int] == tests[ids@[1] as int]);
             }
@@ -646,12 +736,13 @@ pub proof fn lemma_test_extension(tests: Seq<FlatTest<Value>>, more: Seq<FlatTes
             assert(ids.len() == children.len());
             assert(flat::references_before(ids, id));
             assert forall|i: int| 0 <= i < children.len() implies
-                test_represents(tests, ids[i] as nat, children[i], head, before) by {}
+                test_represents(tests, ids[i] as nat, children[i], head, before, negated) by {}
             assert forall|i: int| 0 <= i < children.len() implies
-                test_represents(more, ids[i] as nat, children[i], head, fields) by {
-                lemma_test_extension(tests, more, ids[i] as nat, children[i], head, before, fields);
+                test_represents(more, ids[i] as nat, children[i], head, fields, negated) by {
+                lemma_test_extension(tests, more, ids[i] as nat, children[i], head, before, fields, negated);
             }
         },
+        TestView::Not(child) => lemma_test_extension(tests, more, id, *child, head, before, fields, !negated),
         _ => {},
     }
 }
@@ -668,7 +759,7 @@ pub proof fn lemma_regex_extension(tests: Seq<FlatTest<Value>>, more_tests: Seq<
     assert(more_regexes[id as int] == regexes[id as int]);
     match source {
         RegexView::Test(test) => match regexes[id as int] {
-            FlatRegex::Test(test_id) => lemma_test_extension(tests, more_tests, test_id as nat, test, head, before, fields),
+            FlatRegex::Test(test_id) => lemma_test_extension(tests, more_tests, test_id as nat, test, head, before, fields, false),
             _ => {},
         },
         RegexView::Concat(children) | RegexView::Union(children) | RegexView::Intersect(children) => {
@@ -689,15 +780,15 @@ pub proof fn lemma_regex_extension(tests: Seq<FlatTest<Value>>, more_tests: Seq<
 
 pub proof fn lemma_stack_extension(tests: Seq<FlatTest<Value>>, more_tests: Seq<FlatTest<Value>>,
     regexes: Seq<FlatRegex>, more_regexes: Seq<FlatRegex>, test_ids: Seq<u32>, regex_ids: Seq<u32>,
-    test_sources: Seq<TestView>, regex_sources: Seq<RegexView>, head: HeadView, before: RegistryView, fields: RegistryView)
+    test_sources: Seq<(TestView, bool)>, regex_sources: Seq<RegexView>, head: HeadView, before: RegistryView, fields: RegistryView)
     requires registry_extends(before, fields), more_tests.len() >= tests.len(), more_tests.take(tests.len() as int) == tests,
         more_regexes.len() >= regexes.len(), more_regexes.take(regexes.len() as int) == regexes,
         result_stacks(tests, regexes, test_ids, regex_ids, test_sources, regex_sources, head, before),
     ensures result_stacks(more_tests, more_regexes, test_ids, regex_ids, test_sources, regex_sources, head, fields),
 {
     assert forall|i: int| 0 <= i < test_ids.len() implies
-        test_represents(more_tests, test_ids[i] as nat, test_sources[i], head, fields) by {
-        lemma_test_extension(tests, more_tests, test_ids[i] as nat, test_sources[i], head, before, fields);
+        test_represents(more_tests, test_ids[i] as nat, test_sources[i].0, head, fields, test_sources[i].1) by {
+        lemma_test_extension(tests, more_tests, test_ids[i] as nat, test_sources[i].0, head, before, fields, test_sources[i].1);
     }
     assert forall|i: int| 0 <= i < regex_ids.len() implies
         regex_represents(more_tests, more_regexes, regex_ids[i] as nat, regex_sources[i], head, fields) by {
@@ -711,12 +802,11 @@ pub open spec fn registry_from(old: RegistryView, fields: RegistryView, rule: Ru
     &&& registry_extends(old, fields)
     &&& registry_names(fields).subset_of(registry_names(old) + dsl::rule_fields(rule))
     &&& forall|f: FieldView| #[trigger] registry_ty(fields).contains_key(f) && !registry_ty(old).contains_key(f) ==>
-        exists|v: ValueView| dsl::rule_occurrences(rule).contains((f, PatternView::Constant(v)))
-            && value_ty(v) == registry_ty(fields)[f]
+        occurrence_has_type(rule, f, registry_ty(fields)[f])
 }
 
 pub open spec fn occurrence_has_type(rule: RuleView, field: FieldView, ty: Ty) -> bool {
-    exists|v: ValueView| dsl::rule_occurrences(rule).contains((field, PatternView::Constant(v))) && value_ty(v) == ty
+    dsl::rule_types(rule).contains((field, ty))
 }
 
 /// The reported field and both type tags come from the input or the registry at entry.
@@ -881,28 +971,26 @@ pub proof fn lemma_capacity_failure(rule: RuleView, before: RegistryView, fields
     vstd::set_lib::lemma_len_subset(registry_names(fields).insert(f), registry_names(before) + dsl::rule_fields(rule));
 }
 
-pub proof fn lemma_type_failure(rule: RuleView, before: RegistryView, fields: RegistryView, cap: nat, f: FieldView, v: ValueView)
+pub proof fn lemma_type_failure(rule: RuleView, before: RegistryView, fields: RegistryView, cap: nat, f: FieldView, found: Ty)
     requires registry_from(before, fields, rule), registry_wf(before, cap), registry_wf(fields, cap),
-        dsl::rule_occurrences(rule).contains((f, PatternView::Constant(v))),
-        registry_ty(fields).contains_key(f), registry_ty(fields)[f] != value_ty(v),
+        occurrence_has_type(rule, f, found),
+        registry_ty(fields).contains_key(f), registry_ty(fields)[f] != found,
     ensures !dsl::rule_consistently_typed(rule) || !compatible(registry_ty(before), dsl::rule_ty(rule)),
-        occurrence_has_type(rule, f, value_ty(v)),
         registry_ty(before).contains_key(f) && registry_ty(before)[f] == registry_ty(fields)[f]
             || occurrence_has_type(rule, f, registry_ty(fields)[f]),
 {
     crate::compile::lemma_registry_monotone(before, fields, cap);
     if dsl::rule_consistently_typed(rule) {
-        let rows = dsl::rule_occurrences(rule);
-        crate::verify::dsl::lemma_occurrence_type(rule, rows.index_of((f, PatternView::Constant(v))));
+        let ts = dsl::rule_types(rule);
+        crate::verify::dsl::lemma_type_row(rule, ts.index_of((f, found)));
         if !registry_ty(before).contains_key(f) {
-            let w = choose|w: ValueView| rows.contains((f, PatternView::Constant(w))) && value_ty(w) == registry_ty(fields)[f];
-            crate::verify::dsl::lemma_occurrence_type(rule, rows.index_of((f, PatternView::Constant(w))));
+            crate::verify::dsl::lemma_type_row(rule, ts.index_of((f, registry_ty(fields)[f])));
         }
     }
 }
 
-pub proof fn lemma_test_installed(tests: Seq<FlatTest<Value>>, id: nat, source: TestView, head: HeadView, fields: RegistryView, cap: nat)
-    requires test_represents(tests, id, source, head, fields), registry_wf(fields, cap),
+pub proof fn lemma_test_installed(tests: Seq<FlatTest<Value>>, id: nat, source: TestView, head: HeadView, fields: RegistryView, cap: nat, negated: bool)
+    requires test_represents(tests, id, source, head, fields, negated), registry_wf(fields, cap),
     ensures installed(dsl::test_occurrences(source), fields), decreases source,
 {
     reveal_with_fuel(test_represents, 2);
@@ -910,15 +998,15 @@ pub proof fn lemma_test_installed(tests: Seq<FlatTest<Value>>, id: nat, source: 
     match source {
         TestView::Atom { comparison, pattern } => {
             lemma_test_operands(tests[id as int]);
-            let node = if comparison is Eq { tests[id as int] } else { tests[test_operands(tests[id as int])[0] as int] };
-            lemma_test_operands(tests[id as int]);
-            assert(node is Atom);
-            if let FlatTest::Atom { field, term, .. } = node {
-                assert(atom_term_represents(field, term, pattern, head, fields));
-                crate::compile::lemma_registry_at(fields, cap, field.0 as int);
-                crate::compile::lemma_registry_named(fields, pattern.field);
-                assert(row_installed((pattern.field, pattern.pattern), fields));
-            }
+            let node = if comparison is Neq { tests[test_operands(tests[id as int])[0] as int] } else { tests[id as int] };
+            let (field, term) = match node {
+                FlatTest::Atom { field, term, .. } | FlatTest::Gt { field, term, .. } => (field, term),
+                _ => arbitrary(),
+            };
+            assert(atom_term_represents(field, term, pattern, head, fields));
+            crate::compile::lemma_registry_at(fields, cap, field.0 as int);
+            crate::compile::lemma_registry_named(fields, pattern.field);
+            assert(row_installed((pattern.field, pattern.pattern), fields));
         },
         TestView::And(xs) | TestView::Or(xs) => {
             crate::verify::dsl::lemma_test_occurrences(source);
@@ -928,10 +1016,76 @@ pub proof fn lemma_test_installed(tests: Seq<FlatTest<Value>>, id: nat, source: 
             assert forall|row: (FieldView, PatternView)| #[trigger] parts.flatten().contains(row) implies row_installed(row, fields) by {
                 crate::verify::dsl::lemma_flatten_contains(parts, row);
                 let i = choose|i: int| 0 <= i < parts.len() && (#[trigger] parts[i]).contains(row);
-                lemma_test_installed(tests, ids[i] as nat, xs[i], head, fields, cap);
+                lemma_test_installed(tests, ids[i] as nat, xs[i], head, fields, cap, negated);
                 assert(parts[i] == dsl::test_occurrences(xs[i]));
                 assert(dsl::test_occurrences(xs[i]).contains(row));
             }
+        },
+        TestView::Not(child) => lemma_test_installed(tests, id, *child, head, fields, cap, !negated),
+        _ => {},
+    }
+}
+
+/// Some `Int`-typed `>` node compares field `f`.
+pub open spec fn order_node(tests: Seq<FlatTest<Value>>, fields: RegistryView, f: FieldView) -> bool {
+    exists|i: int| 0 <= i < tests.len() && match #[trigger] tests[i] {
+        FlatTest::Gt { field, .. } => field_at_coord(fields, field, f) && fields[field.0 as int].1 == Some(Ty::Int),
+        _ => false,
+    }
+}
+
+pub proof fn lemma_test_order_node(tests: Seq<FlatTest<Value>>, id: nat, source: TestView, head: HeadView,
+    fields: RegistryView, negated: bool, f: FieldView)
+    requires test_represents(tests, id, source, head, fields, negated), dsl::test_orders(source).contains(f),
+    ensures order_node(tests, fields, f), decreases source,
+{
+    reveal_with_fuel(test_represents, 2);
+    reveal_with_fuel(dsl::test_orders, 2);
+    match source {
+        TestView::Atom { comparison, pattern } => {
+            assert(comparison is Gt);
+            assert(f == pattern.field);
+            assert(match tests[id as int] {
+                FlatTest::Gt { field, .. } => field_at_coord(fields, field, f) && fields[field.0 as int].1 == Some(Ty::Int),
+                _ => false,
+            });
+        },
+        TestView::And(xs) | TestView::Or(xs) => {
+            let parts = dsl::test_child_orders(xs);
+            crate::verify::dsl::lemma_flatten_contains(parts, f);
+            let i = choose|i: int| 0 <= i < parts.len() && (#[trigger] parts[i]).contains(f);
+            let ids = test_operands(tests[id as int]);
+            assert(parts[i] == dsl::test_orders(xs[i]));
+            lemma_test_order_node(tests, ids[i] as nat, xs[i], head, fields, negated, f);
+        },
+        TestView::Not(child) => lemma_test_order_node(tests, id, *child, head, fields, !negated, f),
+        _ => {},
+    }
+}
+
+/// A `>`-compared field of the source has an `Int`-typed `>` node (`flat_test_within` is the converse).
+pub proof fn lemma_order_node(tests: Seq<FlatTest<Value>>, regexes: Seq<FlatRegex>, id: nat, source: RegexView,
+    head: HeadView, fields: RegistryView, f: FieldView)
+    requires regex_represents(tests, regexes, id, source, head, fields), dsl::regex_orders(source).contains(f),
+    ensures order_node(tests, fields, f), decreases source,
+{
+    reveal_with_fuel(regex_represents, 2);
+    reveal_with_fuel(dsl::regex_orders, 2);
+    match source {
+        RegexView::Test(t) => if let FlatRegex::Test(k) = regexes[id as int] {
+            lemma_test_order_node(tests, k as nat, t, head, fields, false, f);
+        },
+        RegexView::Star(r) | RegexView::Not(r) => match regexes[id as int] {
+            FlatRegex::Star(k) | FlatRegex::Complement(k) => lemma_order_node(tests, regexes, k as nat, *r, head, fields, f),
+            _ => {},
+        },
+        RegexView::Concat(xs) | RegexView::Union(xs) | RegexView::Intersect(xs) => {
+            let parts = dsl::regex_child_orders(xs);
+            crate::verify::dsl::lemma_flatten_contains(parts, f);
+            let i = choose|i: int| 0 <= i < parts.len() && (#[trigger] parts[i]).contains(f);
+            let ids = regex_operands(regexes[id as int]);
+            assert(parts[i] == dsl::regex_orders(xs[i]));
+            lemma_order_node(tests, regexes, ids[i] as nat, xs[i], head, fields, f);
         },
         _ => {},
     }
@@ -944,7 +1098,7 @@ pub proof fn lemma_regex_installed(tests: Seq<FlatTest<Value>>, regexes: Seq<Fla
     reveal_with_fuel(regex_represents, 2);
     reveal_with_fuel(dsl::regex_occurrences, 2);
     match source {
-        RegexView::Test(t) => if let FlatRegex::Test(k) = regexes[id as int] { lemma_test_installed(tests, k as nat, t, head, fields, cap); },
+        RegexView::Test(t) => if let FlatRegex::Test(k) = regexes[id as int] { lemma_test_installed(tests, k as nat, t, head, fields, cap, false); },
         RegexView::Star(r) | RegexView::Not(r) => match regexes[id as int] {
             FlatRegex::Star(k) | FlatRegex::Complement(k) => lemma_regex_installed(tests, regexes, k as nat, *r, head, fields, cap), _ => {},
         },
@@ -965,6 +1119,26 @@ pub proof fn lemma_regex_installed(tests: Seq<FlatTest<Value>>, regexes: Seq<Fla
     }
 }
 
+/// Every `>`-compared field of the source is registered as `Int`.
+pub proof fn lemma_orders_typed(tests: Seq<FlatTest<Value>>, regexes: Seq<FlatRegex>, id: nat, source: RegexView,
+    head: HeadView, fields: RegistryView, cap: nat)
+    requires regex_represents(tests, regexes, id, source, head, fields), registry_wf(fields, cap),
+    ensures forall|f: FieldView| #[trigger] dsl::regex_orders(source).contains(f)
+        ==> registry_ty(fields).contains_key(f) && registry_ty(fields)[f] == Ty::Int,
+{
+    assert forall|f: FieldView| #[trigger] dsl::regex_orders(source).contains(f) implies
+        registry_ty(fields).contains_key(f) && registry_ty(fields)[f] == Ty::Int by {
+        lemma_order_node(tests, regexes, id, source, head, fields, f);
+        let i = choose|i: int| 0 <= i < tests.len() && match #[trigger] tests[i] {
+            FlatTest::Gt { field, .. } => field_at_coord(fields, field, f) && fields[field.0 as int].1 == Some(Ty::Int),
+            _ => false,
+        };
+        if let FlatTest::Gt { field, .. } = tests[i] {
+            crate::compile::lemma_registry_at(fields, cap, field.0 as int);
+        }
+    }
+}
+
 pub proof fn lemma_flattened_rule_types(rule: Rule, flat: FlatRule<Value>, fields: RegistryView)
     requires flattened(rule, flat, fields),
     ensures dsl::rule_wf(rule@), ty_le(dsl::rule_ty(rule@), registry_ty(fields)),
@@ -980,6 +1154,7 @@ pub proof fn lemma_flattened_rule_types(rule: Rule, flat: FlatRule<Value>, field
         else { assert(dsl::regex_occurrences(rule.tail@)[i - rule.head@.len()] == rows[i]); assert(dsl::regex_occurrences(rule.tail@).contains(rows[i])); }
         assert(row_installed(rows[i], fields));
     }
+    lemma_orders_typed(p.tests@, p.regexes@, p.root as nat, rule.tail@, rule.head@, fields, p.head@.len());
     crate::verify::dsl::lemma_rule_types(rule@, registry_ty(fields));
     crate::verify::dsl::lemma_rule_field_bound(rule@, names);
 }

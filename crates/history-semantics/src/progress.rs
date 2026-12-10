@@ -2523,6 +2523,7 @@ pub(crate) mod verify {
         }
     }
 
+    #[verifier::rlimit(30)]
     pub(crate) proof fn lemma_atoms_bound(pair: CompiledPair, q: RegexId, t: TransitionId)
         requires
             pair_wf(pair), bounded(pair, q), t@ < pair.store.graph().transitions.len(),
