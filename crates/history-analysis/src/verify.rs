@@ -1318,18 +1318,6 @@ pub(crate) proof fn lemma_first_other_at(values: Seq<u32>, names: Set<nat>, inde
     }
 }
 
-pub(crate) proof fn lemma_constant_choices_insert(initial: Set<Option<implementation::ClassView>>,
-    names: Set<nat>, value: nat)
-    ensures initial.union(names.map(|v: nat| Some(implementation::ClassView::Constant(v))))
-        .insert(Some(implementation::ClassView::Constant(value)))
-        == initial.union(names.insert(value).map(|v: nat| Some(implementation::ClassView::Constant(v)))),
-{
-    names.lemma_set_map_insert_commute(value, |v: nat| Some(implementation::ClassView::Constant(v)));
-    assert(initial.union(names.map(|v: nat| Some(implementation::ClassView::Constant(v))))
-        .insert(Some(implementation::ClassView::Constant(value)))
-        =~= initial.union(names.insert(value).map(|v: nat| Some(implementation::ClassView::Constant(v)))));
-}
-
 pub(crate) proof fn lemma_filtered_codes(values: Seq<u32>, domain: Option<Set<nat>>)
     ensures codes(values.filter(|v: u32| match domain { None => true, Some(vs) => vs.contains(v as nat) }))
         == match domain { None => codes(values), Some(vs) => codes(values).intersect(vs) },
@@ -2091,12 +2079,6 @@ pub(crate) proof fn lemma_witness_letter(g: Constraint, atoms: Seq<Atom>, univer
     let l2 = choose|l2: implementation::LetterView| letter_views(groups[b].1@).contains(l2) && f(l2) == alpha;
     let concrete = choose|concrete: Letter| groups[b].1@.to_set().contains(concrete) && concrete@ == l2;
     choose|j: int| 0 <= j < groups[b].1@.len() && groups[b].1@[j] == concrete
-}
-
-pub(crate) open spec fn steps_capacity(g: Constraint, atoms: Seq<Atom>, universes: Universes) -> bool {
-    forall|operands: Operands| operands_of(operands, atoms) ==> split_capacity(g, operands, universes)
-        && forall|refined: Constraint| constraint_wf(refined) && split_views(g, operands, universes).contains(refined@)
-            ==> letter_capacity(refined, operands, universes)
 }
 
 pub(crate) proof fn lemma_group_constraints(groups: Seq<(Constraint, Vec<Letter>)>)

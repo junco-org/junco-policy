@@ -29,10 +29,10 @@ broadcast use {vstd::seq::group_seq_lemmas, vstd::array::group_array_axioms, vst
 
 pub open spec fn stmt_analyzer_coverage() -> bool {
     forall|a: AnalyzerView, r: nat, by: Seq<nat>, v: InclusionView| #[trigger] covered_spec(a,r,by,v) ==> {
-        let rules = rules_of(a,by);
-        &&& v is Holds ==> covers(a.domains,rules,a.rules[r as int])
-        &&& v matches InclusionView::Counterexample(cex) ==> ((cex_has_instance(a.domains,a.known,cex)
-            || capacity_for(a.domains,a.known,cex)) ==> !covers(a.domains,rules,a.rules[r as int]))
+        let fs = policy_orders(a.rules); let o = ordered_view(a,fs); let rules = rules_of(a,by);
+        &&& v is Holds ==> covers(fs,a.domains,rules,a.rules[r as int])
+        &&& v matches InclusionView::Counterexample(cex) ==> ((cex_has_instance(o.domains,o.known,cex)
+            || capacity_for(o.domains,o.known,cex)) ==> !covers(fs,a.domains,rules,a.rules[r as int]))
     }
 }
 pub proof fn theorem_covered_decision() ensures stmt_analyzer_coverage() {}
@@ -40,23 +40,26 @@ pub proof fn theorem_covered_decision() ensures stmt_analyzer_coverage() {}
 pub open spec fn stmt_analyzer_real_counterexamples() -> bool {
     forall|a: AnalyzerView, r: nat, by: Seq<nat>, cex: CexView|
         #[trigger] covered_spec(a,r,by,InclusionView::Counterexample(cex)) ==> {
-        &&& forall|f: FreshChoice,c: RecordView,h: Seq<RecordView>| admissible(a.domains,a.known,cex,f)
-            && #[trigger] instantiates(cex,f,c,h) ==> in_domains(a.domains,c,h)
+        let o = ordered_view(a,policy_orders(a.rules));
+        &&& forall|f: FreshChoice,c: RecordView,h: Seq<RecordView>| admissible(o.domains,o.known,cex,f)
+            && #[trigger] instantiates(cex,f,c,h) ==> in_domains(o.domains,c,h)
             && rule_violated_view(a.rules[r as int],c,h) && !denies_view(rules_of(a,by),c,h)
-        &&& capacity_for(a.domains,a.known,cex) ==> cex_has_instance(a.domains,a.known,cex)
+        &&& capacity_for(o.domains,o.known,cex) ==> cex_has_instance(o.domains,o.known,cex)
     }
 }
 pub proof fn theorem_real_counterexamples() ensures stmt_analyzer_real_counterexamples() {
     assert forall|a: AnalyzerView,r: nat,by: Seq<nat>,cex: CexView|
         #[trigger] covered_spec(a,r,by,InclusionView::Counterexample(cex)) implies {
-        &&& forall|f: FreshChoice,c: RecordView,h: Seq<RecordView>| admissible(a.domains,a.known,cex,f)
-            && #[trigger] instantiates(cex,f,c,h) ==> in_domains(a.domains,c,h)
+        let o = ordered_view(a,policy_orders(a.rules));
+        &&& forall|f: FreshChoice,c: RecordView,h: Seq<RecordView>| admissible(o.domains,o.known,cex,f)
+            && #[trigger] instantiates(cex,f,c,h) ==> in_domains(o.domains,c,h)
             && rule_violated_view(a.rules[r as int],c,h) && !denies_view(rules_of(a,by),c,h)
-        &&& capacity_for(a.domains,a.known,cex) ==> cex_has_instance(a.domains,a.known,cex)
+        &&& capacity_for(o.domains,o.known,cex) ==> cex_has_instance(o.domains,o.known,cex)
     } by {
+        let o = ordered_view(a,policy_orders(a.rules));
         let fails = uncovered(rules_of(a,by),a.rules[r as int]);
-        assert forall|f: FreshChoice,c: RecordView,h: Seq<RecordView>| admissible(a.domains,a.known,cex,f)
-            && #[trigger] instantiates(cex,f,c,h) implies in_domains(a.domains,c,h) && fails(c,h) by {};
+        assert forall|f: FreshChoice,c: RecordView,h: Seq<RecordView>| admissible(o.domains,o.known,cex,f)
+            && #[trigger] instantiates(cex,f,c,h) implies in_domains(o.domains,c,h) && fails(c,h) by {};
     }
 }
 
@@ -77,18 +80,20 @@ pub proof fn lemma_declared_coordinate_zero(a: AnalyzerView,cex: CexView,k: Fiel
 pub open spec fn stmt_analyzer_refinement() -> bool {
     forall|a: AnalyzerView,p: Seq<nat>,q: Seq<nat>,v: InclusionView|
         #[trigger] at_least_as_strict_spec(a,p,q,v) ==> {
-        &&& v is Holds ==> refines(a.domains,rules_of(a,p),rules_of(a,q))
-        &&& v matches InclusionView::Counterexample(cex) ==> (cex_has_instance(a.domains,a.known,cex)
-            ==> !refines(a.domains,rules_of(a,p),rules_of(a,q)))
+        let fs = policy_orders(a.rules); let o = ordered_view(a,fs);
+        &&& v is Holds ==> refines(fs,a.domains,rules_of(a,p),rules_of(a,q))
+        &&& v matches InclusionView::Counterexample(cex) ==> (cex_has_instance(o.domains,o.known,cex)
+            ==> !refines(fs,a.domains,rules_of(a,p),rules_of(a,q)))
     }
 }
 pub proof fn theorem_refinement() ensures stmt_analyzer_refinement() {}
 
 pub open spec fn stmt_analyzer_redundancy() -> bool {
     forall|a: AnalyzerView,r: nat,p: Seq<nat>,v: InclusionView| #[trigger] redundant_spec(a,r,p,v) ==> {
-        &&& v is Holds ==> removal_preserves_decisions(a,r,p) && covers(a.domains,rules_of(a,without_rule(p,r)),a.rules[r as int])
-        &&& v matches InclusionView::Counterexample(cex) ==> (p.contains(r) && cex_has_instance(a.domains,a.known,cex)
-            ==> !removal_preserves_decisions(a,r,p))
+        let fs = policy_orders(a.rules); let o = ordered_view(a,fs);
+        &&& v is Holds ==> removal_preserves_decisions(fs,a,r,p) && covers(fs,a.domains,rules_of(a,without_rule(p,r)),a.rules[r as int])
+        &&& v matches InclusionView::Counterexample(cex) ==> (p.contains(r) && cex_has_instance(o.domains,o.known,cex)
+            ==> !removal_preserves_decisions(fs,a,r,p))
     }
 }
 pub proof fn theorem_redundancy() ensures stmt_analyzer_redundancy() {}
@@ -96,24 +101,28 @@ pub proof fn theorem_redundancy() ensures stmt_analyzer_redundancy() {}
 pub open spec fn stmt_analyzer_tail_inclusion() -> bool {
     forall|a: AnalyzerView,head: HeadView,l: RegexView,r: RegexView,v: InclusionView|
         #[trigger] tail_included_spec(a,head,l,r,v) ==> {
-        &&& v is Holds ==> tails_included(a.domains,head,l,r)
+        let fs = tail_orders(l,r); let o = ordered_view(a,fs);
+        &&& v is Holds ==> tails_included(fs,a.domains,head,l,r)
         &&& v matches InclusionView::Counterexample(cex) ==> {
-            &&& forall|f: FreshChoice,c: RecordView,h: Seq<RecordView>| admissible(a.domains,a.known,cex,f)
-                && #[trigger] instantiates(cex,f,c,h) ==> in_domains(a.domains,c,h) && head_matches(head,c)
+            &&& forall|f: FreshChoice,c: RecordView,h: Seq<RecordView>| admissible(o.domains,o.known,cex,f)
+                && #[trigger] instantiates(cex,f,c,h) ==> in_domains(o.domains,c,h) && head_matches(head,c)
                 && lang(l,head,c,h) && !lang(r,head,c,h)
-            &&& shortest(a.domains,cex.history.len(),tail_fails(head,l,r))
-            &&& cex_has_instance(a.domains,a.known,cex) ==> !tails_included(a.domains,head,l,r)
+            &&& shortest(o.domains,cex.history.len(),tail_fails(head,l,r))
+            &&& cex_has_instance(o.domains,o.known,cex) ==> !tails_included(fs,a.domains,head,l,r)
         }
     }
 }
 pub proof fn theorem_tail_inclusion() ensures stmt_analyzer_tail_inclusion() {
     assert forall|a: AnalyzerView,head: HeadView,l: RegexView,r: RegexView,cex: CexView|
-        #[trigger] tail_included_spec(a,head,l,r,InclusionView::Counterexample(cex)) implies
-        forall|f: FreshChoice,c: RecordView,h: Seq<RecordView>| admissible(a.domains,a.known,cex,f)
-            && #[trigger] instantiates(cex,f,c,h) ==> in_domains(a.domains,c,h) && head_matches(head,c)
-            && lang(l,head,c,h) && !lang(r,head,c,h) by {
+        #[trigger] tail_included_spec(a,head,l,r,InclusionView::Counterexample(cex)) implies {
+        let o = ordered_view(a,tail_orders(l,r));
+        forall|f: FreshChoice,c: RecordView,h: Seq<RecordView>| admissible(o.domains,o.known,cex,f)
+            && #[trigger] instantiates(cex,f,c,h) ==> in_domains(o.domains,c,h) && head_matches(head,c)
+            && lang(l,head,c,h) && !lang(r,head,c,h)
+    } by {
+        let o = ordered_view(a,tail_orders(l,r));
         let fails = tail_fails(head,l,r);
-        assert(every_instance(a.domains,a.known,cex,fails));
+        assert(every_instance(o.domains,o.known,cex,fails));
     }
 }
 
@@ -127,23 +136,28 @@ pub proof fn theorem_escapes() ensures stmt_analyzer_escapes() {}
 
 pub open spec fn stmt_analyzer_minimality() -> bool {
     forall|a: AnalyzerView,r: nat,by: Seq<nat>,cex: CexView|
-        #[trigger] covered_spec(a,r,by,InclusionView::Counterexample(cex)) ==>
+        #[trigger] covered_spec(a,r,by,InclusionView::Counterexample(cex)) ==> {
+        let o = ordered_view(a,policy_orders(a.rules));
         forall|f: FreshChoice,c: RecordView,h: Seq<RecordView>,c2: RecordView,h2: Seq<RecordView>|
-        admissible(a.domains,a.known,cex,f) && #[trigger] instantiates(cex,f,c,h)
-            && #[trigger] in_domains(a.domains,c2,h2) && h2.len()<h.len() && same_profile(a.known,c,c2)
+        admissible(o.domains,o.known,cex,f) && #[trigger] instantiates(cex,f,c,h)
+            && #[trigger] in_domains(o.domains,c2,h2) && h2.len()<h.len() && same_profile(o.known,c,c2)
             ==> !(rule_violated_view(a.rules[r as int],c2,h2) && !denies_view(rules_of(a,by),c2,h2))
+    }
 }
 pub proof fn theorem_minimality() ensures stmt_analyzer_minimality() {
-    assert forall|a: AnalyzerView,r: nat,by: Seq<nat>,cex: CexView| #[trigger] covered_spec(a,r,by,InclusionView::Counterexample(cex)) implies
+    assert forall|a: AnalyzerView,r: nat,by: Seq<nat>,cex: CexView| #[trigger] covered_spec(a,r,by,InclusionView::Counterexample(cex)) implies {
+        let o = ordered_view(a,policy_orders(a.rules));
         forall|f: FreshChoice,c: RecordView,h: Seq<RecordView>,c2: RecordView,h2: Seq<RecordView>|
-        admissible(a.domains,a.known,cex,f) && #[trigger] instantiates(cex,f,c,h) && #[trigger] in_domains(a.domains,c2,h2)
-            && h2.len()<h.len() && same_profile(a.known,c,c2) ==> !(rule_violated_view(a.rules[r as int],c2,h2) && !denies_view(rules_of(a,by),c2,h2)) by {
+        admissible(o.domains,o.known,cex,f) && #[trigger] instantiates(cex,f,c,h) && #[trigger] in_domains(o.domains,c2,h2)
+            && h2.len()<h.len() && same_profile(o.known,c,c2) ==> !(rule_violated_view(a.rules[r as int],c2,h2) && !denies_view(rules_of(a,by),c2,h2))
+    } by {
+        let o = ordered_view(a,policy_orders(a.rules));
         let fails = uncovered(rules_of(a,by),a.rules[r as int]);
         assert forall|f: FreshChoice,c: RecordView,h: Seq<RecordView>,c2: RecordView,h2: Seq<RecordView>|
-            admissible(a.domains,a.known,cex,f) && #[trigger] instantiates(cex,f,c,h) && #[trigger] in_domains(a.domains,c2,h2)
-            && h2.len()<h.len() && same_profile(a.known,c,c2) implies !fails(c2,h2) by {
+            admissible(o.domains,o.known,cex,f) && #[trigger] instantiates(cex,f,c,h) && #[trigger] in_domains(o.domains,c2,h2)
+            && h2.len()<h.len() && same_profile(o.known,c,c2) implies !fails(c2,h2) by {
             assert(h.len() == cex.history.len());
-            assert(shortest_in_case(a.domains,a.known,c,cex.history.len(),fails));
+            assert(shortest_in_case(o.domains,o.known,c,cex.history.len(),fails));
         }
     }
 }
@@ -151,24 +165,26 @@ pub proof fn theorem_minimality() ensures stmt_analyzer_minimality() {
 pub proof fn theorem_vacuity_corollaries(a: AnalyzerView,r: nat,f: nat,v_never: InclusionView,v_always: InclusionView)
     requires r<a.rules.len(), f<a.rules.len(), a.rules[f as int] == forbid_all(a.rules[r as int].head),
         at_least_as_strict_spec(a,Seq::empty(),seq![r],v_never), at_least_as_strict_spec(a,seq![r],seq![f],v_always),
-    ensures v_never is Holds ==> never_denies(a.domains,a.rules[r as int]), v_always is Holds ==> always_denies(a.domains,a.rules[r as int]),
+    ensures v_never is Holds ==> never_denies(policy_orders(a.rules),a.domains,a.rules[r as int]),
+        v_always is Holds ==> always_denies(policy_orders(a.rules),a.domains,a.rules[r as int]),
 {
     theorem_vacuity_via_refinement();
     let rule = a.rules[r as int];
     assert(rules_of(a,Seq::empty()) =~= Seq::<RuleView>::empty());
     assert(rules_of(a,seq![r]) =~= seq![rule]);
     assert(rules_of(a,seq![f]) =~= seq![forbid_all(rule.head)]);
-    let never = never_denies(a.domains,rule);
-    let always = always_denies(a.domains,rule);
-    assert(never == refines(a.domains,Seq::empty(),seq![rule]) &&
-        always == refines(a.domains,seq![rule],seq![forbid_all(rule.head)]));
+    let fs = policy_orders(a.rules);
+    let never = never_denies(fs,a.domains,rule);
+    let always = always_denies(fs,a.domains,rule);
+    assert(never == refines(fs,a.domains,Seq::empty(),seq![rule]) &&
+        always == refines(fs,a.domains,seq![rule],seq![forbid_all(rule.head)]));
 }
 
 /// Even if the two stores have different first-use tags, refinement precludes a denial;
 /// it does not turn a type or resource error from the second validator into a grant.
 pub proof fn theorem_analyzer_to_monitor<M>(a: AnalyzerView,p: Seq<nat>,q: Seq<nat>,vp: ValidatorView,vq: ValidatorView,
     request: Request<M>, txp: Transaction, txq: Transaction, result_p: Result<Decision<M>,HistoryError>,result_q: Result<Decision<M>,HistoryError>)
-    requires at_least_as_strict_verdict(a,p,q,InclusionView::Holds),vp.rules==rules_of(a,p),vq.rules==rules_of(a,q),vq.history==vp.history,
+    requires at_least_as_strict_spec(a,p,q,InclusionView::Holds),vp.rules==rules_of(a,p),vq.rules==rules_of(a,q),vq.history==vp.history,
         in_domains(a.domains,request.event@,history_view(vp.history)),inputs_int(policy_orders(a.rules),request.event@,history_view(vp.history)),
         check_step(vp,txp,request,result_p),check_step(vq,txq,request,result_q),
         result_p is Ok && result_p->Ok_0 is Grant,
@@ -184,54 +200,18 @@ pub proof fn theorem_analyzer_to_monitor<M>(a: AnalyzerView,p: Seq<nat>,q: Seq<n
     }
 }
 
-/// A public verdict is the plain verdict on the ordered view, and it extends to every input in the
-/// declared domains holding integers at the `>`-compared fields.
-pub open spec fn stmt_analyzer_verdicts() -> bool {
-    &&& forall|a: AnalyzerView, r: nat, by: Seq<nat>, v: InclusionView| #[trigger] covered_verdict(a,r,by,v) ==> {
-        let fs = policy_orders(a.rules); let o = ordered_view(a,fs); let rules = rules_of(a,by);
-        &&& covered_spec(o,r,by,v)
-        &&& v is Holds ==> covers_typed(fs,a.domains,rules,a.rules[r as int])
-        &&& v matches InclusionView::Counterexample(cex) ==> (cex_has_instance(o.domains,o.known,cex)
-            ==> !covers_typed(fs,a.domains,rules,a.rules[r as int]))
-    }
-    &&& forall|a: AnalyzerView, p: Seq<nat>, q: Seq<nat>, v: InclusionView| #[trigger] at_least_as_strict_verdict(a,p,q,v) ==> {
-        let fs = policy_orders(a.rules); let o = ordered_view(a,fs);
-        &&& at_least_as_strict_spec(o,p,q,v)
-        &&& v is Holds ==> refines_typed(fs,a.domains,rules_of(a,p),rules_of(a,q))
-        &&& v matches InclusionView::Counterexample(cex) ==> (cex_has_instance(o.domains,o.known,cex)
-            ==> !refines_typed(fs,a.domains,rules_of(a,p),rules_of(a,q)))
-    }
-    &&& forall|a: AnalyzerView, r: nat, p: Seq<nat>, v: InclusionView| #[trigger] redundant_verdict(a,r,p,v) ==> {
-        let fs = policy_orders(a.rules); let o = ordered_view(a,fs);
-        &&& redundant_spec(o,r,p,v)
-        &&& v is Holds ==> removal_preserves_decisions_typed(fs,a,r,p)
-        &&& v matches InclusionView::Counterexample(cex) ==> (p.contains(r) && cex_has_instance(o.domains,o.known,cex)
-            ==> !removal_preserves_decisions_typed(fs,a,r,p))
-    }
-    &&& forall|a: AnalyzerView, head: HeadView, l: RegexView, r: RegexView, v: InclusionView|
-        #[trigger] tail_included_verdict(a,head,l,r,v) ==> {
-        let fs = tail_orders(l,r); let o = ordered_view(a,fs);
-        &&& tail_included_spec(o,head,l,r,v)
-        &&& v is Holds ==> tails_included_typed(fs,a.domains,head,l,r)
-        &&& v matches InclusionView::Counterexample(cex) ==> (cex_has_instance(o.domains,o.known,cex)
-            ==> !tails_included_typed(fs,a.domains,head,l,r))
-    }
-}
-pub proof fn theorem_verdicts() ensures stmt_analyzer_verdicts() {}
-
-/// Without a `>` comparison the verdicts are exactly the plain ones over the declared domains.
+/// Without a `>` comparison the searched view is the analyzer itself and the verdicts exclude no input.
 pub proof fn theorem_unordered_analyzer(a: AnalyzerView)
     requires policy_orders(a.rules) =~= Set::<FieldView>::empty(), a.domains.dom().subset_of(a.known.dom()),
-    ensures forall|r: nat, by: Seq<nat>, v: InclusionView| #[trigger] covered_verdict(a,r,by,v) == covered_spec(a,r,by,v),
-        forall|p: Seq<nat>, q: Seq<nat>, v: InclusionView| #[trigger] at_least_as_strict_verdict(a,p,q,v) == at_least_as_strict_spec(a,p,q,v),
-        forall|r: nat, p: Seq<nat>, v: InclusionView| #[trigger] redundant_verdict(a,r,p,v) == redundant_spec(a,r,p,v),
+    ensures ordered_view(a, policy_orders(a.rules)) == a,
+        forall|c: RecordView, h: Seq<RecordView>| #[trigger] inputs_int(policy_orders(a.rules), c, h),
 {
     let fs = policy_orders(a.rules);
     assert(fs == Set::<FieldView>::empty());
-    lemma_unordered(a.domains, a.known);
+    assert(ordered_domains(a.domains, a.known, fs) =~= a.domains);
+    assert(ordered_known(a.domains, a.known, fs) =~= a.known);
     assert(ordered_view(a,fs) =~= a);
     assert forall|c: RecordView, h: Seq<RecordView>| #[trigger] inputs_int(fs,c,h) by {}
-    assert forall|r: nat, p: Seq<nat>| #[trigger] removal_preserves_decisions_typed(fs,a,r,p) == removal_preserves_decisions(a,r,p) by {}
 }
 
 pub proof fn theorem_capacity_int(d: DomainsView,known: KnownView,field: FieldView,k: nat)
@@ -248,10 +228,10 @@ fn analyzer_client(rule: &Rule,head: &Head,l: &RegexExpr,r: &RegexExpr)
     ensures result matches Ok((a,covered,redundant,strict,tails)) ==> {
         let v = AnalyzerView { domains: Map::empty(), known: rule_known(rule@), rules: seq![rule@] };
         &&& a.wf() && sem::rule_wf(rule@) && a@.domains == v.domains && a@.rules == v.rules
-        &&& covered matches Ok(c) ==> covered_verdict(v,0,seq![0nat],c@)
-        &&& redundant matches Ok(c) ==> redundant_verdict(v,0,seq![0nat],c@)
-        &&& strict matches Ok(c) ==> at_least_as_strict_verdict(v,seq![0nat],seq![0nat],c@)
-        &&& tails matches Ok(c) ==> tail_included_verdict(a@,head@,l@,r@,c@)
+        &&& covered matches Ok(c) ==> covered_spec(v,0,seq![0nat],c@)
+        &&& redundant matches Ok(c) ==> redundant_spec(v,0,seq![0nat],c@)
+        &&& strict matches Ok(c) ==> at_least_as_strict_spec(v,seq![0nat],seq![0nat],c@)
+        &&& tails matches Ok(c) ==> tail_included_spec(a@,head@,l@,r@,c@)
         &&& no_invariant_failure(covered) && no_invariant_failure(redundant) && no_invariant_failure(strict)
         &&& covered matches Err(e) ==> sem::resource_error(e)
         &&& redundant matches Err(e) ==> sem::resource_error(e)

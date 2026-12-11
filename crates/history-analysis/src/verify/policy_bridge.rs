@@ -8,8 +8,8 @@ use super::{
 use crate::analyzer::{Constants, Counterexample, PolicyAnalyzer};
 use crate::constraint::{Constraint, Letter};
 use crate::spec::analyzer::{
-    AnalyzerView, at_least_as_strict_spec, counterexample_spec, covered_spec, rules_of, uncovered,
-    undeclared_capacity,
+    AnalyzerView, at_least_as_strict_spec, counterexample_spec, covered_spec, ordered_view,
+    policy_orders, rules_of, uncovered, undeclared_capacity,
 };
 use history_semantics::verify::refinement::{
     encoding, implementation as imp, inclusion, search, semantics,
@@ -100,7 +100,7 @@ pub(crate) proof fn lemma_policy_covers(a: PolicyAnalyzer, left: Rule, lp: FlatP
     by: Seq<Rule>, ps: Seq<FlatPair<u64>>, ns: Seq<encoding::NRule>)
     requires analyzer_state_wf(a), rule_bridge_wf(a.constants,left,lp,ln), policy_bridge_wf(a.constants,by,ps,ns),
         inclusion::n_covers(views::ndomains(a.universes),ns,ln), pair_ordered(a,lp), policy_ordered(a,ps),
-    ensures covers(a@.domains,rule_views(by),left@),
+    ensures covers(Set::empty(), a@.domains,rule_views(by),left@),
 {
     assert forall|q:RecordView,h:Seq<RecordView>| in_domains(a@.domains,q,h) && #[trigger] rule_violated_view(left@,q,h) implies
         denies_view(rule_views(by),q,h) by {
@@ -231,7 +231,7 @@ pub(crate) proof fn lemma_reconstructed_has_instance(a: PolicyAnalyzer, g: Const
 
 pub(crate) proof fn lemma_not_covers(a: AnalyzerView, by: Seq<RuleView>, left: RuleView, cex: CexView)
     requires every_instance(a.domains,a.known,cex,uncovered(by,left)), cex_has_instance(a.domains,a.known,cex),
-    ensures !covers(a.domains,by,left),
+    ensures !covers(Set::empty(), a.domains,by,left),
 {
     let (f,q,h) = choose|f:FreshChoice,q:RecordView,h:Seq<RecordView>| admissible(a.domains,a.known,cex,f) && #[trigger] instantiates(cex,f,q,h);
     assert(uncovered(by,left)(q,h));
@@ -244,7 +244,7 @@ pub(crate) proof fn lemma_policy_counterexample(a: PolicyAnalyzer, left: Rule, l
         realized_uncovered(views::ndomains(a.universes),ns,ln,imp::constraint_of(g@),exec::chain_assignments(letters,alphabets)),
         pair_ordered(a,lp), policy_ordered(a,ps),
     ensures counterexample_spec(a@,result@,uncovered(rule_views(by),left@)),
-        cex_has_instance(a@.domains,a@.known,result@) ==> !covers(a@.domains,rule_views(by),left@),
+        cex_has_instance(a@.domains,a@.known,result@) ==> !covers(Set::empty(), a@.domains,rule_views(by),left@),
 {
     let (cand,hist) = choose|cand:Seq<imp::SlotView>,hist:Seq<Seq<imp::SlotView>>|
         #[trigger] slots::constructed(a.constants,a.universes,g,letters,cand,hist) && result@ == slots::cex_of_slots(a.constants,cand,hist)
@@ -261,21 +261,12 @@ pub(crate) proof fn lemma_policy_counterexample(a: PolicyAnalyzer, left: Rule, l
     if cex_has_instance(a@.domains,a@.known,result@) { lemma_not_covers(a@,rule_views(by),left@,result@); }
 }
 
-pub(crate) proof fn lemma_refinement_holds(a: AnalyzerView, p: Seq<nat>, q: Seq<nat>)
-    requires forall|j:int| 0 <= j < q.len() ==> covers(a.domains,rules_of(a,p),a.rules[q[j] as int]),
-    ensures refines(a.domains,rules_of(a,p),rules_of(a,q)),
+pub(crate) proof fn lemma_refinement_holds(fs: Set<FieldView>, a: AnalyzerView, p: Seq<nat>, q: Seq<nat>)
+    requires forall|j:int| 0 <= j < q.len() ==> covers(fs, a.domains,rules_of(a,p),a.rules[q[j] as int]),
+    ensures refines(fs, a.domains,rules_of(a,p),rules_of(a,q)),
 {
     semantics::theorem_refines_iff_covers();
-    assert forall|j:int| 0 <= j < rules_of(a,q).len() implies covers(a.domains,rules_of(a,p),rules_of(a,q)[j]) by {}
-}
-
-pub(crate) proof fn lemma_refinement_counterexample(a: AnalyzerView, p: Seq<nat>, q: Seq<nat>, j: int, cex: CexView)
-    requires 0 <= j < q.len(), every_instance(a.domains,a.known,cex,uncovered(rules_of(a,p),a.rules[q[j] as int])), cex_has_instance(a.domains,a.known,cex),
-    ensures !refines(a.domains,rules_of(a,p),rules_of(a,q)),
-{
-    lemma_not_covers(a,rules_of(a,p),a.rules[q[j] as int],cex);
-    semantics::theorem_refines_iff_covers();
-    assert(rules_of(a,q)[j] == a.rules[q[j] as int]);
+    assert forall|j:int| 0 <= j < rules_of(a,q).len() implies covers(fs, a.domains,rules_of(a,p),rules_of(a,q)[j]) by {}
 }
 
 pub(crate) proof fn lemma_refinement_result(a: AnalyzerView, p: Seq<nat>, q: Seq<nat>, j: int, v: InclusionView)
@@ -283,9 +274,10 @@ pub(crate) proof fn lemma_refinement_result(a: AnalyzerView, p: Seq<nat>, q: Seq
     ensures at_least_as_strict_spec(a,p,q,v),
 {
     if let InclusionView::Counterexample(cex) = v {
+        let fs = policy_orders(a.rules); let o = ordered_view(a, fs);
         assert(rules_of(a,q)[j] == a.rules[q[j] as int]);
-        if cex_has_instance(a.domains,a.known,cex) { lemma_refinement_counterexample(a,p,q,j,cex); }
-        assert(counterexample_spec(a,cex,uncovered(rules_of(a,p),rules_of(a,q)[j])));
+        if cex_has_instance(o.domains,o.known,cex) { semantics::theorem_refines_iff_covers(); }
+        assert(counterexample_spec(o,cex,uncovered(rules_of(a,p),rules_of(a,q)[j])));
     }
 }
 } // verus!

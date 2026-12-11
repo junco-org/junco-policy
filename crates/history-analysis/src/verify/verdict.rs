@@ -7,18 +7,18 @@ use super::*;
 use super::{policy_bridge as bridge, reconstruction as slots, record_numeric as typed};
 use crate::analyzer::{Constants, PolicyAnalyzer};
 use crate::analyzer::{Counterexample, Inclusion, NumericDecision};
-use crate::spec::analyzer::{tail_fails, tail_included_spec};
+use crate::spec::analyzer::{tail_fails, tail_included_spec, tail_orders};
 use history_semantics::{
     SymbolicLanguage, compile_verify as numeric, symbolic_language_verify as facade,
     symbolic_verify as symbolic,
 };
-use history_syntax::spec::records::RecordView;
+use history_syntax::spec::records::{FieldView, RecordView};
 use history_syntax::{Rule, Value};
 use junco_core::compile::FieldResolver;
 use junco_core::flat::{FlatHead, FlatPair, FlatTerm, FlatTest};
 use junco_core::spec::questions::{
-    FreshChoice, InclusionView, admissible, cex_has_instance, in_domains, instantiates, shortest,
-    tails_included,
+    FreshChoice, InclusionView, admissible, cex_has_instance, in_domains, inputs_int, instantiates,
+    shortest, tails_included,
 };
 use junco_core::verify::{encoding as enc, record_language as rl};
 use vstd::prelude::*;
@@ -355,7 +355,7 @@ proof fn lemma_embed_failure(a: PolicyAnalyzer, i: TailInput, q: language::Regex
 pub(crate) proof fn lemma_holds(a: PolicyAnalyzer, i: TailInput, q: language::Regex<model::Test>)
     requires tail_ready(a, i, q), inclusion::included_under(ndomains(a.universes),
         inclusion::head_constraint(typed::template_head(i.left_numeric)), q, language::Regex::Empty),
-    ensures tails_included(a@.domains, i.left.head@, i.left.tail@, i.right.tail@),
+    ensures tails_included(Set::empty(), a@.domains, i.left.head@, i.left.tail@, i.right.tail@),
 {
     assert forall|c: RecordView, h: Seq<RecordView>| in_domains(a@.domains, c, h)
         implies !tail_fails(i.left.head@, i.left.tail@, i.right.tail@)(c, h) by {
@@ -382,7 +382,7 @@ pub(crate) proof fn lemma_no_candidates(a: PolicyAnalyzer, i: TailInput)
     requires analyzer_state_wf(a), tail_input_wf(a.constants, i),
         pair_ordered(a, i.left_numeric), pair_ordered(a, i.right_numeric),
         !inclusion::satisfiable(ndomains(a.universes), inclusion::head_constraint(typed::template_head(i.left_numeric))),
-    ensures tails_included(a@.domains, i.left.head@, i.left.tail@, i.right.tail@),
+    ensures tails_included(Set::empty(), a@.domains, i.left.head@, i.left.tail@, i.right.tail@),
 {
     assert forall|c: RecordView, h: Seq<RecordView>| in_domains(a@.domains, c, h)
         implies !tail_fails(i.left.head@, i.left.tail@, i.right.tail@)(c, h) by {
@@ -401,7 +401,8 @@ pub(crate) proof fn lemma_no_candidates(a: PolicyAnalyzer, i: TailInput)
 /// Every admissible realization refutes inclusion, and no failing history is shorter.
 pub(crate) proof fn lemma_counterexample(a: PolicyAnalyzer, i: TailInput, q: language::Regex<model::Test>,
     g: Constraint, letters: Seq<Letter>, alphabets: Seq<Set<model::Primitive>>, result: Counterexample)
-    requires tail_ready(a, i, q), slots::reconstructed(a.constants, a.universes, g, letters, alphabets, result),
+    requires tail_ready(a, i, q), orders_declared(a@, tail_orders(i.left.tail@, i.right.tail@)),
+        slots::reconstructed(a.constants, a.universes, g, letters, alphabets, result),
         search::outcome_ok(ndomains(a.universes), inclusion::head_constraint(typed::template_head(i.left_numeric)), q,
             language::Regex::Empty, search::Outcome::Refuted(implementation::constraint_of(g@), exec::chain_assignments(letters, alphabets))),
     ensures tail_included_spec(a@, i.left.head@, i.left.tail@, i.right.tail@, InclusionView::Counterexample(result@)),
@@ -412,6 +413,8 @@ pub(crate) proof fn lemma_counterexample(a: PolicyAnalyzer, i: TailInput, q: lan
             && implementation::reconstruction_ok(ndomains(a.universes), implementation::constraint_of(g@),
                 exec::chain_assignments(letters, alphabets), candidate, history, slots::known_codes(a.constants));
     let fails = tail_fails(i.left.head@, i.left.tail@, i.right.tail@);
+    let fs = tail_orders(i.left.tail@, i.right.tail@);
+    lemma_orders_declared(a@, fs);
     assert forall|f: FreshChoice, c: RecordView, h: Seq<RecordView>|
         admissible(a@.domains, a@.known, result@, f) && #[trigger] instantiates(result@, f, c, h)
         implies in_domains(a@.domains, c, h) && fails(c, h) by {
@@ -430,7 +433,8 @@ pub(crate) proof fn lemma_counterexample(a: PolicyAnalyzer, i: TailInput, q: lan
         let (f, c, h) = choose|f: FreshChoice, c: RecordView, h: Seq<RecordView>|
             admissible(a@.domains, a@.known, result@, f) && #[trigger] instantiates(result@, f, c, h);
         assert(in_domains(a@.domains, c, h) && fails(c, h));
-        assert(!tails_included(a@.domains, i.left.head@, i.left.tail@, i.right.tail@));
+        assert(inputs_int(fs, c, h));
+        assert(!tails_included(fs, a@.domains, i.left.head@, i.left.tail@, i.right.tail@));
     }
     lemma_shortest(a, i, q, exec::chain_assignments(letters, alphabets).len());
     assert(result@.history.len() == exec::chain_assignments(letters, alphabets).len());
@@ -498,12 +502,16 @@ pub(crate) proof fn lemma_outcome_difference(d: encoding::NDomains, start: searc
 pub(crate) proof fn lemma_tail_decision_full(a: PolicyAnalyzer, i: TailInput,
     n: NumericInput, g: implementation::ConstraintView, decision: NumericDecision)
     requires tail_ready(a, i, n.left), n.right == language::Regex::Empty,
+        orders_declared(a@, tail_orders(i.left.tail@, i.right.tail@)),
         implementation::constraint_of(g) == inclusion::head_constraint(typed::template_head(i.left_numeric)),
         numeric_decision_ok(a, n, g, decision),
     ensures tail_included_spec(a@, i.left.head@, i.left.tail@, i.right.tail@, decision.inclusion@),
 {
     match decision.inclusion {
-        Inclusion::Holds => lemma_holds(a, i, n.left),
+        Inclusion::Holds => {
+            lemma_holds(a, i, n.left);
+            assert forall|c: RecordView, h: Seq<RecordView>| #[trigger] inputs_int(Set::<FieldView>::empty(), c, h) by {}
+        },
         Inclusion::Exhausted => {},
         Inclusion::Counterexample(c) => {
             let (refutation, letters, alphabets) = choose|refutation: Constraint, letters: Seq<Letter>,

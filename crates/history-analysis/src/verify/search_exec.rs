@@ -760,10 +760,6 @@ pub(crate) open spec fn resource_prefix(v: Seq<Set<nat>>,count: nat) -> nat
     if count == 0 { 1 } else { resource_prefix(v,(count-1) as nat)*(v[count as int-1].len()+2) }
 }
 
-pub(crate) open spec fn resource_capacity(v: Seq<Set<nat>>) -> bool {
-    forall|count: nat| count <= v.len() ==> resource_prefix(v,count) <= usize::MAX
-}
-
 
 #[verifier::opaque]
 pub(crate) open spec fn partial_parent(cases: spec_fn(paper::Item)->Set<paper::Case>,t: paper::Trace,

@@ -198,7 +198,7 @@ pub proof fn theorem_analyzer_to_monitor<M>(
     result_q: Result<Decision<M>, HistoryError>,
 )
     requires
-        refines(domains, p.rules, q.rules),
+        refines(Set::empty(), domains, p.rules, q.rules),
         q.history == p.history,
         in_domains(domains, request.event@, history_view(p.history)),
         check_step(p, p_tx, request, result_p), check_step(q, q_tx, request, result_q),

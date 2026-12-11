@@ -170,7 +170,7 @@ pub(crate) proof fn lemma_covered_holds(a: PolicyAnalyzer, rule: RuleId,
         rule.0 < a.rules@.len(), valid_ids(a, ids),
         inclusion::n_covers(views::ndomains(a.universes), numeric_policy(a, ids, exclude),
             stored_numeric(a.rules@[rule.0 as int])),
-    ensures covers(a@.domains, rules_of(a@, selected_rule_ids(ids, exclude)), a@.rules[rule@ as int]),
+    ensures covers(Set::empty(), a@.domains, rules_of(a@, selected_rule_ids(ids, exclude)), a@.rules[rule@ as int]),
 {
     lemma_stored_rule(a, rule);
     lemma_stored_policy(a, ids, exclude);
@@ -235,7 +235,7 @@ pub(crate) proof fn lemma_covered_decision_full(a: PolicyAnalyzer, rule: RuleId,
         decision.inclusion matches Inclusion::Counterexample(c) ==> (
             counterexample_spec(a@, c@, uncovered(rules_of(a@, selected_rule_ids(ids, exclude)), a@.rules[rule@ as int]))
             && (cex_has_instance(a@.domains, a@.known, c@)
-                ==> !covers(a@.domains, rules_of(a@, selected_rule_ids(ids, exclude)), a@.rules[rule@ as int]))),
+                ==> !covers(Set::empty(), a@.domains, rules_of(a@, selected_rule_ids(ids, exclude)), a@.rules[rule@ as int]))),
 {
     lemma_stored_rule(a, rule);
     lemma_stored_policy(a, ids, exclude);

@@ -136,58 +136,6 @@ pub open spec fn counterexample_spec(a: AnalyzerView, cex: CexView, fails: Quest
     &&& every_instance(a.domains,a.known,cex,fails)
     &&& undeclared_capacity(a,cex) ==> cex_has_instance(a.domains,a.known,cex)
 }
-/// Coverage verdict, including minimality within the failing candidate's case.
-pub open spec fn covered_spec(a: AnalyzerView, rule: nat, by: Seq<nat>, v: InclusionView) -> bool {
-    let p = rules_of(a,by); let r = a.rules[rule as int];
-    match v {
-        InclusionView::Holds => covers(a.domains,p,r),
-        InclusionView::Counterexample(cex) => counterexample_spec(a,cex,uncovered(p,r))
-            && (cex_has_instance(a.domains,a.known,cex) ==> !covers(a.domains,p,r))
-            && minimal_in_case(a.domains,a.known,cex,uncovered(p,r)),
-        InclusionView::Exhausted => true,
-    }
-}
-/// Removing the rule changes no decision inside the declared domains.
-pub open spec fn removal_preserves_decisions(a: AnalyzerView, rule: nat, policy: Seq<nat>) -> bool {
-    forall|c: RecordView,h: Seq<RecordView>| in_domains(a.domains,c,h) ==>
-        #[trigger] denies_view(rules_of(a,policy),c,h) == denies_view(rules_of(a,without_rule(policy,rule)),c,h)
-}
-/// Candidate/history pairs that become permitted after rule removal.
-pub open spec fn removal_fails(a: AnalyzerView, rule: nat, policy: Seq<nat>) -> Question {
-    |c: RecordView,h: Seq<RecordView>| denies_view(rules_of(a,policy),c,h) && !denies_view(rules_of(a,without_rule(policy,rule)),c,h)
-}
-/// Redundancy verdict relative to all remaining rules, including repeated handles.
-pub open spec fn redundant_spec(a: AnalyzerView, rule: nat, policy: Seq<nat>, v: InclusionView) -> bool {
-    covered_spec(a,rule,without_rule(policy,rule),v) && match v {
-        InclusionView::Holds => removal_preserves_decisions(a,rule,policy),
-        InclusionView::Counterexample(cex) => policy.contains(rule) ==>
-            every_instance(a.domains,a.known,cex,removal_fails(a,rule,policy))
-            && (cex_has_instance(a.domains,a.known,cex) ==> !removal_preserves_decisions(a,rule,policy)),
-        InclusionView::Exhausted => true,
-    }
-}
-/// Whether `p` denies every pair denied by `q`; a witness identifies a failing rule of `q`.
-pub open spec fn at_least_as_strict_spec(a: AnalyzerView, p: Seq<nat>, q: Seq<nat>, v: InclusionView) -> bool {
-    let pp = rules_of(a,p); let qq = rules_of(a,q);
-    match v {
-        InclusionView::Holds => refines(a.domains,pp,qq),
-        InclusionView::Counterexample(cex) => (exists|j: int| 0 <= j < qq.len()
-            && counterexample_spec(a,cex,#[trigger] uncovered(pp,qq[j]))
-            && minimal_in_case(a.domains,a.known,cex,uncovered(pp,qq[j])))
-            && (cex_has_instance(a.domains,a.known,cex) ==> !refines(a.domains,pp,qq)),
-        InclusionView::Exhausted => true,
-    }
-}
-/// Tail inclusion verdict under a common head, with global shortestness on failure.
-pub open spec fn tail_included_spec(a: AnalyzerView, head: HeadView, left: RegexView, right: RegexView, v: InclusionView) -> bool {
-    match v {
-        InclusionView::Holds => tails_included(a.domains,head,left,right),
-        InclusionView::Counterexample(cex) => counterexample_spec(a,cex,tail_fails(head,left,right))
-            && (cex_has_instance(a.domains,a.known,cex) ==> !tails_included(a.domains,head,left,right))
-            && shortest(a.domains,cex.history.len(),tail_fails(head,left,right)),
-        InclusionView::Exhausted => true,
-    }
-}
 /// Fields some rule compares with `>`.
 pub open spec fn policy_orders(rules: Seq<RuleView>) -> Set<FieldView> {
     rules.map_values(|r: RuleView| rule_orders(r).to_set()).to_set().flatten()
@@ -201,49 +149,61 @@ pub open spec fn tail_orders(left: RegexView, right: RegexView) -> Set<FieldView
 pub open spec fn ordered_view(a: AnalyzerView, fs: Set<FieldView>) -> AnalyzerView {
     AnalyzerView { domains: ordered_domains(a.domains, a.known, fs), known: ordered_known(a.domains, a.known, fs), rules: a.rules }
 }
-/// Removing the rule changes no decision on inputs holding integers at the fields of `fs`.
-pub open spec fn removal_preserves_decisions_typed(fs: Set<FieldView>, a: AnalyzerView, rule: nat, policy: Seq<nat>) -> bool {
+/// Coverage verdict. `Holds` covers every input of the declared domains holding integers at the
+/// `>`-compared fields. A witness lives in the searched view `o` (the analyzer itself when no rule
+/// compares with `>`), is minimal within its candidate's case there, and its instances refute coverage.
+pub open spec fn covered_spec(a: AnalyzerView, rule: nat, by: Seq<nat>, v: InclusionView) -> bool {
+    let fs = policy_orders(a.rules); let o = ordered_view(a, fs);
+    let p = rules_of(a,by); let r = a.rules[rule as int];
+    match v {
+        InclusionView::Holds => covers(fs,a.domains,p,r),
+        InclusionView::Counterexample(cex) => counterexample_spec(o,cex,uncovered(p,r))
+            && (cex_has_instance(o.domains,o.known,cex) ==> !covers(fs,a.domains,p,r))
+            && minimal_in_case(o.domains,o.known,cex,uncovered(p,r)),
+        InclusionView::Exhausted => true,
+    }
+}
+/// Removing the rule changes no decision on inputs of the declared domains holding integers at `fs`.
+pub open spec fn removal_preserves_decisions(fs: Set<FieldView>, a: AnalyzerView, rule: nat, policy: Seq<nat>) -> bool {
     forall|c: RecordView,h: Seq<RecordView>| in_domains(a.domains,c,h) && inputs_int(fs,c,h) ==>
         #[trigger] denies_view(rules_of(a,policy),c,h) == denies_view(rules_of(a,without_rule(policy,rule)),c,h)
 }
-/// Coverage decided on the ordered view. `Holds` extends to every input in the declared domains that
-/// holds integers at the `>`-compared fields; an instance of a witness refutes that.
-pub open spec fn covered_verdict(a: AnalyzerView, rule: nat, by: Seq<nat>, v: InclusionView) -> bool {
+/// Candidate/history pairs that become permitted after rule removal.
+pub open spec fn removal_fails(a: AnalyzerView, rule: nat, policy: Seq<nat>) -> Question {
+    |c: RecordView,h: Seq<RecordView>| denies_view(rules_of(a,policy),c,h) && !denies_view(rules_of(a,without_rule(policy,rule)),c,h)
+}
+/// Redundancy verdict relative to all remaining rules, including repeated handles.
+pub open spec fn redundant_spec(a: AnalyzerView, rule: nat, policy: Seq<nat>, v: InclusionView) -> bool {
     let fs = policy_orders(a.rules); let o = ordered_view(a, fs);
-    let p = rules_of(a,by); let r = a.rules[rule as int];
-    covered_spec(o,rule,by,v) && match v {
-        InclusionView::Holds => covers_typed(fs,a.domains,p,r),
-        InclusionView::Counterexample(cex) => cex_has_instance(o.domains,o.known,cex) ==> !covers_typed(fs,a.domains,p,r),
+    covered_spec(a,rule,without_rule(policy,rule),v) && match v {
+        InclusionView::Holds => removal_preserves_decisions(fs,a,rule,policy),
+        InclusionView::Counterexample(cex) => policy.contains(rule) ==>
+            every_instance(o.domains,o.known,cex,removal_fails(a,rule,policy))
+            && (cex_has_instance(o.domains,o.known,cex) ==> !removal_preserves_decisions(fs,a,rule,policy)),
         InclusionView::Exhausted => true,
     }
 }
-/// Redundancy decided on the ordered view, extended to inputs as in `covered_verdict`.
-pub open spec fn redundant_verdict(a: AnalyzerView, rule: nat, policy: Seq<nat>, v: InclusionView) -> bool {
+/// Whether `p` denies every pair denied by `q`; a witness identifies a failing rule of `q`.
+pub open spec fn at_least_as_strict_spec(a: AnalyzerView, p: Seq<nat>, q: Seq<nat>, v: InclusionView) -> bool {
     let fs = policy_orders(a.rules); let o = ordered_view(a, fs);
-    covered_verdict(a,rule,without_rule(policy,rule),v) && redundant_spec(o,rule,policy,v) && match v {
-        InclusionView::Holds => removal_preserves_decisions_typed(fs,a,rule,policy),
-        InclusionView::Counterexample(cex) => policy.contains(rule) && cex_has_instance(o.domains,o.known,cex)
-            ==> !removal_preserves_decisions_typed(fs,a,rule,policy),
+    let pp = rules_of(a,p); let qq = rules_of(a,q);
+    match v {
+        InclusionView::Holds => refines(fs,a.domains,pp,qq),
+        InclusionView::Counterexample(cex) => (exists|j: int| 0 <= j < qq.len()
+            && counterexample_spec(o,cex,#[trigger] uncovered(pp,qq[j]))
+            && minimal_in_case(o.domains,o.known,cex,uncovered(pp,qq[j])))
+            && (cex_has_instance(o.domains,o.known,cex) ==> !refines(fs,a.domains,pp,qq)),
         InclusionView::Exhausted => true,
     }
 }
-/// Refinement decided on the ordered view, extended to inputs as in `covered_verdict`.
-pub open spec fn at_least_as_strict_verdict(a: AnalyzerView, p: Seq<nat>, q: Seq<nat>, v: InclusionView) -> bool {
-    let fs = policy_orders(a.rules); let o = ordered_view(a, fs);
-    at_least_as_strict_spec(o,p,q,v) && match v {
-        InclusionView::Holds => refines_typed(fs,a.domains,rules_of(a,p),rules_of(a,q)),
-        InclusionView::Counterexample(cex) => cex_has_instance(o.domains,o.known,cex)
-            ==> !refines_typed(fs,a.domains,rules_of(a,p),rules_of(a,q)),
-        InclusionView::Exhausted => true,
-    }
-}
-/// Tail inclusion decided on the view ordered by the tails' `>`-compared fields.
-pub open spec fn tail_included_verdict(a: AnalyzerView, head: HeadView, left: RegexView, right: RegexView, v: InclusionView) -> bool {
+/// Tail inclusion verdict under a common head, with global shortestness in the searched view on failure.
+pub open spec fn tail_included_spec(a: AnalyzerView, head: HeadView, left: RegexView, right: RegexView, v: InclusionView) -> bool {
     let fs = tail_orders(left,right); let o = ordered_view(a, fs);
-    tail_included_spec(o,head,left,right,v) && match v {
-        InclusionView::Holds => tails_included_typed(fs,a.domains,head,left,right),
-        InclusionView::Counterexample(cex) => cex_has_instance(o.domains,o.known,cex)
-            ==> !tails_included_typed(fs,a.domains,head,left,right),
+    match v {
+        InclusionView::Holds => tails_included(fs,a.domains,head,left,right),
+        InclusionView::Counterexample(cex) => counterexample_spec(o,cex,tail_fails(head,left,right))
+            && (cex_has_instance(o.domains,o.known,cex) ==> !tails_included(fs,a.domains,head,left,right))
+            && shortest(o.domains,cex.history.len(),tail_fails(head,left,right)),
         InclusionView::Exhausted => true,
     }
 }

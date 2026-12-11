@@ -12,16 +12,17 @@ use super::{
 };
 use crate::analyzer::{Counterexample, Inclusion, NumericDecision, PolicyAnalyzer, RuleId};
 use crate::constraint::{Constraint, Letter};
-use crate::spec::analyzer::{covered_spec, rules_of, uncovered};
+use crate::spec::analyzer::{covered_spec, policy_orders, rules_of, uncovered};
 use history_semantics::verify::refinement::{encoding, implementation, inclusion, search};
 use history_syntax::spec::records::RecordView;
 use history_syntax::{Component, Rule};
 use junco_core::flat::FlatPair;
 use junco_core::kernel::verify as model;
 use junco_core::spec::questions::{
-    FreshChoice, admissible, in_domains, instantiates, minimal_in_case, same_profile,
-    shortest_in_case,
+    FreshChoice, admissible, cex_has_instance, covers, denies_view, in_domains, inputs_int,
+    instantiates, minimal_in_case, same_profile, shortest_in_case,
 };
+use junco_core::spec::semantics::rule_violated_view;
 use junco_core::verify::history_specs::{EventView, Subst};
 use vstd::prelude::*;
 
@@ -96,7 +97,7 @@ pub(crate) proof fn lemma_policy_shortest_in_case(a: PolicyAnalyzer, left: Rule,
 pub(crate) proof fn lemma_covered_decision_minimal(a: PolicyAnalyzer, rule: RuleId,
     ids: Seq<RuleId>, exclude: Option<RuleId>, input: verdict::NumericInput,
     g0: Constraint, decision: NumericDecision)
-    requires analyzer_state_wf(a), stored_ordered(a),
+    requires analyzer_state_wf(a), stored_ordered(a), orders_declared(a@, policy_orders(a@.rules)),
         rule.0 < a.rules@.len(), valid_ids(a, ids),
         verdict::constraint_codes_wf(a.constants, g0@),
         input.left == inclusion::denial(queries::stored_numeric(a.rules@[rule.0 as int])),
@@ -133,7 +134,18 @@ pub(crate) proof fn lemma_covered_decision_minimal(a: PolicyAnalyzer, rule: Rule
         lemma_policy_shortest_in_case(a, left.original@, left.numeric, queries::stored_numeric(left),
             queries::originals(a, ids, exclude), queries::templates(a, ids, exclude), by,
             g0, g_ref, letters, alphabets, c);
-        assert(rules_of(a@, queries::selected_rule_ids(ids, exclude)) == bridge::rule_views(queries::originals(a, ids, exclude)));
+        let p = rules_of(a@, queries::selected_rule_ids(ids, exclude));
+        assert(p == bridge::rule_views(queries::originals(a, ids, exclude)));
+        let fs = policy_orders(a@.rules);
+        lemma_orders_declared(a@, fs);
+        if cex_has_instance(a@.domains, a@.known, c@) {
+            let r = a@.rules[rule@ as int];
+            assert(!covers(Set::empty(), a@.domains, p, r));
+            let (x, h) = choose|x: RecordView, h: Seq<RecordView>| in_domains(a@.domains, x, h)
+                && #[trigger] rule_violated_view(r, x, h) && !denies_view(p, x, h);
+            assert(inputs_int(fs, x, h));
+            assert(!covers(fs, a@.domains, p, r));
+        }
     }
 }
 } // verus!

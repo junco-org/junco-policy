@@ -544,45 +544,6 @@ pub(crate) proof fn lemma_components_of_slots(c: Constants, slots: Seq<implement
         &&& forall|i: int| 0 <= i < fs.len() ==> analyzer::symbol_at(row, fs[i].0) == slot_symbol(c, slots[i]) }),
 { lemma_projection_prefix(c, slots, c.registry.fields().len()); }
 
-pub(crate) proof fn lemma_used_at(c: Constants,
-    candidate: Seq<implementation::SlotView>, history: Seq<Seq<implementation::SlotView>>)
-    requires constants_wf(c), slot_wf(c, candidate),
-        forall|i: int| 0 <= i < history.len() ==> slot_wf(c, history[i]),
-    ensures forall|k: int| 0 <= k < c.registry.fields().len() ==> used_at(candidate, history, k)
-        == analyzer::fresh_used(cex_of_slots(c, candidate, history), c.registry.fields()[k].0),
-{
-    let cex = cex_of_slots(c, candidate, history);
-    lemma_components_of_slots(c, candidate);
-    assert forall|k: int| 0 <= k < c.registry.fields().len() implies used_at(candidate, history, k)
-        == analyzer::fresh_used(cex, c.registry.fields()[k].0) by {
-        let f = c.registry.fields()[k].0;
-        assert forall|i: int, n: nat| 0 <= i < history.len() implies analyzer::uses(cex.history[i], f, n)
-            == (history[i][k] == implementation::SlotView::Fresh(n)) by { lemma_components_of_slots(c, history[i]); }
-        assert forall|n: nat| used_at(candidate, history, k).contains(n) == analyzer::fresh_used(cex, f).contains(n) by {
-            assert(analyzer::symbol_at(cex.candidate, f) == slot_symbol(c, candidate[k]));
-            if exists|i: int| 0 <= i < history.len() && #[trigger] history[i][k] == implementation::SlotView::Fresh(n) {
-                let i = choose|i: int| 0 <= i < history.len() && #[trigger] history[i][k] == implementation::SlotView::Fresh(n);
-                assert(analyzer::uses(cex.history[i], f, n));
-            } else if exists|i: int| 0 <= i < cex.history.len() && #[trigger] analyzer::uses(cex.history[i], f, n) {
-                let i = choose|i: int| 0 <= i < cex.history.len() && #[trigger] analyzer::uses(cex.history[i], f, n);
-                assert(history[i][k] == implementation::SlotView::Fresh(n));
-            }
-        }
-        assert(used_at(candidate, history, k) =~= analyzer::fresh_used(cex, f));
-    }
-}
-
-pub(crate) proof fn lemma_code_payload(constants: Constants, field: Component, code: nat)
-    requires constants_wf(constants), code_field(constants, field, code), code > 0,
-    ensures code <= u32::MAX,
-        super::constant_book(constants)[junco_core::flat::verify::field_index(field)].contains(
-            (constants.values@[code as int - 1].1, code as u64)),
-        known_codes(constants).contains(code),
-{
-    lemma_known_codes(constants);
-    super::frontend::lemma_field_book(constants, field, code);
-}
-
 pub(crate) proof fn lemma_register_known(constants: Constants, field: Component,
     register: implementation::RegisterView)
     requires register_codes_ok(constants, field, register),

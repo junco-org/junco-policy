@@ -7,11 +7,11 @@ use super::search::{Outcome, follows, outcome_ok};
 use crate::verify::finite_states::lemma_powerset_finite;
 use alloc::boxed::Box;
 use history_syntax::MAX_ARITY;
-use history_syntax::spec::records::{RecordView, RegexView, RuleView};
+use history_syntax::spec::records::{FieldView, RecordView, RegexView, RuleView};
 use history_syntax::syntax::{Component, RuleMode};
 use junco_core::kernel::verify as model;
 use junco_core::spec::questions::{
-    DomainsView, always_denies, denies_view, forbid_all, in_domains, never_denies, refines,
+    DomainsView, always_denies, denies_view, forbid_all, in_domains, inputs_int, never_denies, refines,
 };
 use junco_core::spec::semantics::{head_matches, lang, rule_violated_view, violated_by};
 use junco_core::verify::history_specs as language;
@@ -221,9 +221,9 @@ pub open spec fn stmt_vacuity_reductions() -> bool {
 /// empty policy refines `[R]`, and denies every matching candidate iff `[R]` refines
 /// `[forbid head(R) Univ]`; both are `at_least_as_strict` queries.
 pub open spec fn stmt_vacuity_via_refinement() -> bool {
-    forall|d: DomainsView, r: RuleView| {
-        &&& #[trigger] never_denies(d, r) <==> refines(d, Seq::empty(), seq![r])
-        &&& #[trigger] always_denies(d, r) <==> refines(d, seq![r], seq![forbid_all(r.head)])
+    forall|fs: Set<FieldView>, d: DomainsView, r: RuleView| {
+        &&& #[trigger] never_denies(fs, d, r) <==> refines(fs, d, Seq::empty(), seq![r])
+        &&& #[trigger] always_denies(fs, d, r) <==> refines(fs, d, seq![r], seq![forbid_all(r.head)])
     }
 }
 
@@ -884,27 +884,27 @@ pub proof fn theorem_vacuity_reductions()
 pub proof fn theorem_vacuity_via_refinement()
     ensures stmt_vacuity_via_refinement(),
 {
-    assert forall|d: DomainsView, r: RuleView|
-        #[trigger] never_denies(d, r) <==> refines(d, Seq::empty(), seq![r]) by {
+    assert forall|fs: Set<FieldView>, d: DomainsView, r: RuleView|
+        #[trigger] never_denies(fs, d, r) <==> refines(fs, d, Seq::empty(), seq![r]) by {
         let single = seq![r];
         assert forall|c: RecordView, h: Seq<RecordView>| denies_view(single, c, h) <==> rule_violated_view(r, c, h) by {
             assert(single[0] == r);
         }
         assert(forall|c: RecordView, h: Seq<RecordView>| !denies_view(Seq::<RuleView>::empty(), c, h));
-        if never_denies(d, r) {
-            assert forall|c: RecordView, h: Seq<RecordView>| in_domains(d, c, h) && !denies_view(Seq::empty(), c, h)
+        if never_denies(fs, d, r) {
+            assert forall|c: RecordView, h: Seq<RecordView>| in_domains(d, c, h) && inputs_int(fs, c, h) && !denies_view(Seq::empty(), c, h)
                 implies !#[trigger] denies_view(single, c, h) by {
                 assert(!rule_violated_view(r, c, h));
             }
         }
-        if refines(d, Seq::empty(), single) {
-            assert forall|c: RecordView, h: Seq<RecordView>| in_domains(d, c, h) implies !#[trigger] rule_violated_view(r, c, h) by {
+        if refines(fs, d, Seq::empty(), single) {
+            assert forall|c: RecordView, h: Seq<RecordView>| in_domains(d, c, h) && inputs_int(fs, c, h) implies !#[trigger] rule_violated_view(r, c, h) by {
                 assert(!denies_view(single, c, h));
             }
         }
     }
-    assert forall|d: DomainsView, r: RuleView|
-        #[trigger] always_denies(d, r) <==> refines(d, seq![r], seq![forbid_all(r.head)]) by {
+    assert forall|fs: Set<FieldView>, d: DomainsView, r: RuleView|
+        #[trigger] always_denies(fs, d, r) <==> refines(fs, d, seq![r], seq![forbid_all(r.head)]) by {
         let single = seq![r];
         let all = seq![forbid_all(r.head)];
         assert forall|c: RecordView, h: Seq<RecordView>| denies_view(single, c, h) <==> rule_violated_view(r, c, h) by {
@@ -915,14 +915,14 @@ pub proof fn theorem_vacuity_via_refinement()
             assert(lang(RegexView::All, r.head, c, h));
             assert(rule_violated_view(forbid_all(r.head), c, h) == head_matches(r.head, c));
         }
-        if always_denies(d, r) {
-            assert forall|c: RecordView, h: Seq<RecordView>| in_domains(d, c, h) && !denies_view(single, c, h)
+        if always_denies(fs, d, r) {
+            assert forall|c: RecordView, h: Seq<RecordView>| in_domains(d, c, h) && inputs_int(fs, c, h) && !denies_view(single, c, h)
                 implies !#[trigger] denies_view(all, c, h) by {
                 assert(!rule_violated_view(r, c, h));
             }
         }
-        if refines(d, single, all) {
-            assert forall|c: RecordView, h: Seq<RecordView>| in_domains(d, c, h) && head_matches(r.head, c)
+        if refines(fs, d, single, all) {
+            assert forall|c: RecordView, h: Seq<RecordView>| in_domains(d, c, h) && inputs_int(fs, c, h) && head_matches(r.head, c)
                 implies #[trigger] rule_violated_view(r, c, h) by {
                 assert(denies_view(all, c, h));
                 assert(denies_view(all, c, h));

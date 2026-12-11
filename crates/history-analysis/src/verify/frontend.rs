@@ -101,6 +101,34 @@ pub(crate) open spec fn stored_ordered(a: PolicyAnalyzer) -> bool {
     forall|i: int| 0 <= i < a.rules@.len() ==> pair_ordered(a, #[trigger] a.rules@[i].numeric)
 }
 
+/// Every field of `fs` has a declared integer domain, so `a` is its own ordered view and its inputs hold
+/// integers at `fs`.
+pub(crate) open spec fn orders_declared(a: AnalyzerView, fs: Set<FieldView>) -> bool {
+    forall|k: FieldView| #[trigger] fs.contains(k) ==>
+        domain_at(a.domains, k) is Some && all_of_type(domain_at(a.domains, k)->Some_0, Ty::Int)
+}
+
+pub(crate) proof fn lemma_orders_declared(a: AnalyzerView, fs: Set<FieldView>)
+    requires orders_declared(a, fs),
+    ensures crate::spec::analyzer::ordered_view(a, fs) == a,
+        forall|c: RecordView, h: Seq<RecordView>| #[trigger] in_domains(a.domains, c, h) ==> inputs_int(fs, c, h),
+{
+    assert(ordered_domains(a.domains, a.known, fs) =~= a.domains);
+    assert(ordered_known(a.domains, a.known, fs) =~= a.known);
+    assert(crate::spec::analyzer::ordered_view(a, fs) =~= a);
+    assert forall|e: RecordView| #[trigger] event_in(a.domains, e) implies event_ints(fs, e) by {
+        assert forall|k: FieldView| #[trigger] fs.contains(k) implies e.contains_key(k) && e[k] is Int by {
+            assert(domain_at(a.domains, k) is Some);
+            assert(domain_at(a.domains, k)->Some_0.contains(e[k]));
+        }
+    }
+    assert forall|c: RecordView, h: Seq<RecordView>| #[trigger] in_domains(a.domains, c, h) implies inputs_int(fs, c, h) by {
+        assert forall|i: int| 0 <= i < h.len() implies #[trigger] event_ints(fs, h[i]) by {
+            assert(event_in(a.domains, h[i]));
+        }
+    }
+}
+
 pub(crate) open spec fn stored_code(c: Constants, f: Component, v:Value, id:u32) -> bool {
     0 < id <= c.values@.len() && c.values@[id as int-1].0 == f && c.values@[id as int-1].1@ == v@
 }

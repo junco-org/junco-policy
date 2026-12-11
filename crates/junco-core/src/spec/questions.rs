@@ -64,22 +64,34 @@ pub proof fn lemma_concrete_denial(p: Seq<RuleView>, c: Record, h: Seq<Record>)
     }
 }
 
-pub open spec fn refines(d: DomainsView, p: Seq<RuleView>, q: Seq<RuleView>) -> bool {
-    forall|c: RecordView, h: Seq<RecordView>| in_domains(d, c, h) && !denies_view(p, c, h)
+/// Every field of `fs` is present in `e` and holds an integer.
+pub open spec fn event_ints(fs: Set<FieldView>, e: RecordView) -> bool {
+    forall|k: FieldView| #[trigger] fs.contains(k) ==> e.contains_key(k) && e[k] is Int
+}
+
+pub open spec fn inputs_int(fs: Set<FieldView>, c: RecordView, h: Seq<RecordView>) -> bool {
+    event_ints(fs, c) && forall|i: int| 0 <= i < h.len() ==> #[trigger] event_ints(fs, h[i])
+}
+
+/// `q` denies nothing `p` permits, over inputs of the declared domains that hold an integer at every
+/// field of `fs`. `fs` is the set of `>`-compared fields; `Set::empty()` is `def:policy-refinement`.
+pub open spec fn refines(fs: Set<FieldView>, d: DomainsView, p: Seq<RuleView>, q: Seq<RuleView>) -> bool {
+    forall|c: RecordView, h: Seq<RecordView>| in_domains(d, c, h) && inputs_int(fs, c, h) && !denies_view(p, c, h)
         ==> !#[trigger] denies_view(q, c, h)
 }
 
-pub open spec fn covers(d: DomainsView, p: Seq<RuleView>, rule: RuleView) -> bool {
-    forall|c: RecordView, h: Seq<RecordView>| in_domains(d, c, h) && #[trigger] rule_violated_view(rule, c, h)
-        ==> denies_view(p, c, h)
+pub open spec fn covers(fs: Set<FieldView>, d: DomainsView, p: Seq<RuleView>, rule: RuleView) -> bool {
+    forall|c: RecordView, h: Seq<RecordView>| in_domains(d, c, h) && inputs_int(fs, c, h)
+        && #[trigger] rule_violated_view(rule, c, h) ==> denies_view(p, c, h)
 }
 
-pub open spec fn never_denies(d: DomainsView, rule: RuleView) -> bool {
-    forall|c: RecordView, h: Seq<RecordView>| in_domains(d, c, h) ==> !#[trigger] rule_violated_view(rule, c, h)
+pub open spec fn never_denies(fs: Set<FieldView>, d: DomainsView, rule: RuleView) -> bool {
+    forall|c: RecordView, h: Seq<RecordView>| in_domains(d, c, h) && inputs_int(fs, c, h)
+        ==> !#[trigger] rule_violated_view(rule, c, h)
 }
 
-pub open spec fn always_denies(d: DomainsView, rule: RuleView) -> bool {
-    forall|c: RecordView, h: Seq<RecordView>| in_domains(d, c, h) && head_matches(rule.head, c)
+pub open spec fn always_denies(fs: Set<FieldView>, d: DomainsView, rule: RuleView) -> bool {
+    forall|c: RecordView, h: Seq<RecordView>| in_domains(d, c, h) && inputs_int(fs, c, h) && head_matches(rule.head, c)
         ==> #[trigger] rule_violated_view(rule, c, h)
 }
 
@@ -87,8 +99,8 @@ pub open spec fn forbid_all(head: HeadView) -> RuleView {
     RuleView { mode: RuleMode::Forbid, head, tail: RegexView::All }
 }
 
-pub open spec fn tails_included(d: DomainsView, head: HeadView, left: RegexView, right: RegexView) -> bool {
-    forall|c: RecordView, h: Seq<RecordView>| in_domains(d, c, h) && head_matches(head, c)
+pub open spec fn tails_included(fs: Set<FieldView>, d: DomainsView, head: HeadView, left: RegexView, right: RegexView) -> bool {
+    forall|c: RecordView, h: Seq<RecordView>| in_domains(d, c, h) && inputs_int(fs, c, h) && head_matches(head, c)
         && #[trigger] lang(left, head, c, h) ==> lang(right, head, c, h)
 }
 
@@ -238,15 +250,6 @@ pub open spec fn constants_at(constants: Seq<(FieldView, ValueView)>, k: FieldVi
     constants.filter(|p: (FieldView, ValueView)| p.0 == k).map_values(|p: (FieldView, ValueView)| p.1).to_set()
 }
 
-/// Every field of `fs` is present in `e` and holds an integer.
-pub open spec fn event_ints(fs: Set<FieldView>, e: RecordView) -> bool {
-    forall|k: FieldView| #[trigger] fs.contains(k) ==> e.contains_key(k) && e[k] is Int
-}
-
-pub open spec fn inputs_int(fs: Set<FieldView>, c: RecordView, h: Seq<RecordView>) -> bool {
-    event_ints(fs, c) && forall|i: int| 0 <= i < h.len() ==> #[trigger] event_ints(fs, h[i])
-}
-
 /// The integers within three of an integer value; empty for any other value.
 pub open spec fn near(v: ValueView) -> Set<ValueView> {
     match v {
@@ -280,38 +283,6 @@ pub open spec fn ordered_domains(d: DomainsView, known: KnownView, fs: Set<Field
 /// The known constants matching `ordered_domains`.
 pub open spec fn ordered_known(d: DomainsView, known: KnownView, fs: Set<FieldView>) -> KnownView {
     Map::new(known.dom(), |k: FieldView| if gets_points(d, fs, k) { int_points(known[k]) } else { known[k] })
-}
-
-/// `covers` over inputs holding an integer at every field of `fs`.
-pub open spec fn covers_typed(fs: Set<FieldView>, d: DomainsView, p: Seq<RuleView>, rule: RuleView) -> bool {
-    forall|c: RecordView, h: Seq<RecordView>| in_domains(d, c, h) && inputs_int(fs, c, h)
-        && #[trigger] rule_violated_view(rule, c, h) ==> denies_view(p, c, h)
-}
-
-/// `refines` over inputs holding an integer at every field of `fs`.
-pub open spec fn refines_typed(fs: Set<FieldView>, d: DomainsView, p: Seq<RuleView>, q: Seq<RuleView>) -> bool {
-    forall|c: RecordView, h: Seq<RecordView>| in_domains(d, c, h) && inputs_int(fs, c, h) && !denies_view(p, c, h)
-        ==> !#[trigger] denies_view(q, c, h)
-}
-
-/// `tails_included` over inputs holding an integer at every field of `fs`.
-pub open spec fn tails_included_typed(fs: Set<FieldView>, d: DomainsView, head: HeadView, left: RegexView, right: RegexView) -> bool {
-    forall|c: RecordView, h: Seq<RecordView>| in_domains(d, c, h) && inputs_int(fs, c, h) && head_matches(head, c)
-        && #[trigger] lang(left, head, c, h) ==> lang(right, head, c, h)
-}
-
-/// With no `>`-compared field the ordered domains and typed questions are the plain ones.
-pub proof fn lemma_unordered(d: DomainsView, known: KnownView)
-    requires d.dom().subset_of(known.dom()),
-    ensures ordered_domains(d, known, Set::empty()) == d, ordered_known(d, known, Set::empty()) == known,
-        forall|p: Seq<RuleView>, rule: RuleView| #[trigger] covers_typed(Set::empty(), d, p, rule) == covers(d, p, rule),
-        forall|p: Seq<RuleView>, q: Seq<RuleView>| #[trigger] refines_typed(Set::empty(), d, p, q) == refines(d, p, q),
-        forall|head: HeadView, left: RegexView, right: RegexView| #[trigger] tails_included_typed(Set::empty(), d, head, left, right)
-            == tails_included(d, head, left, right),
-{
-    assert(ordered_domains(d, known, Set::empty()) =~= d);
-    assert(ordered_known(d, known, Set::empty()) =~= known);
-    assert forall|c: RecordView, h: Seq<RecordView>| #[trigger] inputs_int(Set::empty(), c, h) by {}
 }
 
 } // verus!

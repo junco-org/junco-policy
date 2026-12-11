@@ -311,49 +311,6 @@ assert(class_sequence(axes[i])[p[i] as int] == class_sequence(axes[i])[q[i] as i
     }
 }
 
-pub(crate) proof fn lemma_field_class_injective(r: implementation::RegisterView, register: bool, constants: Set<nat>,
-    universe: Universe, a: Option<implementation::ClassView>, b: Option<implementation::ClassView>)
-    requires class_options(r, register, constants, universe).contains(a), class_options(r, register, constants, universe).contains(b),
-        forall|v: nat| constants.contains(v) ==> (a == Some(implementation::ClassView::Constant(v))) == (b == Some(implementation::ClassView::Constant(v))),
-        register ==> (a == Some(register_class(r))) == (b == Some(register_class(r))),
-    ensures a == b,
-{
-    lemma_class_options_members(r, register, constants, universe, a);
-    lemma_class_options_members(r, register, constants, universe, b);
-    let names = named_codes(r, register, constants, domain_view(universe));
-    assert forall|v: nat| names.contains(v) implies
-        (a == Some(implementation::ClassView::Constant(v))) == (b == Some(implementation::ClassView::Constant(v))) by {
-        match r { implementation::RegisterView::Equals(w) => {}, implementation::RegisterView::Differs(_) => {} }
-    }
-    if a != b {
-        match (a, b) {
-            (Some(implementation::ClassView::Constant(v)), _) => {
-                if names.contains(v) { assert(b == Some(implementation::ClassView::Constant(v))); }
-                else { match b {
-                    Some(implementation::ClassView::Constant(w)) => {
-                        if names.contains(w) { assert(a == Some(implementation::ClassView::Constant(w))); }
-                    },
-                    Some(implementation::ClassView::Register) => {
-                        assert(register && r is Differs);
-                        assert(b == Some(register_class(r)));
-                    },
-                    None => { assert(universe is None); },
-                } }
-            },
-            (_, Some(implementation::ClassView::Constant(w))) => {
-                if names.contains(w) { assert(a == Some(implementation::ClassView::Constant(w))); }
-                else { match a {
-                    Some(implementation::ClassView::Register) => { assert(register && r is Differs); },
-                    None => { assert(universe is None); }, _ => {},
-                } }
-            },
-            (Some(implementation::ClassView::Register), None) => { assert(register && r is Differs); },
-            (None, Some(implementation::ClassView::Register)) => { assert(register && r is Differs); },
-            _ => {},
-        }
-    }
-}
-
 pub(crate) proof fn lemma_letter_view_at(values: Seq<Letter>, index: int)
     requires 0 <= index < values.len(), ensures letter_views(values).contains(values[index]@), decreases values.len(),
 {

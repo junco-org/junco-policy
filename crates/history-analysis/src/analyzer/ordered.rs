@@ -10,8 +10,8 @@ use crate::spec::analyzer::AnalyzerView;
 use history_semantics::verify::refinement::semantics::lemma_int_points_member;
 #[cfg(verus_keep_ghost)]
 use history_semantics::verify::refinement::semantics::{
-    constants_known, lemma_covers_typed, lemma_denials_typed, lemma_ordered_instance,
-    lemma_refines_typed, lemma_tails_typed,
+    constants_known, lemma_covers_typed, lemma_ordered_instance, lemma_refines_typed,
+    lemma_tails_typed,
 };
 #[cfg(verus_keep_ghost)]
 use history_syntax::Ty;
@@ -28,8 +28,7 @@ use junco_core::spec::questions::{
 };
 #[cfg(verus_keep_ghost)]
 use junco_core::spec::questions::{
-    cex_has_instance, covers, covers_typed, denies_view, in_domains, inputs_int, refines,
-    refines_typed, tails_included, tails_included_typed,
+    cex_has_instance, covers, denies_view, in_domains, inputs_int, refines, tails_included,
 };
 #[cfg(verus_keep_ghost)]
 use junco_core::spec::semantics::rule_orders;
@@ -1384,16 +1383,31 @@ pub(crate) proof fn lemma_domains_int(a: PolicyAnalyzer, fs: Set<FieldView>)
 }
 
 /// Facts every ordered verdict needs about the transfer back to integer inputs.
-proof fn lemma_transfer(a: PolicyAnalyzer, o: AnalyzerView)
+pub(crate) proof fn lemma_transfer(a: PolicyAnalyzer, o: AnalyzerView)
     requires a.wf(), o == spec::ordered_view(a@, spec::policy_orders(a@.rules)),
     ensures o.rules == a@.rules,
         o.domains == junco_core::spec::questions::ordered_domains(a@.domains, a@.known, spec::policy_orders(a@.rules)),
         spec::policy_orders(a@.rules).subset_of(a@.known.dom()),
         forall|k: FieldView| #[trigger] spec::policy_orders(a@.rules).contains(k) ==> (domain_at(a@.domains, k) matches Some(vs)
             ==> forall|v: ValueView| #[trigger] vs.contains(v) ==> v is Int),
+        crate::verify::frontend::orders_declared(o, spec::policy_orders(a@.rules)),
+        spec::policy_orders(o.rules) == spec::policy_orders(a@.rules),
 {
+    let fs = spec::policy_orders(a@.rules);
     lemma_policy_ints(a);
-    lemma_domains_int(a, spec::policy_orders(a@.rules));
+    lemma_domains_int(a, fs);
+    assert forall|k: FieldView| #[trigger] fs.contains(k) implies
+        domain_at(o.domains, k) is Some && all_of_type(domain_at(o.domains, k)->Some_0, Ty::Int) by {
+        assert(o.domains.contains_key(k));
+        if gets_points(a@.domains, fs, k) {
+            assert forall|v: ValueView| #[trigger] int_points(a@.known[k]).contains(v) implies value_ty(v) == Ty::Int by {
+                lemma_int_points_member(a@.known[k], v);
+            }
+        } else {
+            let vs = domain_at(a@.domains, k)->Some_0;
+            assert forall|v: ValueView| #[trigger] vs.contains(v) implies value_ty(v) == Ty::Int by {}
+        }
+    }
 }
 
 /// Every id in range names a stored rule.
@@ -1409,14 +1423,16 @@ proof fn lemma_ids_rules(a: AnalyzerView, ids: Seq<nat>)
 pub(crate) proof fn lemma_covered_verdict(a: PolicyAnalyzer, o: AnalyzerView, rule: nat, by: Seq<nat>, v: InclusionView)
     requires a.wf(), o == spec::ordered_view(a@, spec::policy_orders(a@.rules)), spec::covered_spec(o, rule, by, v),
         rule < a@.rules.len(), forall|i: int| 0 <= i < by.len() ==> #[trigger] by[i] < a@.rules.len(),
-    ensures spec::covered_verdict(a@, rule, by, v),
+    ensures spec::covered_spec(a@, rule, by, v),
 {
     let fs = spec::policy_orders(a@.rules); let d = a@.domains; let known = a@.known;
     lemma_transfer(a, o);
+    crate::verify::frontend::lemma_orders_declared(o, fs);
     let p = spec::rules_of(a@, by); let r = a@.rules[rule as int];
     assert(spec::rules_of(o, by) == p);
     match v {
         InclusionView::Holds => {
+            assert(covers(Set::empty(), o.domains, p, r));
             lemma_ids_rules(a@, by);
             assert forall|i: int| 0 <= i < p.push(r).len() implies a@.rules.contains(#[trigger] p.push(r)[i]) by {
                 if i < p.len() { assert(p.push(r)[i] == p[i]); }
@@ -1426,48 +1442,11 @@ pub(crate) proof fn lemma_covered_verdict(a: PolicyAnalyzer, o: AnalyzerView, ru
         },
         InclusionView::Counterexample(cex) => {
             if cex_has_instance(o.domains, o.known, cex) {
-                assert(!covers(o.domains, p, r));
-                let (c, h) = choose|c: RecordView, h: Seq<RecordView>| in_domains(o.domains, c, h)
+                assert(!covers(fs, o.domains, p, r));
+                let (c, h) = choose|c: RecordView, h: Seq<RecordView>| in_domains(o.domains, c, h) && inputs_int(fs, c, h)
                     && #[trigger] rule_violated_view(r, c, h) && !denies_view(p, c, h);
                 lemma_ordered_instance(d, known, fs, c, h);
-                assert(!covers_typed(fs, d, p, r));
-            }
-        },
-        InclusionView::Exhausted => {},
-    }
-}
-
-pub(crate) proof fn lemma_redundant_verdict(a: PolicyAnalyzer, o: AnalyzerView, rule: nat, policy: Seq<nat>, v: InclusionView)
-    requires a.wf(), o == spec::ordered_view(a@, spec::policy_orders(a@.rules)), spec::redundant_spec(o, rule, policy, v),
-        rule < a@.rules.len(), forall|i: int| 0 <= i < policy.len() ==> #[trigger] policy[i] < a@.rules.len(),
-    ensures spec::redundant_verdict(a@, rule, policy, v),
-{
-    let fs = spec::policy_orders(a@.rules); let d = a@.domains; let known = a@.known;
-    lemma_transfer(a, o);
-    let rest = spec::without_rule(policy, rule);
-    assert forall|i: int| 0 <= i < rest.len() implies #[trigger] rest[i] < a@.rules.len() by {
-        assert(rest.contains(rest[i]));
-        crate::verify::policy_removal::lemma_without_rule_contains(policy, rule, rest[i]);
-    }
-    lemma_covered_verdict(a, o, rule, rest, v);
-    let pp = spec::rules_of(a@, policy); let qq = spec::rules_of(a@, rest);
-    assert(spec::rules_of(o, policy) == pp && spec::rules_of(o, rest) == qq);
-    match v {
-        InclusionView::Holds => {
-            lemma_ids_rules(a@, policy); lemma_ids_rules(a@, rest);
-            assert forall|i: int| 0 <= i < (pp + qq).len() implies a@.rules.contains(#[trigger] (pp + qq)[i]) by {
-                if i < pp.len() { assert((pp + qq)[i] == pp[i]); } else { assert((pp + qq)[i] == qq[i - pp.len()]); }
-            }
-            lemma_rules_known(a, fs, pp + qq);
-            lemma_denials_typed(d, known, fs, pp, qq);
-        },
-        InclusionView::Counterexample(cex) => {
-            if policy.contains(rule) && cex_has_instance(o.domains, o.known, cex) {
-                assert(!spec::removal_preserves_decisions(o, rule, policy));
-                let (c, h) = choose|c: RecordView, h: Seq<RecordView>| in_domains(o.domains, c, h)
-                    && #[trigger] denies_view(pp, c, h) != denies_view(qq, c, h);
-                lemma_ordered_instance(d, known, fs, c, h);
-                assert(!spec::removal_preserves_decisions_typed(fs, a@, rule, policy));
+                assert(!covers(fs, d, p, r));
             }
         },
         InclusionView::Exhausted => {},
@@ -1478,14 +1457,16 @@ pub(crate) proof fn lemma_strict_verdict(a: PolicyAnalyzer, o: AnalyzerView, p: 
     requires a.wf(), o == spec::ordered_view(a@, spec::policy_orders(a@.rules)), spec::at_least_as_strict_spec(o, p, q, v),
         forall|i: int| 0 <= i < p.len() ==> #[trigger] p[i] < a@.rules.len(),
         forall|i: int| 0 <= i < q.len() ==> #[trigger] q[i] < a@.rules.len(),
-    ensures spec::at_least_as_strict_verdict(a@, p, q, v),
+    ensures spec::at_least_as_strict_spec(a@, p, q, v),
 {
     let fs = spec::policy_orders(a@.rules); let d = a@.domains; let known = a@.known;
     lemma_transfer(a, o);
+    crate::verify::frontend::lemma_orders_declared(o, fs);
     let pp = spec::rules_of(a@, p); let qq = spec::rules_of(a@, q);
     assert(spec::rules_of(o, p) == pp && spec::rules_of(o, q) == qq);
     match v {
         InclusionView::Holds => {
+            assert(refines(Set::empty(), o.domains, pp, qq));
             lemma_ids_rules(a@, p); lemma_ids_rules(a@, q);
             assert forall|i: int| 0 <= i < (pp + qq).len() implies a@.rules.contains(#[trigger] (pp + qq)[i]) by {
                 if i < pp.len() { assert((pp + qq)[i] == pp[i]); } else { assert((pp + qq)[i] == qq[i - pp.len()]); }
@@ -1495,33 +1476,15 @@ pub(crate) proof fn lemma_strict_verdict(a: PolicyAnalyzer, o: AnalyzerView, p: 
         },
         InclusionView::Counterexample(cex) => {
             if cex_has_instance(o.domains, o.known, cex) {
-                assert(!refines(o.domains, pp, qq));
-                let (c, h) = choose|c: RecordView, h: Seq<RecordView>| in_domains(o.domains, c, h)
+                assert(!refines(fs, o.domains, pp, qq));
+                let (c, h) = choose|c: RecordView, h: Seq<RecordView>| in_domains(o.domains, c, h) && inputs_int(fs, c, h)
                     && !denies_view(pp, c, h) && #[trigger] denies_view(qq, c, h);
                 lemma_ordered_instance(d, known, fs, c, h);
-                assert(!refines_typed(fs, d, pp, qq));
+                assert(!refines(fs, d, pp, qq));
             }
         },
         InclusionView::Exhausted => {},
     }
-}
-
-/// With no `>`-compared field the ordered view and the typed questions are the plain ones.
-pub(crate) proof fn lemma_unordered_view(a: PolicyAnalyzer, fs: Set<FieldView>)
-    requires analyzer_state_wf(a), fs =~= Set::<FieldView>::empty(),
-    ensures spec::ordered_view(a@, fs) == a@,
-        forall|p: Seq<RuleView>, rule: RuleView| #[trigger] covers_typed(fs, a@.domains, p, rule) == covers(a@.domains, p, rule),
-        forall|p: Seq<RuleView>, q: Seq<RuleView>| #[trigger] refines_typed(fs, a@.domains, p, q) == refines(a@.domains, p, q),
-        forall|head: HeadView, left: RegexView, right: RegexView| #[trigger] tails_included_typed(fs, a@.domains, head, left, right)
-            == tails_included(a@.domains, head, left, right),
-        forall|rule: nat, policy: Seq<nat>| #[trigger] spec::removal_preserves_decisions_typed(fs, a@, rule, policy)
-            == spec::removal_preserves_decisions(a@, rule, policy),
-{
-    assert(fs == Set::<FieldView>::empty());
-    assert(a@.domains.dom().subset_of(a@.known.dom()));
-    junco_core::spec::questions::lemma_unordered(a@.domains, a@.known);
-    assert(spec::ordered_view(a@, fs) =~= a@);
-    assert forall|c: RecordView, h: Seq<RecordView>| #[trigger] inputs_int(fs, c, h) by {}
 }
 
 /// The fields a pair of tails compares with `>` are the orders of the two rules holding them.
@@ -1544,29 +1507,32 @@ pub(crate) proof fn lemma_tail_verdict(t: PolicyAnalyzer, a: AnalyzerView, o: An
     requires t.wf(), t@.rules == seq![RuleView { mode: RuleMode::Forbid, head, tail: left },
             RuleView { mode: RuleMode::Forbid, head, tail: right }],
         a.domains == t@.domains, a.known == t@.known,
-        o.domains == spec::ordered_view(t@, spec::policy_orders(t@.rules)).domains,
-        o.known == spec::ordered_view(t@, spec::policy_orders(t@.rules)).known,
+        o == spec::ordered_view(t@, spec::policy_orders(t@.rules)),
         spec::tail_included_spec(o, head, left, right, v),
-    ensures spec::tail_included_verdict(a, head, left, right, v),
+    ensures spec::tail_included_spec(a, head, left, right, v),
 {
     let fs = spec::tail_orders(left, right); let d = a.domains; let known = a.known;
     lemma_tail_orders(head, left, right);
-    lemma_transfer(t, spec::ordered_view(t@, fs));
+    lemma_transfer(t, o);
+    crate::verify::frontend::lemma_orders_declared(o, fs);
     let oa = spec::ordered_view(a, fs);
     assert(oa.domains == o.domains && oa.known == o.known);
-    assert(spec::tail_included_spec(oa, head, left, right, v) == spec::tail_included_spec(o, head, left, right, v));
     match v {
         InclusionView::Holds => {
+            assert(tails_included(Set::empty(), o.domains, head, left, right));
             lemma_rules_known(t, fs, t@.rules);
             lemma_tails_typed(d, known, fs, head, left, right);
         },
         InclusionView::Counterexample(cex) => {
+            let fails = spec::tail_fails(head, left, right);
+            assert(spec::undeclared_capacity(oa, cex) == spec::undeclared_capacity(o, cex));
+            assert(spec::counterexample_spec(oa, cex, fails) == spec::counterexample_spec(o, cex, fails));
             if cex_has_instance(o.domains, o.known, cex) {
-                assert(!tails_included(o.domains, head, left, right));
-                let (c, h) = choose|c: RecordView, h: Seq<RecordView>| in_domains(o.domains, c, h)
+                assert(!tails_included(fs, o.domains, head, left, right));
+                let (c, h) = choose|c: RecordView, h: Seq<RecordView>| in_domains(o.domains, c, h) && inputs_int(fs, c, h)
                     && head_matches(head, c) && #[trigger] lang(left, head, c, h) && !lang(right, head, c, h);
                 lemma_ordered_instance(d, known, fs, c, h);
-                assert(!tails_included_typed(fs, d, head, left, right));
+                assert(!tails_included(fs, d, head, left, right));
             }
         },
         InclusionView::Exhausted => {},

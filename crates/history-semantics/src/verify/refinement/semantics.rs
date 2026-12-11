@@ -2,9 +2,8 @@
 use history_syntax::RuleMode;
 use history_syntax::spec::records::*;
 use junco_core::spec::questions::{
-    DomainsView, KnownView, covers, covers_typed, denies_view, domain_at, event_in, event_ints,
-    gets_points, in_domain, in_domains, inputs_int, int_points, near, ordered_domains, refines,
-    refines_typed, tails_included, tails_included_typed,
+    DomainsView, KnownView, covers, denies_view, domain_at, event_in, event_ints, gets_points,
+    in_domain, in_domains, inputs_int, int_points, near, ordered_domains, refines, tails_included,
 };
 use junco_core::spec::semantics::*;
 use junco_core::verify::{dsl, encoding as enc};
@@ -15,16 +14,16 @@ broadcast use vstd::seq::group_seq_lemmas;
 
 /// `P ⊑ Q` iff `P` covers every rule of `Q` (appendix `app:policy-reduction`).
 pub open spec fn stmt_refines_iff_covers() -> bool {
-    forall|domains: DomainsView, p: Seq<RuleView>, q: Seq<RuleView>|
-        #[trigger] refines(domains, p, q) <==> forall|i: int| 0 <= i < q.len() ==> covers(domains, p, #[trigger] q[i])
+    forall|fs: Set<FieldView>, domains: DomainsView, p: Seq<RuleView>, q: Seq<RuleView>|
+        #[trigger] refines(fs, domains, p, q) <==> forall|i: int| 0 <= i < q.len() ==> covers(fs, domains, p, #[trigger] q[i])
 }
 
 /// Removing a covered rule changes no decision (appendix `app:policy-reduction`): with `others` the policy
 /// without the rule, the two policies deny the same pairs iff `others` covers the rule.
 pub open spec fn stmt_redundant_iff_covered() -> bool {
-    forall|domains: DomainsView, others: Seq<RuleView>, rule: RuleView|
-        #[trigger] covers(domains, others, rule) <==> forall|c: RecordView, h: Seq<RecordView>|
-            in_domains(domains, c, h)
+    forall|fs: Set<FieldView>, domains: DomainsView, others: Seq<RuleView>, rule: RuleView|
+        #[trigger] covers(fs, domains, others, rule) <==> forall|c: RecordView, h: Seq<RecordView>|
+            in_domains(domains, c, h) && inputs_int(fs, c, h)
                 ==> (#[trigger] denies_view(others.push(rule), c, h) == denies_view(others, c, h))
 }
 
@@ -58,26 +57,26 @@ pub proof fn lemma_policy_denies_push(
 pub proof fn theorem_refines_iff_covers()
     ensures stmt_refines_iff_covers(),
 {
-    assert forall|domains: DomainsView, p: Seq<RuleView>, q: Seq<RuleView>|
-        #[trigger] refines(domains, p, q) <==> forall|i: int| 0 <= i < q.len() ==> covers(domains, p, #[trigger] q[i])
+    assert forall|fs: Set<FieldView>, domains: DomainsView, p: Seq<RuleView>, q: Seq<RuleView>|
+        #[trigger] refines(fs, domains, p, q) <==> forall|i: int| 0 <= i < q.len() ==> covers(fs, domains, p, #[trigger] q[i])
     by {
-        if refines(domains, p, q) {
-            assert forall|i: int| 0 <= i < q.len() implies covers(domains, p, #[trigger] q[i]) by {
+        if refines(fs, domains, p, q) {
+            assert forall|i: int| 0 <= i < q.len() implies covers(fs, domains, p, #[trigger] q[i]) by {
                 assert forall|c: RecordView, h: Seq<RecordView>|
-                    in_domains(domains, c, h) && #[trigger] rule_violated_view(q[i], c, h)
+                    in_domains(domains, c, h) && inputs_int(fs, c, h) && #[trigger] rule_violated_view(q[i], c, h)
                     implies denies_view(p, c, h) by {
                     assert(denies_view(q, c, h));
                     assert(denies_view(q, c, h));
                 }
             }
         }
-        if forall|i: int| 0 <= i < q.len() ==> covers(domains, p, #[trigger] q[i]) {
+        if forall|i: int| 0 <= i < q.len() ==> covers(fs, domains, p, #[trigger] q[i]) {
             assert forall|c: RecordView, h: Seq<RecordView>|
-                in_domains(domains, c, h) && !denies_view(p, c, h)
+                in_domains(domains, c, h) && inputs_int(fs, c, h) && !denies_view(p, c, h)
                 implies !#[trigger] denies_view(q, c, h) by {
                 if denies_view(q, c, h) {
                     let i = choose|i: int| 0 <= i < q.len() && #[trigger] rule_violated_view(q[i], c, h);
-                    assert(covers(domains, p, q[i]));
+                    assert(covers(fs, domains, p, q[i]));
                 }
             }
         }
@@ -87,25 +86,25 @@ pub proof fn theorem_refines_iff_covers()
 pub proof fn theorem_redundant_iff_covered()
     ensures stmt_redundant_iff_covered(),
 {
-    assert forall|domains: DomainsView, others: Seq<RuleView>, rule: RuleView|
-        #[trigger] covers(domains, others, rule) <==> forall|c: RecordView, h: Seq<RecordView>|
-            in_domains(domains, c, h)
+    assert forall|fs: Set<FieldView>, domains: DomainsView, others: Seq<RuleView>, rule: RuleView|
+        #[trigger] covers(fs, domains, others, rule) <==> forall|c: RecordView, h: Seq<RecordView>|
+            in_domains(domains, c, h) && inputs_int(fs, c, h)
                 ==> (#[trigger] denies_view(others.push(rule), c, h) == denies_view(others, c, h))
     by {
-        if covers(domains, others, rule) {
+        if covers(fs, domains, others, rule) {
             assert forall|c: RecordView, h: Seq<RecordView>|
-                in_domains(domains, c, h)
+                in_domains(domains, c, h) && inputs_int(fs, c, h)
                 implies (#[trigger] denies_view(others.push(rule), c, h)
                     == denies_view(others, c, h)) by {
                 lemma_policy_denies_push(others, rule, c, h);
             }
         }
         if forall|c: RecordView, h: Seq<RecordView>|
-            in_domains(domains, c, h)
+            in_domains(domains, c, h) && inputs_int(fs, c, h)
                 ==> (#[trigger] denies_view(others.push(rule), c, h) == denies_view(others, c, h))
         {
             assert forall|c: RecordView, h: Seq<RecordView>|
-                in_domains(domains, c, h) && #[trigger] rule_violated_view(rule, c, h)
+                in_domains(domains, c, h) && inputs_int(fs, c, h) && #[trigger] rule_violated_view(rule, c, h)
                 implies denies_view(others, c, h) by {
                 lemma_policy_denies_push(others, rule, c, h);
                 assert(denies_view(others.push(rule), c, h) == denies_view(others, c, h));
@@ -676,8 +675,8 @@ proof fn lemma_denies_slice(rules: Seq<RuleView>, start: int, p: Seq<RuleView>, 
 }
 
 pub proof fn lemma_covers_typed(d: DomainsView, known: KnownView, fs: Set<FieldView>, p: Seq<RuleView>, r: RuleView)
-    requires covers(ordered_domains(d, known, fs), p, r), fs.subset_of(known.dom()), constants_known(known, fs, p.push(r)),
-    ensures covers_typed(fs, d, p, r),
+    requires covers(Set::empty(), ordered_domains(d, known, fs), p, r), fs.subset_of(known.dom()), constants_known(known, fs, p.push(r)),
+    ensures covers(fs, d, p, r),
 {
     let rules = p.push(r);
     assert forall|c: RecordView, h: Seq<RecordView>| in_domains(d, c, h) && inputs_int(fs, c, h)
@@ -690,8 +689,8 @@ pub proof fn lemma_covers_typed(d: DomainsView, known: KnownView, fs: Set<FieldV
 }
 
 pub proof fn lemma_refines_typed(d: DomainsView, known: KnownView, fs: Set<FieldView>, p: Seq<RuleView>, q: Seq<RuleView>)
-    requires refines(ordered_domains(d, known, fs), p, q), fs.subset_of(known.dom()), constants_known(known, fs, p + q),
-    ensures refines_typed(fs, d, p, q),
+    requires refines(Set::empty(), ordered_domains(d, known, fs), p, q), fs.subset_of(known.dom()), constants_known(known, fs, p + q),
+    ensures refines(fs, d, p, q),
 {
     assert forall|c: RecordView, h: Seq<RecordView>| in_domains(d, c, h) && inputs_int(fs, c, h) && !denies_view(p, c, h)
         implies !#[trigger] denies_view(q, c, h) by {
@@ -703,10 +702,10 @@ pub proof fn lemma_refines_typed(d: DomainsView, known: KnownView, fs: Set<Field
 
 pub proof fn lemma_tails_typed(d: DomainsView, known: KnownView, fs: Set<FieldView>, head: HeadView, left: RegexView,
     right: RegexView)
-    requires tails_included(ordered_domains(d, known, fs), head, left, right), fs.subset_of(known.dom()),
+    requires tails_included(Set::empty(), ordered_domains(d, known, fs), head, left, right), fs.subset_of(known.dom()),
         constants_known(known, fs, seq![RuleView { mode: RuleMode::Forbid, head, tail: left },
             RuleView { mode: RuleMode::Forbid, head, tail: right }]),
-    ensures tails_included_typed(fs, d, head, left, right),
+    ensures tails_included(fs, d, head, left, right),
 {
     let rules = seq![RuleView { mode: RuleMode::Forbid, head, tail: left }, RuleView { mode: RuleMode::Forbid, head, tail: right }];
     assert forall|c: RecordView, h: Seq<RecordView>| in_domains(d, c, h) && inputs_int(fs, c, h) && head_matches(head, c)
@@ -714,22 +713,6 @@ pub proof fn lemma_tails_typed(d: DomainsView, known: KnownView, fs: Set<FieldVi
         let (c2, h2) = theorem_order_collapse(d, known, fs, rules, c, h);
         assert(rule_violated_view(rules[0], c2, h2) == rule_violated_view(rules[0], c, h));
         assert(rule_violated_view(rules[1], c2, h2) == rule_violated_view(rules[1], c, h));
-    }
-}
-
-pub proof fn lemma_denials_typed(d: DomainsView, known: KnownView, fs: Set<FieldView>, p: Seq<RuleView>, q: Seq<RuleView>)
-    requires forall|c: RecordView, h: Seq<RecordView>| in_domains(ordered_domains(d, known, fs), c, h)
-            ==> #[trigger] denies_view(p, c, h) == denies_view(q, c, h),
-        fs.subset_of(known.dom()), constants_known(known, fs, p + q),
-    ensures forall|c: RecordView, h: Seq<RecordView>| in_domains(d, c, h) && inputs_int(fs, c, h)
-        ==> #[trigger] denies_view(p, c, h) == denies_view(q, c, h),
-{
-    assert forall|c: RecordView, h: Seq<RecordView>| in_domains(d, c, h) && inputs_int(fs, c, h)
-        implies #[trigger] denies_view(p, c, h) == denies_view(q, c, h) by {
-        let (c2, h2) = theorem_order_collapse(d, known, fs, p + q, c, h);
-        lemma_denies_slice(p + q, 0, p, c, h, c2, h2);
-        lemma_denies_slice(p + q, p.len() as int, q, c, h, c2, h2);
-        assert(denies_view(p, c2, h2) == denies_view(q, c2, h2));
     }
 }
 

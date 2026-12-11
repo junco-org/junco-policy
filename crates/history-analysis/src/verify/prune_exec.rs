@@ -357,18 +357,6 @@ pub(crate) open spec fn antichain_wf(a: Antichain, g: model::Graph, table: Const
         ==> #[trigger] indexed_entry(g,table,key,groups(a.groups)[key][i],nodes)
 }
 
-pub(crate) proof fn lemma_antichain_valid(a: Antichain,g: model::Graph,table: ConstraintTable,
-    nodes: Seq<search::Node>)
-    requires antichain_wf(a,g,table,nodes),
-    ensures entries_valid(a,g,table),
-{
-    assert forall|key: Parts,i: int| #![trigger groups(a.groups)[key][i]]
-        groups(a.groups).dom().contains(key) && 0 <= i < groups(a.groups)[key].len()
-        implies valid_entry(g,table,key,groups(a.groups)[key][i]) by {
-        assert(indexed_entry(g,table,key,groups(a.groups)[key][i],nodes));
-    }
-}
-
 pub(crate) open spec fn entry_subsumes(a: Antichain,g: model::Graph,table: ConstraintTable,
     constraint: implementation::ConstraintView,d: Decomposition,key: Parts,i: int) -> bool {
     groups(a.groups).dom().contains(key) && 0 <= i < groups(a.groups)[key].len()
@@ -458,14 +446,6 @@ pub(crate) proof fn lemma_lifted_frame(a: model::Graph,b: model::Graph,ids: Seq<
     assert(lifted(a,ids) =~= lifted(b,ids));
 }
 
-pub(crate) proof fn lemma_decomposition_frame(a: model::Graph,b: model::Graph,
-    q: Regex<model::Test>,d: Decomposition)
-    requires model::tables_wf(a),model::tables_extend(a,b),decomposition_of(a,q,d),
-    ensures decomposition_of(b,q,d),
-{
-    lemma_lifted_frame(a,b,d.parts.view()); lemma_lifted_frame(a,b,d.pieces.view());
-}
-
 pub(crate) proof fn lemma_antichain_frame(chain: Antichain,a: model::Graph,b: model::Graph,
     before: ConstraintTable,after: ConstraintTable,nodes: Seq<search::Node>)
     requires model::tables_wf(a),model::tables_extend(a,b),before@.is_prefix_of(after@),
@@ -483,15 +463,5 @@ pub(crate) proof fn lemma_antichain_frame(chain: Antichain,a: model::Graph,b: mo
         assert(entry_matches(b,after,key,entry,nodes[k].item));
         assert(indexed_entry(b,after,key,entry,nodes));
     }
-}
-
-pub(crate) proof fn lemma_checks_discard(domains: encoding::NDomains,nodes: Seq<search::Node>,
-    item: search::Item,depth: nat)
-    requires paper::dead(semantic_le(),item.state) || exists|k: int| 0 <= k < nodes.len()
-        && nodes[k].depth <= depth && paper::dominated(domains,semantic_le(),item,nodes[k].item),
-    ensures search::may_discard(domains,nodes,item,depth),
-{
-    paper::theorem_checks_discard();
-    assert(paper::sim_sound(semantic_le()));
 }
 }

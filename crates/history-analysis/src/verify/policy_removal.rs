@@ -3,14 +3,14 @@
 //! the coverage-query interpretation.
 
 use crate::spec::analyzer::{
-    AnalyzerView, covered_spec, redundant_spec, removal_fails, removal_preserves_decisions,
-    rules_of, uncovered, without_rule,
+    AnalyzerView, covered_spec, ordered_view, policy_orders, redundant_spec, removal_fails,
+    removal_preserves_decisions, rules_of, uncovered, without_rule,
 };
 use history_semantics::verify::refinement::semantics;
-use history_syntax::spec::records::RecordView;
+use history_syntax::spec::records::{FieldView, RecordView};
 use junco_core::spec::questions::{
-    CexView, FreshChoice, InclusionView, admissible, cex_has_instance, covers, denies_view,
-    every_instance, in_domains, instantiates,
+    FreshChoice, InclusionView, admissible, cex_has_instance, covers, denies_view,
+    every_instance, in_domains, inputs_int, instantiates,
 };
 use junco_core::spec::semantics::rule_violated_view;
 use vstd::prelude::*;
@@ -89,27 +89,27 @@ pub proof fn lemma_policy_denies_removal_push(a: AnalyzerView, rule: nat,
 }
 
 /// Instantiate the append-shaped redundancy theorem for arbitrary order/duplicates.
-pub proof fn lemma_removal_iff_covered(a: AnalyzerView, rule: nat, policy: Seq<nat>)
+pub proof fn lemma_removal_iff_covered(fs: Set<FieldView>, a: AnalyzerView, rule: nat, policy: Seq<nat>)
     requires rule < a.rules.len(), policy.contains(rule),
         forall|i: int| 0 <= i < policy.len() ==> #[trigger] policy[i] < a.rules.len(),
-    ensures covers(a.domains, rules_of(a, without_rule(policy, rule)), a.rules[rule as int])
-        == removal_preserves_decisions(a, rule, policy),
+    ensures covers(fs, a.domains, rules_of(a, without_rule(policy, rule)), a.rules[rule as int])
+        == removal_preserves_decisions(fs, a, rule, policy),
 {
     let others = rules_of(a, without_rule(policy, rule));
     let r = a.rules[rule as int];
     semantics::theorem_redundant_iff_covered();
-    assert(covers(a.domains, others, r) <==> forall|c: RecordView, h: Seq<RecordView>|
-        in_domains(a.domains, c, h)
+    assert(covers(fs, a.domains, others, r) <==> forall|c: RecordView, h: Seq<RecordView>|
+        in_domains(a.domains, c, h) && inputs_int(fs, c, h)
             ==> (#[trigger] denies_view(others.push(r), c, h) == denies_view(others, c, h)));
-    if covers(a.domains, others, r) {
-        assert forall|c: RecordView, h: Seq<RecordView>| in_domains(a.domains, c, h)
+    if covers(fs, a.domains, others, r) {
+        assert forall|c: RecordView, h: Seq<RecordView>| in_domains(a.domains, c, h) && inputs_int(fs, c, h)
             implies (#[trigger] denies_view(rules_of(a, policy), c, h)
                 == denies_view(others, c, h)) by {
             lemma_policy_denies_removal_push(a, rule, policy, c, h);
         }
     }
-    if removal_preserves_decisions(a, rule, policy) {
-        assert forall|c: RecordView, h: Seq<RecordView>| in_domains(a.domains, c, h)
+    if removal_preserves_decisions(fs, a, rule, policy) {
+        assert forall|c: RecordView, h: Seq<RecordView>| in_domains(a.domains, c, h) && inputs_int(fs, c, h)
             implies (#[trigger] denies_view(others.push(r), c, h)
                 == denies_view(others, c, h)) by {
             lemma_policy_denies_removal_push(a, rule, policy, c, h);
@@ -125,14 +125,16 @@ pub proof fn lemma_redundant_decisions(a: AnalyzerView, rule: nat,
         covered_spec(a, rule, without_rule(policy, rule), v),
     ensures redundant_spec(a, rule, policy, v),
 {
+    let fs = policy_orders(a.rules);
+    let o = ordered_view(a, fs);
     let p = rules_of(a, without_rule(policy, rule));
     let r = a.rules[rule as int];
     match v {
         InclusionView::Holds => {
             if policy.contains(rule) {
-                lemma_removal_iff_covered(a, rule, policy);
+                lemma_removal_iff_covered(fs, a, rule, policy);
             } else {
-                assert forall|c: RecordView, h: Seq<RecordView>| in_domains(a.domains, c, h)
+                assert forall|c: RecordView, h: Seq<RecordView>| in_domains(a.domains, c, h) && inputs_int(fs, c, h)
                     implies (#[trigger] denies_view(rules_of(a, policy), c, h)
                         == denies_view(p, c, h)) by {
                     lemma_policy_denies_without_rule(a, rule, policy, c, h);
@@ -142,32 +144,17 @@ pub proof fn lemma_redundant_decisions(a: AnalyzerView, rule: nat,
         InclusionView::Counterexample(cex) => {
             if policy.contains(rule) {
                 assert forall|f: FreshChoice, c: RecordView, h: Seq<RecordView>|
-                    admissible(a.domains, a.known, cex, f) && #[trigger] instantiates(cex, f, c, h)
-                    implies in_domains(a.domains, c, h) && removal_fails(a, rule, policy)(c, h) by {
+                    admissible(o.domains, o.known, cex, f) && #[trigger] instantiates(cex, f, c, h)
+                    implies in_domains(o.domains, c, h) && removal_fails(a, rule, policy)(c, h) by {
                     assert(uncovered(p, r)(c, h));
                     lemma_policy_denies_without_rule(a, rule, policy, c, h);
                 }
-                if cex_has_instance(a.domains, a.known, cex) {
-                    let (f, c, h) = choose|f: FreshChoice, c: RecordView, h: Seq<RecordView>|
-                        admissible(a.domains, a.known, cex, f) && #[trigger] instantiates(cex, f, c, h);
-                    assert(in_domains(a.domains, c, h) && removal_fails(a, rule, policy)(c, h));
-                    assert(!removal_preserves_decisions(a, rule, policy));
+                if cex_has_instance(o.domains, o.known, cex) {
+                    lemma_removal_iff_covered(fs, a, rule, policy);
                 }
             }
         },
         InclusionView::Exhausted => {},
     }
-}
-
-/// A realizable coverage counterexample explicitly witnesses that removal changes a decision.
-pub proof fn lemma_redundant_counterexample_refutes(a: AnalyzerView, rule: nat,
-    policy: Seq<nat>, cex: CexView)
-    requires rule < a.rules.len(), policy.contains(rule),
-        forall|i: int| 0 <= i < policy.len() ==> #[trigger] policy[i] < a.rules.len(),
-        covered_spec(a, rule, without_rule(policy, rule), InclusionView::Counterexample(cex)),
-        cex_has_instance(a.domains, a.known, cex),
-    ensures !removal_preserves_decisions(a, rule, policy),
-{
-    lemma_redundant_decisions(a, rule, policy, InclusionView::Counterexample(cex));
 }
 }
