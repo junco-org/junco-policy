@@ -247,14 +247,14 @@ pub(crate) fn validator_require_empty_then_forbid_all_client<M>(
 ) -> (result: Result<(Validator, Decision<M>), CompileError>)
     requires books::store_wf(*store), dsl::head_matches(head@, request.event@), second_head == head,
     ensures result matches Ok((state, decision)) ==> state.wf()
-        && state@.rules == dsl::rule_views(seq![Rule { mode: RuleMode::Require, head: head, tail: RegexExpr::Empty }, Rule { mode: RuleMode::Forbid, head: second_head, tail: RegexExpr::All }])
+        && state@.rules == dsl::rule_views(seq![Rule { mode: RuleMode::Require, head: head, tail: RegexExpr::Empty, last: None }, Rule { mode: RuleMode::Forbid, head: second_head, tail: RegexExpr::All, last: None }])
         && state@.history == Seq::empty()
         && dsl::least_violation(state@.rules, request.event, state@.history, 0)
         && decision is Denied && (decision matches Decision::Denied(denial) ==> denial.mode == RuleMode::Require && denial.event == request.event),
 {
     let mut rules = Vec::new();
-    rules.push(Rule { mode: RuleMode::Require, head: head, tail: RegexExpr::Empty });
-    rules.push(Rule { mode: RuleMode::Forbid, head: second_head, tail: RegexExpr::All });
+    rules.push(Rule { mode: RuleMode::Require, head: head, tail: RegexExpr::Empty, last: None });
+    rules.push(Rule { mode: RuleMode::Forbid, head: second_head, tail: RegexExpr::All, last: None });
     let ghost sources = rules@;
     let mut state = validator_from_rules_client(store, rules)?;
     let ghost before = state;
@@ -272,14 +272,14 @@ pub(crate) fn validator_forbid_all_then_require_empty_client<M>(
 ) -> (result: Result<(Validator, Decision<M>), CompileError>)
     requires books::store_wf(*store), dsl::head_matches(head@, request.event@), second_head == head,
     ensures result matches Ok((state, decision)) ==> state.wf()
-        && state@.rules == dsl::rule_views(seq![Rule { mode: RuleMode::Forbid, head: head, tail: RegexExpr::All }, Rule { mode: RuleMode::Require, head: second_head, tail: RegexExpr::Empty }])
+        && state@.rules == dsl::rule_views(seq![Rule { mode: RuleMode::Forbid, head: head, tail: RegexExpr::All, last: None }, Rule { mode: RuleMode::Require, head: second_head, tail: RegexExpr::Empty, last: None }])
         && state@.history == Seq::empty()
         && dsl::least_violation(state@.rules, request.event, state@.history, 0)
         && decision is Denied && (decision matches Decision::Denied(denial) ==> denial.mode == RuleMode::Forbid && denial.event == request.event),
 {
     let mut rules = Vec::new();
-    rules.push(Rule { mode: RuleMode::Forbid, head: head, tail: RegexExpr::All });
-    rules.push(Rule { mode: RuleMode::Require, head: second_head, tail: RegexExpr::Empty });
+    rules.push(Rule { mode: RuleMode::Forbid, head: head, tail: RegexExpr::All, last: None });
+    rules.push(Rule { mode: RuleMode::Require, head: second_head, tail: RegexExpr::Empty, last: None });
     let ghost sources = rules@;
     let mut state = validator_from_rules_client(store, rules)?;
     let ghost before = state;
@@ -317,13 +317,13 @@ pub(crate) fn validator_require_all_and_forbid_empty_client<M>(
 ) -> (result: Result<(Validator, Decision<M>), CompileError>)
     requires books::store_wf(*store), dsl::head_matches(head@, request.event@), second_head == head,
     ensures result matches Ok((state, decision)) ==> state.wf()
-        && state@.rules == dsl::rule_views(seq![Rule { mode: RuleMode::Require, head: head, tail: RegexExpr::All }, Rule { mode: RuleMode::Forbid, head: second_head, tail: RegexExpr::Empty }])
+        && state@.rules == dsl::rule_views(seq![Rule { mode: RuleMode::Require, head: head, tail: RegexExpr::All, last: None }, Rule { mode: RuleMode::Forbid, head: second_head, tail: RegexExpr::Empty, last: None }])
         && state@.history.len() == 1 && state@.history[0].field_seq() == request.event.field_seq()
         && decision is Grant && (decision matches Decision::Grant(grant) ==> grant.event == request.event && grant.metadata == request.metadata),
 {
     let mut rules = Vec::new();
-    rules.push(Rule { mode: RuleMode::Require, head: head, tail: RegexExpr::All });
-    rules.push(Rule { mode: RuleMode::Forbid, head: second_head, tail: RegexExpr::Empty });
+    rules.push(Rule { mode: RuleMode::Require, head: head, tail: RegexExpr::All, last: None });
+    rules.push(Rule { mode: RuleMode::Forbid, head: second_head, tail: RegexExpr::Empty, last: None });
     let ghost sources = rules@;
     let mut state = validator_from_rules_client(store, rules)?;
     let ghost before = state;
@@ -343,12 +343,12 @@ pub(crate) fn validator_head_mismatch_client<M>(
 ) -> (result: Result<(Validator, Decision<M>), CompileError>)
     requires books::store_wf(*store), !dsl::head_matches(head@, request.event@),
     ensures result matches Ok((state, decision)) ==> state.wf()
-        && state@.rules == dsl::rule_views(seq![Rule { mode: RuleMode::Require, head: head, tail: RegexExpr::Empty }])
+        && state@.rules == dsl::rule_views(seq![Rule { mode: RuleMode::Require, head: head, tail: RegexExpr::Empty, last: None }])
         && state@.history.len() == 1 && state@.history[0].field_seq() == request.event.field_seq()
         && decision is Grant && (decision matches Decision::Grant(grant) ==> grant.event == request.event && grant.metadata == request.metadata),
 {
     let mut rules = Vec::new();
-    rules.push(Rule { mode: RuleMode::Require, head: head, tail: RegexExpr::Empty });
+    rules.push(Rule { mode: RuleMode::Require, head: head, tail: RegexExpr::Empty, last: None });
     let ghost sources = rules@;
     let mut state = validator_from_rules_client(store, rules)?;
     let ghost before = state;
@@ -399,7 +399,7 @@ proof fn lemma_granted<M>(before: crate::spec::monitor::ValidatorView, after: cr
 pub(crate) fn compiled_policy_require_empty_then_forbid_all_client<C, F: FnOnce() -> C>(
     store: Arc<Store>, rules: Vec<PolicyRule<C>>, history: &History, candidate: &Record, context: F, head: Ghost<Head>, second_head: Ghost<Head>,
 ) -> (result: Result<(CompiledPolicy<C>, PolicyDecision), CompileError>)
-    requires books::store_wf(*store), raw::history_wf(*history), rules@.map(|i: int, item: PolicyRule<C>| policy_rule_source(item)) == seq![Rule { mode: RuleMode::Require, head: head@, tail: RegexExpr::Empty }, Rule { mode: RuleMode::Forbid, head: second_head@, tail: RegexExpr::All }], dsl::head_matches(head@@, candidate@), second_head@ == head@,
+    requires books::store_wf(*store), raw::history_wf(*history), rules@.map(|i: int, item: PolicyRule<C>| policy_rule_source(item)) == seq![Rule { mode: RuleMode::Require, head: head@, tail: RegexExpr::Empty, last: None }, Rule { mode: RuleMode::Forbid, head: second_head@, tail: RegexExpr::All, last: None }], dsl::head_matches(head@@, candidate@), second_head@ == head@,
         call_requires(context, ()),
     ensures result matches Ok((state, decision)) ==> policy::policy_wf(state)
         && policy::policy_sources(state) == rules@.map(|i: int, item: PolicyRule<C>| policy_rule_source(item))
@@ -430,7 +430,7 @@ pub(crate) fn compiled_policy_require_empty_then_forbid_all_client<C, F: FnOnce(
 pub(crate) fn compiled_policy_forbid_all_then_require_empty_client<C, F: FnOnce() -> C>(
     store: Arc<Store>, rules: Vec<PolicyRule<C>>, history: &History, candidate: &Record, context: F, head: Ghost<Head>, second_head: Ghost<Head>,
 ) -> (result: Result<(CompiledPolicy<C>, PolicyDecision), CompileError>)
-    requires books::store_wf(*store), raw::history_wf(*history), rules@.map(|i: int, item: PolicyRule<C>| policy_rule_source(item)) == seq![Rule { mode: RuleMode::Forbid, head: head@, tail: RegexExpr::All }, Rule { mode: RuleMode::Require, head: second_head@, tail: RegexExpr::Empty }], dsl::head_matches(head@@, candidate@), second_head@ == head@,
+    requires books::store_wf(*store), raw::history_wf(*history), rules@.map(|i: int, item: PolicyRule<C>| policy_rule_source(item)) == seq![Rule { mode: RuleMode::Forbid, head: head@, tail: RegexExpr::All, last: None }, Rule { mode: RuleMode::Require, head: second_head@, tail: RegexExpr::Empty, last: None }], dsl::head_matches(head@@, candidate@), second_head@ == head@,
         call_requires(context, ()),
     ensures result matches Ok((state, decision)) ==> policy::policy_wf(state)
         && policy::policy_sources(state) == rules@.map(|i: int, item: PolicyRule<C>| policy_rule_source(item))
@@ -461,7 +461,7 @@ pub(crate) fn compiled_policy_forbid_all_then_require_empty_client<C, F: FnOnce(
 pub(crate) fn compiled_policy_require_all_and_forbid_empty_client<C, F: FnOnce() -> C>(
     store: Arc<Store>, rules: Vec<PolicyRule<C>>, history: &History, candidate: &Record, context: F, head: Ghost<Head>, second_head: Ghost<Head>,
 ) -> (result: Result<(CompiledPolicy<C>, PolicyDecision), CompileError>)
-    requires books::store_wf(*store), raw::history_wf(*history), rules@.map(|i: int, item: PolicyRule<C>| policy_rule_source(item)) == seq![Rule { mode: RuleMode::Require, head: head@, tail: RegexExpr::All }, Rule { mode: RuleMode::Forbid, head: second_head@, tail: RegexExpr::Empty }], dsl::head_matches(head@@, candidate@), second_head@ == head@,
+    requires books::store_wf(*store), raw::history_wf(*history), rules@.map(|i: int, item: PolicyRule<C>| policy_rule_source(item)) == seq![Rule { mode: RuleMode::Require, head: head@, tail: RegexExpr::All, last: None }, Rule { mode: RuleMode::Forbid, head: second_head@, tail: RegexExpr::Empty, last: None }], dsl::head_matches(head@@, candidate@), second_head@ == head@,
         call_requires(context, ()),
     ensures result matches Ok((state, decision)) ==> policy::policy_wf(state)
         && policy::policy_sources(state) == rules@.map(|i: int, item: PolicyRule<C>| policy_rule_source(item))
@@ -481,7 +481,7 @@ pub(crate) fn compiled_policy_require_all_and_forbid_empty_client<C, F: FnOnce()
 pub(crate) fn compiled_policy_head_mismatch_client<C, F: FnOnce() -> C>(
     store: Arc<Store>, rules: Vec<PolicyRule<C>>, history: &History, candidate: &Record, context: F, head: Ghost<Head>,
 ) -> (result: Result<(CompiledPolicy<C>, PolicyDecision), CompileError>)
-    requires books::store_wf(*store), raw::history_wf(*history), rules@.map(|i: int, item: PolicyRule<C>| policy_rule_source(item)) == seq![Rule { mode: RuleMode::Require, head: head@, tail: RegexExpr::Empty }], !dsl::head_matches(head@@, candidate@),
+    requires books::store_wf(*store), raw::history_wf(*history), rules@.map(|i: int, item: PolicyRule<C>| policy_rule_source(item)) == seq![Rule { mode: RuleMode::Require, head: head@, tail: RegexExpr::Empty, last: None }], !dsl::head_matches(head@@, candidate@),
         call_requires(context, ()),
     ensures result matches Ok((state, decision)) ==> policy::policy_wf(state)
         && policy::policy_sources(state) == rules@.map(|i: int, item: PolicyRule<C>| policy_rule_source(item))

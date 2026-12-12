@@ -386,6 +386,68 @@ fn integer_thresholds_order_inclusion() {
     assert_ne!(analyzer.covered(wide, &[narrow]).unwrap(), Inclusion::Holds);
 }
 
+/// A `>` on a field in any rule of the analyzer restricts every policy verdict to inputs holding
+/// an integer there, so an absent value stops being a counterexample.
+#[test]
+fn comparing_a_field_with_gt_anywhere_rules_out_its_absence() {
+    let read = || Head::new([("action", Pattern::constant("read"))]);
+    let mut analyzer = PolicyAnalyzer::new(finite_actions());
+    // `!(resource == 7)` holds on an absent resource; `resource != 7` does not.
+    let negated = forbid(
+        read(),
+        ever(TestExpr::not(resource_is(Comparison::Eq, Some(7)))),
+    );
+    let differs = forbid(read(), ever(resource_is(Comparison::Neq, Some(7))));
+    let negated_id = analyzer.add_rule(&negated).unwrap();
+    let differs_id = analyzer.add_rule(&differs).unwrap();
+    let Inclusion::Counterexample(witness) = analyzer.covered(negated_id, &[differs_id]).unwrap()
+    else {
+        panic!("an event without a resource violates only the negated rule");
+    };
+    assert!(
+        witness
+            .history
+            .iter()
+            .any(|event| symbolic(event, "resource").is_none()),
+        "{witness:?}"
+    );
+    // Without the negated rule an absent resource is permitted.
+    assert_ne!(
+        analyzer
+            .redundant(negated_id, &[negated_id, differs_id])
+            .unwrap(),
+        Inclusion::Holds
+    );
+    assert_ne!(
+        analyzer
+            .at_least_as_strict(&[differs_id], &[negated_id])
+            .unwrap(),
+        Inclusion::Holds
+    );
+    analyzer
+        .add_rule(&forbid(
+            read(),
+            ever(resource_is(Comparison::Gt, Some(100))),
+        ))
+        .unwrap();
+    assert_eq!(
+        analyzer.covered(negated_id, &[differs_id]).unwrap(),
+        Inclusion::Holds
+    );
+    assert_eq!(
+        analyzer
+            .redundant(negated_id, &[negated_id, differs_id])
+            .unwrap(),
+        Inclusion::Holds
+    );
+    assert_eq!(
+        analyzer
+            .at_least_as_strict(&[differs_id], &[negated_id])
+            .unwrap(),
+        Inclusion::Holds
+    );
+}
+
 #[test]
 fn a_register_and_a_constant_give_five_letters() {
     // `R ≐ κ_R ∨ R ≐ k`: under κ_R = k the resource is k or other; otherwise k, κ_R or other.

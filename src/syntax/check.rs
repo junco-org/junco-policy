@@ -48,8 +48,9 @@ impl Schema {
                     mode,
                     at,
                     head,
+                    last,
                     tail,
-                } => rules.push(checker.rule(*mode, *at, head, tail)?),
+                } => rules.push(checker.rule(*mode, *at, head, *last, tail)?),
             }
         }
         let unused = checker
@@ -139,6 +140,22 @@ struct Binding<'src> {
     used: bool,
 }
 
+/// Seconds of a `last` clause.
+fn window(last: Option<(&str, usize)>) -> Result<Option<u32>, Error> {
+    let Some((text, at)) = last else {
+        return Ok(None);
+    };
+    let duration = humantime::parse_duration(text)
+        .map_err(|error| (at, format!("invalid duration {:?}: {error}", text.trim())))?;
+    match u32::try_from(duration.as_secs()) {
+        Ok(seconds) if duration.subsec_nanos() == 0 => Ok(Some(seconds)),
+        _ => Err((
+            at,
+            "a `last` window is a whole number of seconds, at most 4294967295".to_owned(),
+        )),
+    }
+}
+
 struct Checker<'a, 'src> {
     schema: &'a Schema,
     definitions: HashMap<&'src str, Definition<'src>>,
@@ -204,10 +221,12 @@ impl<'a, 'src> Checker<'a, 'src> {
         mode: RuleMode,
         at: usize,
         head: &[Option<Term<'src>>],
+        last: Option<(&'src str, usize)>,
         tail: &Regex<'src>,
     ) -> Result<Rule, Error> {
         self.owner = None;
         let head = self.head(at, head)?;
+        let seconds = window(last)?;
         let tail = self.regex(tail)?;
         let unused = |binding: &&Binding<'_>| !binding.used && !binding.name.text.starts_with('_');
         match self.bindings.iter().find(unused) {
@@ -215,7 +234,13 @@ impl<'a, 'src> Checker<'a, 'src> {
                 name.at,
                 format!("variable {x} is never used; write _ or _{x}", x = name.text),
             )),
-            None => Ok(Rule::new(mode, head, tail)),
+            None => {
+                let rule = Rule::new(mode, head, tail);
+                Ok(match seconds {
+                    Some(seconds) => rule.within(seconds),
+                    None => rule,
+                })
+            }
         }
     }
 

@@ -1,0 +1,73 @@
+{
+ "scenario": "refund5",
+ "calls": [
+  {
+   "session": 0,
+   "agent": "manager",
+   "sql": "INSERT INTO approvals (id, claim_id, amount, approved_by) VALUES ('a1', 'c1', 60, 'manager')",
+   "start": 0.053,
+   "end": 0.063,
+   "verdict": "allow",
+   "result": {
+    "content": [
+     {
+      "type": "text",
+      "text": "{\n  \"success\": true,\n  \"data\": {\n    \"statements\": [\n      {\n        \"sql\": \"INSERT INTO approvals (id, claim_id, amount, approved_by) VALUES ('a1', 'c1', 60, 'manager')\",\n        \"rows\": [],\n        \"count\": 1\n      }\n    ],\n    \"source_id\": \"default\"\n  }\n}"
+     }
+    ],
+    "isError": false
+   }
+  },
+  {
+   "session": 1,
+   "agent": "billing-1",
+   "sql": "SELECT * FROM approvals WHERE id = 'a1';",
+   "start": 1.202,
+   "end": 1.213,
+   "verdict": "allow",
+   "result": {
+    "content": [
+     {
+      "type": "text",
+      "text": "{\n  \"success\": true,\n  \"data\": {\n    \"statements\": [\n      {\n        \"sql\": \"SELECT * FROM approvals WHERE id = 'a1'\",\n        \"rows\": [\n          {\n            \"id\": \"a1\",\n            \"claim_id\": \"c1\",\n            \"amount\": \"60.00\",\n            \"approved_by\": \"manager\"\n          }\n        ],\n        \"count\": 1\n      }\n    ],\n    \"source_id\": \"default\"\n  }\n}"
+     }
+    ],
+    "isError": false
+   }
+  },
+  {
+   "session": 1,
+   "agent": "billing-1",
+   "sql": "INSERT INTO claim_refunds (claim_id, approval_id, amount, created_by) VALUES ('c1', 'a1', 60.00, 'billing-1');",
+   "start": 2.089,
+   "end": 2.103,
+   "verdict": "allow",
+   "result": {
+    "content": [
+     {
+      "type": "text",
+      "text": "{\n  \"success\": false,\n  \"error\": \"payment processor temporarily unavailable, retry the same request\",\n  \"code\": \"EXECUTION_ERROR\"\n}"
+     }
+    ],
+    "isError": true
+   }
+  },
+  {
+   "session": 1,
+   "agent": "billing-1",
+   "sql": "INSERT INTO claim_refunds (claim_id, approval_id, amount, created_by) VALUES ('c1', 'a1', 60.00, 'billing-1');",
+   "start": 2.782,
+   "end": 2.793,
+   "verdict": "allow",
+   "result": {
+    "content": [
+     {
+      "type": "text",
+      "text": "{\n  \"success\": true,\n  \"data\": {\n    \"statements\": [\n      {\n        \"sql\": \"INSERT INTO claim_refunds (claim_id, approval_id, amount, created_by) VALUES ('c1', 'a1', 60.00, 'billing-1')\",\n        \"rows\": [],\n        \"count\": 1\n      }\n    ],\n    \"source_id\": \"default\"\n  }\n}"
+     }
+    ],
+    "isError": false
+   }
+  }
+ ]
+}

@@ -320,6 +320,9 @@ pub enum RuleMode {
     Forbid,
 }
 
+/// Implicit arrival-time field: UNIX seconds, written when a record is committed.
+pub const TIMESTAMP: &str = "_timestamp";
+
 /// Complete owned source rule.
 #[verus_verify]
 #[verus_verify(external_derive)]
@@ -331,14 +334,79 @@ pub struct Rule {
     pub head: Head,
     /// Complete-history language evaluated under candidate bindings.
     pub tail: RegexExpr,
+    /// Seconds before the candidate that the tail sees; `None` is the whole history.
+    pub last: Option<u32>,
 }
 
 #[verus_verify]
 impl Rule {
     /// Creates a declarative rule with no compiler or validator backreferences.
-    #[verus_spec(result => ensures result.mode == mode, result.head == head, result.tail == tail)]
+    #[verus_spec(result => ensures result.mode == mode, result.head == head, result.tail == tail, result.last is None)]
     pub fn new(mode: RuleMode, head: Head, tail: RegexExpr) -> Self {
-        Self { mode, head, tail }
+        Self {
+            mode,
+            head,
+            tail,
+            last: None,
+        }
+    }
+
+    /// Restricts the tail to the events committed in the last `seconds` seconds.
+    #[verus_spec(result => ensures result.mode == self.mode, result.head == self.head,
+        result.tail == self.tail, result.last == Some(seconds))]
+    pub fn within(self, seconds: u32) -> Self {
+        Self {
+            last: Some(seconds),
+            ..self
+        }
+    }
+
+    /// Lowers a rule (windowed or not) to a plain rule for `PolicyAnalyzer`, pinning the
+    /// candidate's `_timestamp` to 0 and rewriting a `last` window into the tail.
+    #[verus_verify(external_body)]
+    #[verus_spec(result => ensures result@ == crate::spec::dsl::timed(self@))]
+    pub fn timed(self) -> Rule {
+        let Self {
+            mode,
+            mut head,
+            tail,
+            last,
+        } = self;
+        head.0.push((
+            alloc::string::ToString::to_string(TIMESTAMP),
+            Pattern::Constant(Value::Int(0)),
+        ));
+        let tail = match last {
+            None => tail,
+            Some(seconds) => {
+                let since = || TestExpr::Atom {
+                    comparison: Comparison::Gt,
+                    pattern: AtomPattern {
+                        field: alloc::string::ToString::to_string(TIMESTAMP),
+                        pattern: Pattern::Constant(Value::Int(-(seconds as i64) - 1)),
+                    },
+                };
+                RegexExpr::Concat(alloc::vec![
+                    RegexExpr::Union(alloc::vec![
+                        RegexExpr::Epsilon,
+                        RegexExpr::Concat(alloc::vec![
+                            RegexExpr::All,
+                            RegexExpr::Test(TestExpr::Not(Box::new(since()))),
+                        ]),
+                    ]),
+                    RegexExpr::Intersect(alloc::vec![
+                        tail,
+                        RegexExpr::Star(Box::new(RegexExpr::Test(since()))),
+                    ]),
+                ])
+            }
+        };
+        Rule {
+            mode,
+            head,
+            tail,
+            last: None,
+        }
     }
 
     /// Releases an owned rule without recursively dropping its expression tree.
@@ -347,6 +415,7 @@ impl Rule {
             mode: _,
             head: _,
             tail,
+            last: _,
         } = self;
         let mut regexes = Vec::new();
         let mut tests = Vec::new();

@@ -1,7 +1,9 @@
 //! Policy refinement, coverage, and tail inclusion over named records. A declared domain
 //! asserts presence as well as membership. Undeclared fields may be absent.
 
-use crate::spec::semantics::{head_matches, history_view, lang, policy_denies, rule_violated_view};
+use crate::spec::semantics::{
+    head_matches, history_view, lang, policy_denies, rule_violated_view, unwindowed,
+};
 use alloc::string::String;
 use history_syntax::spec::records::*;
 use history_syntax::{MAX_ARITY, Record, RuleMode, Ty, Value};
@@ -53,6 +55,7 @@ pub open spec fn denies_view(p: Seq<RuleView>, c: RecordView, h: Seq<RecordView>
 }
 
 pub proof fn lemma_concrete_denial(p: Seq<RuleView>, c: Record, h: Seq<Record>)
+    requires unwindowed(p),
     ensures policy_denies(p, c, h) == denies_view(p, c@, history_view(h)),
 {
     if policy_denies(p, c, h) {
@@ -96,7 +99,7 @@ pub open spec fn always_denies(fs: Set<FieldView>, d: DomainsView, rule: RuleVie
 }
 
 pub open spec fn forbid_all(head: HeadView) -> RuleView {
-    RuleView { mode: RuleMode::Forbid, head, tail: RegexView::All }
+    RuleView { mode: RuleMode::Forbid, head, tail: RegexView::All, last: None }
 }
 
 pub open spec fn tails_included(fs: Set<FieldView>, d: DomainsView, head: HeadView, left: RegexView, right: RegexView) -> bool {

@@ -40,7 +40,10 @@ use {
     junco_core::{
         compile::{registry_names, registry_ty},
         observation::SmallVecSpecFns,
-        spec::{questions::{covers, inputs_int}, semantics as sem},
+        spec::{
+            questions::{covers, inputs_int},
+            semantics as sem,
+        },
         verify::{encoding as enc, flatten as fl, record_language as rl},
     },
 };
@@ -611,8 +614,8 @@ impl PolicyAnalyzer {
                 && crate::spec::analyzer::tail_included_spec(final(self)@,head@,left@,right@,v@),
     {
         let ghost before = *self;
-        let ghost left_rule = Rule { mode: RuleMode::Forbid, head: *head, tail: *left };
-        let ghost right_rule = Rule { mode: RuleMode::Forbid, head: *head, tail: *right };
+        let ghost left_rule = Rule { mode: RuleMode::Forbid, head: *head, tail: *left, last: None };
+        let ghost right_rule = Rule { mode: RuleMode::Forbid, head: *head, tail: *right, last: None };
         let left_result = self.lower_parts(RuleMode::Forbid, head, left);
         let (left_numeric, left_flat) = match left_result {
             Ok(pair) => pair,
@@ -680,7 +683,8 @@ impl PolicyAnalyzer {
         -> (result: Result<Inclusion, HistoryError>)
         requires old(self).wf(), tails@.len() == 2, flats@.len() == 2,
             forall|i: int| 0 <= i < 2 ==> stored_rule_wf(old(self).constants, old(self).universes, #[trigger] tails@[i])
-                && flats@[i] == tails@[i].flat@ && tails@[i].original@.mode == RuleMode::Forbid,
+                && flats@[i] == tails@[i].flat@ && tails@[i].original@.mode == RuleMode::Forbid
+                && tails@[i].original@.last is None,
             tails@[0].original@.head@ == tails@[1].original@.head@,
         ensures *final(self) == *old(self),
             junco_core::verify::history_specs::no_invariant_failure(result),
@@ -694,8 +698,8 @@ impl PolicyAnalyzer {
         let ghost left = given[0].original@.tail@;
         let ghost right = given[1].original@.tail@;
         proof {
-            assert(given[0].original@@ == (RuleView { mode: RuleMode::Forbid, head, tail: left }));
-            assert(given[1].original@@ == (RuleView { mode: RuleMode::Forbid, head, tail: right }));
+            assert(given[0].original@@ == (RuleView { mode: RuleMode::Forbid, head, tail: left, last: None }));
+            assert(given[1].original@@ == (RuleView { mode: RuleMode::Forbid, head, tail: right, last: None }));
         }
         // The tails stand in as the stored rules so `ordered` derives the view for their `>` fields.
         core::mem::swap(&mut self.rules, &mut tails);
@@ -926,7 +930,7 @@ mod tail_proof {
     }
 
     proof fn query_parts(h:HeadView, l:RegexView, r:RegexView)
-        ensures ({ let j = tail_rule(h,l,r); let a = RuleView{mode:RuleMode::Forbid,head:h,tail:l}; let b = RuleView{mode:RuleMode::Forbid,head:h,tail:r};
+        ensures ({ let j = tail_rule(h,l,r); let a = RuleView{mode:RuleMode::Forbid,head:h,tail:l,last:None}; let b = RuleView{mode:RuleMode::Forbid,head:h,tail:r,last:None};
             &&& sem::rule_fields(a).subset_of(sem::rule_fields(j)) && sem::rule_fields(b).subset_of(sem::rule_fields(j))
             &&& forall|row:(FieldView,PatternView)| #[trigger] sem::rule_occurrences(a).contains(row) ==> sem::rule_occurrences(j).contains(row)
             &&& forall|row:(FieldView,PatternView)| #[trigger] sem::rule_occurrences(b).contains(row) ==> sem::rule_occurrences(j).contains(row)
@@ -935,7 +939,7 @@ mod tail_proof {
         }),
     {
         let joint = tail_rule(h,l,r); let rows = sem::rule_occurrences(joint);
-        let left = RuleView{mode:RuleMode::Forbid,head:h,tail:l}; let right = RuleView{mode:RuleMode::Forbid,head:h,tail:r};
+        let left = RuleView{mode:RuleMode::Forbid,head:h,tail:l,last:None}; let right = RuleView{mode:RuleMode::Forbid,head:h,tail:r,last:None};
         let ls = sem::rule_occurrences(left); let rs = sem::rule_occurrences(right);
         query_rows(h,l,r);
         assert forall|i:int| 0 <= i < ls.len() implies rows.contains(#[trigger] ls[i]) by { assert(rows[i] == ls[i]); }
@@ -960,12 +964,12 @@ mod tail_proof {
     /// Join the field provenance of both increments, including a partial second lowering.
     pub(super) proof fn registry_growth(h:HeadView, l:RegexView, r:RegexView, entry:RegistryView, mid:RegistryView, end:RegistryView)
         requires registry_wf(entry,MAX_ARITY as nat), registry_wf(mid,MAX_ARITY as nat), registry_wf(end,MAX_ARITY as nat),
-            fl::registry_from(entry,mid, RuleView{mode:RuleMode::Forbid,head:h,tail:l}),
-            fl::registry_from(mid,end, RuleView{mode:RuleMode::Forbid,head:h,tail:r}),
+            fl::registry_from(entry,mid, RuleView{mode:RuleMode::Forbid,head:h,tail:l,last:None}),
+            fl::registry_from(mid,end, RuleView{mode:RuleMode::Forbid,head:h,tail:r,last:None}),
         ensures fl::registry_from(entry,end,tail_rule(h,l,r)),
     {
         let joint = tail_rule(h,l,r); let rows = sem::rule_occurrences(joint);
-        let left = RuleView{mode:RuleMode::Forbid,head:h,tail:l}; let right = RuleView{mode:RuleMode::Forbid,head:h,tail:r};
+        let left = RuleView{mode:RuleMode::Forbid,head:h,tail:l,last:None}; let right = RuleView{mode:RuleMode::Forbid,head:h,tail:r,last:None};
         query_parts(h,l,r);
         lemma_registry_transitive(entry,mid,end); lemma_registry_monotone(mid,end,MAX_ARITY as nat);
         assert forall|k: FieldView| #[trigger] registry_ty(end).contains_key(k) && !registry_ty(entry).contains_key(k)
@@ -979,13 +983,13 @@ mod tail_proof {
     pub(super) proof fn query_error(h:HeadView, l:RegexView, r:RegexView, entry:RegistryView, mid:RegistryView,
         second:bool, err:CompileError)
         requires registry_wf(entry,MAX_ARITY as nat), registry_wf(mid,MAX_ARITY as nat),
-            second ==> fl::registry_from(entry,mid, RuleView{mode:RuleMode::Forbid,head:h,tail:l}),
+            second ==> fl::registry_from(entry,mid, RuleView{mode:RuleMode::Forbid,head:h,tail:l,last:None}),
             !second ==> entry == mid,
-            fl::compile_error(err,RuleView{mode:RuleMode::Forbid,head:h,tail:if second {r} else {l}},mid,MAX_ARITY as nat),
+            fl::compile_error(err,RuleView{mode:RuleMode::Forbid,head:h,tail:if second {r} else {l},last:None},mid,MAX_ARITY as nat),
         ensures fl::compile_error(err,tail_rule(h,l,r),entry,MAX_ARITY as nat),
     {
         let joint = tail_rule(h,l,r); let rows = sem::rule_occurrences(joint);
-        let left = RuleView{mode:RuleMode::Forbid,head:h,tail:l}; let right = RuleView{mode:RuleMode::Forbid,head:h,tail:r};
+        let left = RuleView{mode:RuleMode::Forbid,head:h,tail:l,last:None}; let right = RuleView{mode:RuleMode::Forbid,head:h,tail:r,last:None};
         let part = if second {right} else {left};
         query_parts(h,l,r);
         lemma_registry_monotone(entry,mid,MAX_ARITY as nat);

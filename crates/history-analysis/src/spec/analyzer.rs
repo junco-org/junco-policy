@@ -80,8 +80,8 @@ pub open spec fn rule_known(rule: RuleView) -> KnownView {
 
 /// Fields and constants introduced by both sides of a tail query.
 pub open spec fn tail_constants(head: HeadView, left: RegexView, right: RegexView) -> KnownView {
-    known_with(rule_known(RuleView { mode: RuleMode::Forbid, head, tail: left }),
-        rule_known(RuleView { mode: RuleMode::Forbid, head, tail: right }))
+    known_with(rule_known(RuleView { mode: RuleMode::Forbid, head, tail: left, last: None }),
+        rule_known(RuleView { mode: RuleMode::Forbid, head, tail: right, last: None }))
 }
 
 /// Known map induced solely by domain declarations.
@@ -90,7 +90,7 @@ pub open spec fn declared_sets(d: DomainsView) -> KnownView {
 }
 /// Both queried tails under one head, used to state combined type and capacity requirements.
 pub open spec fn tail_rule(head: HeadView, left: RegexView, right: RegexView) -> RuleView {
-    RuleView { mode: RuleMode::Forbid, head, tail: RegexView::Union(seq![left,right]) }
+    RuleView { mode: RuleMode::Forbid, head, tail: RegexView::Union(seq![left,right]), last: None }
 }
 
 

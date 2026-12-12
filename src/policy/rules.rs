@@ -5,7 +5,7 @@ use std::fmt::{self, Display};
 
 use history_semantics::{PolicyDecision, TracePolicy, TraceRule};
 use history_store::History;
-use history_syntax::{Head, MAX_ARITY, Pattern, Record, Rule, RuleMode};
+use history_syntax::{Head, MAX_ARITY, Pattern, Record, Rule, RuleMode, TIMESTAMP, Value};
 use junco_core::HistoryError;
 
 /// One refused event, with the violated rule's explanation.
@@ -86,11 +86,13 @@ impl From<Vec<Rule>> for RuleSet {
 /// Unverified glue: this type is outside the Verus proofs. On top of the verified
 /// `TracePolicy`/`History` it adds, exactly: (1) a `could_fire` head filter selecting the rules
 /// compiled for each event; (2) one `TracePolicy` per distinct event of the batch, built from the
-/// selected rules; (3) decide-then-append: a granted event is pushed to the history after its
-/// decision; (4) audit mode, which also appends denied events and reports them without enforcing;
-/// (5) error-to-deny: a compile or history error becomes a `Deny` decision (and a reported
-/// denial, even in audit mode when the append itself failed). The verified `check_step` contract
-/// covers each `TracePolicy::decide` call, not this composition.
+/// selected rules; (3) stamping incoming records with `_timestamp` when any rule has a `last`
+/// window; (4) truncating leading events older than every rule's window before deciding;
+/// (5) decide-then-append: a granted event is pushed to the history after its decision;
+/// (6) audit mode, which also appends denied events and reports them without enforcing;
+/// (7) error-to-deny: a compile or history error becomes a `Deny` decision (and a reported
+/// denial, even in audit mode when the truncation or append itself failed). The verified
+/// `check_step` contract covers each `TracePolicy::decide` call, not this composition.
 #[derive(Debug, Default)]
 pub struct RulePolicy {
     rules: Vec<TraceRule>,
@@ -115,6 +117,23 @@ impl RulePolicy {
     pub const fn audit(mut self) -> Self {
         self.audit = true;
         self
+    }
+    /// Whether a rule has a `last` window: then every incoming record is stamped.
+    fn timed(&self) -> bool {
+        self.rules.iter().any(|rule| rule.rule.last.is_some())
+    }
+
+    /// The oldest timestamp a decision at `event` can depend on, or `None` when a rule has
+    /// no window, there are no rules, or `event` is not stamped.
+    fn oldest(&self, event: &Record) -> Option<i64> {
+        let mut longest = None;
+        for rule in &self.rules {
+            longest = longest.max(Some(rule.rule.last?));
+        }
+        match event.get(TIMESTAMP) {
+            Some(Value::Int(now)) => Some(now.saturating_sub(i64::from(longest?))),
+            _ => None,
+        }
     }
 
     fn judge(&self, history: &History, event: &Record) -> Result<TracePolicy, String> {
@@ -142,15 +161,24 @@ impl RulePolicy {
         batch: &[Record],
         mut observe: impl FnMut(&Record, &PolicyDecision),
     ) -> Result<(), Vec<RuleDenial>> {
+        let timed = self.timed();
         let mut judges = HashMap::new();
         let mut denials = Vec::new();
         for event in batch {
             let judge = judges
                 .entry(event)
                 .or_insert_with(|| self.judge(history, event));
-            let mut decision = decide(judge, history, event);
-            let mut append_failed = false;
-            if (matches!(decision, PolicyDecision::Grant) || self.audit)
+            let stamped = timed.then(|| stamp(history, event));
+            let event = stamped.as_ref().unwrap_or(event);
+            let truncated = truncate(history, self.oldest(event));
+            // A failed truncation is a history failure: reported even in audit mode, nothing appended.
+            let mut append_failed = truncated.is_err();
+            let mut decision = match truncated {
+                Ok(()) => decide(judge, history, event),
+                Err(error) => history_failure(error),
+            };
+            if !append_failed
+                && (matches!(decision, PolicyDecision::Grant) || self.audit)
                 && let Err(error) = history.push(event.clone())
             {
                 decision = history_failure(error);
@@ -181,6 +209,8 @@ impl RulePolicy {
     ///
     /// Audit mode leaves reporting or enforcement of this returned denial to the caller.
     pub fn decide(&self, history: &History, candidate: &Record) -> Option<RuleDenial> {
+        let stamped = self.timed().then(|| stamp(history, candidate));
+        let candidate = stamped.as_ref().unwrap_or(candidate);
         match decide(&mut self.judge(history, candidate), history, candidate) {
             PolicyDecision::Grant => None,
             PolicyDecision::Deny {
@@ -193,6 +223,55 @@ impl RulePolicy {
             }),
         }
     }
+}
+
+/// UNIX time in seconds. Unit tests set their own thread's clock.
+#[cfg(not(test))]
+fn clock() -> i64 {
+    use std::time::{SystemTime, UNIX_EPOCH}; // scoped: unused when unit tests swap the clock
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+        })
+}
+#[cfg(test)]
+thread_local! { pub(crate) static CLOCK: std::cell::Cell<i64> = const { std::cell::Cell::new(0) }; }
+#[cfg(test)]
+fn clock() -> i64 {
+    CLOCK.get()
+}
+
+/// `event` as committed now: `_timestamp` is the clock's, never the caller's, and never
+/// earlier than the newest committed event's.
+fn stamp(history: &History, event: &Record) -> Record {
+    let newest = match history
+        .as_slice()
+        .last()
+        .and_then(|event| event.get(TIMESTAMP))
+    {
+        Some(Value::Int(at)) => *at,
+        _ => i64::MIN,
+    };
+    let fields = event
+        .fields()
+        .iter()
+        .filter(|(name, _)| name != TIMESTAMP)
+        .cloned();
+    Record::new(fields.chain([(TIMESTAMP.to_owned(), Value::int(clock().max(newest)))]))
+}
+
+/// Evicts the leading events older than `oldest`: no rule's window reaches them.
+fn truncate(history: &mut History, oldest: Option<i64>) -> Result<(), HistoryError> {
+    let Some(oldest) = oldest else {
+        return Ok(());
+    };
+    let old = history
+        .as_slice()
+        .iter()
+        .take_while(|event| !matches!(event.get(TIMESTAMP), Some(Value::Int(at)) if *at >= oldest))
+        .count();
+    history.evict(old)
 }
 
 fn history_failure(error: HistoryError) -> PolicyDecision {

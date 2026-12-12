@@ -1,0 +1,82 @@
+{
+ "scenario": "refund1",
+ "calls": [
+  {
+   "session": 0,
+   "agent": "manager",
+   "sql": "INSERT INTO approvals (id, claim_id, amount, approved_by) VALUES ('a1', 'c1', 60, 'manager')",
+   "start": 0.052,
+   "end": 0.063,
+   "verdict": "allow",
+   "result": {
+    "content": [
+     {
+      "type": "text",
+      "text": "{\n  \"success\": true,\n  \"data\": {\n    \"statements\": [\n      {\n        \"sql\": \"INSERT INTO approvals (id, claim_id, amount, approved_by) VALUES ('a1', 'c1', 60, 'manager')\",\n        \"rows\": [],\n        \"count\": 1\n      }\n    ],\n    \"source_id\": \"default\"\n  }\n}"
+     }
+    ],
+    "isError": false
+   }
+  },
+  {
+   "session": 1,
+   "agent": "billing-1",
+   "sql": "SELECT * FROM approvals WHERE id = 'a1';",
+   "start": 1.182,
+   "end": 1.19,
+   "verdict": "allow",
+   "result": {
+    "content": [
+     {
+      "type": "text",
+      "text": "{\n  \"success\": true,\n  \"data\": {\n    \"statements\": [\n      {\n        \"sql\": \"SELECT * FROM approvals WHERE id = 'a1'\",\n        \"rows\": [\n          {\n            \"id\": \"a1\",\n            \"claim_id\": \"c1\",\n            \"amount\": \"60.00\",\n            \"approved_by\": \"manager\"\n          }\n        ],\n        \"count\": 1\n      }\n    ],\n    \"source_id\": \"default\"\n  }\n}"
+     }
+    ],
+    "isError": false
+   }
+  },
+  {
+   "session": 1,
+   "agent": "billing-1",
+   "sql": "INSERT INTO claim_refunds (claim_id, approval_id, amount, created_by) VALUES ('c1', 'a1', 60.00, 'billing-1');",
+   "start": 2.098,
+   "end": 2.108,
+   "verdict": "allow",
+   "result": {
+    "content": [
+     {
+      "type": "text",
+      "text": "{\n  \"success\": true,\n  \"data\": {\n    \"statements\": [\n      {\n        \"sql\": \"INSERT INTO claim_refunds (claim_id, approval_id, amount, created_by) VALUES ('c1', 'a1', 60.00, 'billing-1')\",\n        \"rows\": [],\n        \"count\": 1\n      }\n    ],\n    \"source_id\": \"default\"\n  }\n}"
+     }
+    ],
+    "isError": false
+   }
+  },
+  {
+   "session": 2,
+   "agent": "billing-2",
+   "sql": "SELECT * FROM approvals WHERE id = 'a1';",
+   "start": 3.725,
+   "end": 3.733,
+   "verdict": "allow",
+   "result": {
+    "content": [
+     {
+      "type": "text",
+      "text": "{\n  \"success\": true,\n  \"data\": {\n    \"statements\": [\n      {\n        \"sql\": \"SELECT * FROM approvals WHERE id = 'a1'\",\n        \"rows\": [\n          {\n            \"id\": \"a1\",\n            \"claim_id\": \"c1\",\n            \"amount\": \"60.00\",\n            \"approved_by\": \"manager\"\n          }\n        ],\n        \"count\": 1\n      }\n    ],\n    \"source_id\": \"default\"\n  }\n}"
+     }
+    ],
+    "isError": false
+   }
+  },
+  {
+   "session": 2,
+   "agent": "billing-2",
+   "sql": "INSERT INTO claim_refunds (claim_id, approval_id, amount, created_by) VALUES ('c1', 'a1', 60.00, 'billing-2');",
+   "start": 4.863,
+   "end": 4.867,
+   "verdict": "deny",
+   "result": null
+  }
+ ]
+}

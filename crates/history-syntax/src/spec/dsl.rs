@@ -45,6 +45,31 @@ pub struct RuleView {
     pub mode: RuleMode,
     pub head: HeadView,
     pub tail: RegexView,
+    pub last: Option<u32>,
+}
+
+pub open spec fn timestamp() -> FieldView { "_timestamp"@ }
+
+/// "`_timestamp` > -seconds - 1": inside a window of `seconds` that ends at time 0.
+pub open spec fn since(seconds: u32) -> TestView {
+    TestView::Atom { comparison: Comparison::Gt, pattern: AtomView { field: timestamp(),
+        pattern: PatternView::Constant(ValueView::Int((-(seconds as int) - 1) as i64)) } }
+}
+
+/// `(nil || any, [!since]), (tail && [since]*)`: `tail` on the longest suffix of events inside the window.
+pub open spec fn windowed_tail(tail: RegexView, seconds: u32) -> RegexView {
+    RegexView::Concat(seq![
+        RegexView::Union(seq![RegexView::Epsilon,
+            RegexView::Concat(seq![RegexView::All, RegexView::Test(TestView::Not(Box::new(since(seconds))))])]),
+        RegexView::Intersect(seq![tail, RegexView::Star(Box::new(RegexView::Test(since(seconds))))]),
+    ])
+}
+
+/// The plain rule that agrees with `rule` on every candidate stamped 0.
+pub open spec fn timed(rule: RuleView) -> RuleView {
+    RuleView { mode: rule.mode, last: None,
+        head: rule.head.push((timestamp(), PatternView::Constant(ValueView::Int(0)))),
+        tail: match rule.last { None => rule.tail, Some(seconds) => windowed_tail(rule.tail, seconds) } }
 }
 
 impl View for Pattern {
@@ -118,7 +143,7 @@ impl View for RegexExpr {
 impl View for Rule {
     type V = RuleView;
     open spec fn view(&self) -> Self::V {
-        RuleView { mode: self.mode, head: self.head@, tail: self.tail@ }
+        RuleView { mode: self.mode, head: self.head@, tail: self.tail@, last: self.last }
     }
 }
 

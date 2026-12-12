@@ -603,13 +603,13 @@ pub fn flatten_rule<R: FieldResolver, L: Limits>(
 #[verus_spec(result => requires registry_wf(old(resolver).fields(),old(resolver).capacity_spec()),
     ensures final(resolver).capacity_spec()==old(resolver).capacity_spec(),
     registry_wf(final(resolver).fields(),old(resolver).capacity_spec()),
-    registry_from(old(resolver).fields(),final(resolver).fields(),(Rule { mode,head:*source_head,tail:*source_tail })@),
+    registry_from(old(resolver).fields(),final(resolver).fields(),(Rule { mode,head:*source_head,tail:*source_tail,last:None })@),
     no_invariant_compile_failure(result),
-    result matches Err(e) ==> compile_error(e,(Rule { mode,head:*source_head,tail:*source_tail })@,old(resolver).fields(),old(resolver).capacity_spec()),
-    result matches Ok(flat) ==> flattened((Rule { mode,head:*source_head,tail:*source_tail }),flat,final(resolver).fields()) && dsl::rule_wf((Rule { mode,head:*source_head,tail:*source_tail })@)
-        && ty_le(dsl::rule_ty((Rule { mode,head:*source_head,tail:*source_tail })@),registry_ty(final(resolver).fields()))
+    result matches Err(e) ==> compile_error(e,(Rule { mode,head:*source_head,tail:*source_tail,last:None })@,old(resolver).fields(),old(resolver).capacity_spec()),
+    result matches Ok(flat) ==> flattened((Rule { mode,head:*source_head,tail:*source_tail,last:None }),flat,final(resolver).fields()) && dsl::rule_wf((Rule { mode,head:*source_head,tail:*source_tail,last:None })@)
+        && ty_le(dsl::rule_ty((Rule { mode,head:*source_head,tail:*source_tail,last:None })@),registry_ty(final(resolver).fields()))
         && flat.source.head@.len()==old(resolver).capacity_spec()
-        && flat.source.tests@.len()+flat.source.regexes@.len()<=regex_cost((Rule { mode,head:*source_head,tail:*source_tail })@.tail),
+        && flat.source.tests@.len()+flat.source.regexes@.len()<=regex_cost((Rule { mode,head:*source_head,tail:*source_tail,last:None })@.tail),
 )]
 pub fn flatten_rule_parts<R: FieldResolver, L: Limits>(
     mode: RuleMode,
@@ -619,7 +619,7 @@ pub fn flatten_rule_parts<R: FieldResolver, L: Limits>(
     limits: &mut L,
     world: &mut ObservationWorld,
 ) -> Result<FlatRule<Value>, CompileError> {
-    proof_decl! { let ghost rule = Rule { mode, head: *source_head, tail: *source_tail }; }
+    proof_decl! { let ghost rule = Rule { mode, head: *source_head, tail: *source_tail, last: None }; }
     limits.checkpoint().map_err(HistoryError::from)?;
     let mut nodes = NodeBudget::new(limits.rlimit());
     let capacity = resolver.capacity();
@@ -660,7 +660,7 @@ pub fn flatten_rule_parts<R: FieldResolver, L: Limits>(
             registry_wf(initial,capacity as nat), registry_wf(resolver.fields(),capacity as nat),
             builder.head_view().len()==capacity,registry_from(initial,resolver.fields(),rule@),
             rule.head@ == source_head@, rule.tail@ == source_tail@,
-            rule == (Rule { mode, head: *source_head, tail: *source_tail }),
+            rule == (Rule { mode, head: *source_head, tail: *source_tail, last: None }),
             head_represents(builder.head_view(), rule.head@, resolver.fields()),
             crate::spec::semantics::head_scoped(rule.head@),
             scope_matches(scope, rule.head@, resolver.fields()),

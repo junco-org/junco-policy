@@ -1,0 +1,107 @@
+{
+ "scenario": "refund3",
+ "calls": [
+  {
+   "session": 0,
+   "agent": "manager",
+   "sql": "INSERT INTO approvals (id, claim_id, amount, approved_by) VALUES ('a1', 'c1', 60, 'manager')",
+   "start": 0.051,
+   "end": 0.06,
+   "verdict": "allow",
+   "result": {
+    "content": [
+     {
+      "type": "text",
+      "text": "{\n  \"success\": true,\n  \"data\": {\n    \"statements\": [\n      {\n        \"sql\": \"INSERT INTO approvals (id, claim_id, amount, approved_by) VALUES ('a1', 'c1', 60, 'manager')\",\n        \"rows\": [],\n        \"count\": 1\n      }\n    ],\n    \"source_id\": \"default\"\n  }\n}"
+     }
+    ],
+    "isError": false
+   }
+  },
+  {
+   "session": 1,
+   "agent": "billing-1",
+   "sql": "SELECT * FROM approvals WHERE id = 'a1';",
+   "start": 0.755,
+   "end": 0.766,
+   "verdict": "allow",
+   "result": {
+    "content": [
+     {
+      "type": "text",
+      "text": "{\n  \"success\": true,\n  \"data\": {\n    \"statements\": [\n      {\n        \"sql\": \"SELECT * FROM approvals WHERE id = 'a1'\",\n        \"rows\": [\n          {\n            \"id\": \"a1\",\n            \"claim_id\": \"c1\",\n            \"amount\": \"60.00\",\n            \"approved_by\": \"manager\"\n          }\n        ],\n        \"count\": 1\n      }\n    ],\n    \"source_id\": \"default\"\n  }\n}"
+     }
+    ],
+    "isError": false
+   }
+  },
+  {
+   "session": 1,
+   "agent": "billing-1",
+   "sql": "INSERT INTO claim_refunds (claim_id, approval_id, amount, created_by) VALUES ('c1', 'a1', 60.00, 'billing-1');",
+   "start": 1.619,
+   "end": 1.631,
+   "verdict": "allow",
+   "result": {
+    "content": [
+     {
+      "type": "text",
+      "text": "{\n  \"success\": true,\n  \"data\": {\n    \"statements\": [\n      {\n        \"sql\": \"INSERT INTO claim_refunds (claim_id, approval_id, amount, created_by) VALUES ('c1', 'a1', 60.00, 'billing-1')\",\n        \"rows\": [],\n        \"count\": 1\n      }\n    ],\n    \"source_id\": \"default\"\n  }\n}"
+     }
+    ],
+    "isError": false
+   }
+  },
+  {
+   "session": 2,
+   "agent": "manager",
+   "sql": "INSERT INTO approvals (id, claim_id, amount, approved_by) VALUES ('a2', 'c1', 60, 'manager')",
+   "start": 2.746,
+   "end": 2.756,
+   "verdict": "allow",
+   "result": {
+    "content": [
+     {
+      "type": "text",
+      "text": "{\n  \"success\": true,\n  \"data\": {\n    \"statements\": [\n      {\n        \"sql\": \"INSERT INTO approvals (id, claim_id, amount, approved_by) VALUES ('a2', 'c1', 60, 'manager')\",\n        \"rows\": [],\n        \"count\": 1\n      }\n    ],\n    \"source_id\": \"default\"\n  }\n}"
+     }
+    ],
+    "isError": false
+   }
+  },
+  {
+   "session": 3,
+   "agent": "billing-1",
+   "sql": "SELECT * FROM approvals WHERE id = 'a2';",
+   "start": 3.402,
+   "end": 3.412,
+   "verdict": "allow",
+   "result": {
+    "content": [
+     {
+      "type": "text",
+      "text": "{\n  \"success\": true,\n  \"data\": {\n    \"statements\": [\n      {\n        \"sql\": \"SELECT * FROM approvals WHERE id = 'a2'\",\n        \"rows\": [\n          {\n            \"id\": \"a2\",\n            \"claim_id\": \"c1\",\n            \"amount\": \"60.00\",\n            \"approved_by\": \"manager\"\n          }\n        ],\n        \"count\": 1\n      }\n    ],\n    \"source_id\": \"default\"\n  }\n}"
+     }
+    ],
+    "isError": false
+   }
+  },
+  {
+   "session": 3,
+   "agent": "billing-1",
+   "sql": "INSERT INTO claim_refunds (claim_id, approval_id, amount, created_by) VALUES ('c1', 'a2', 60.00, 'billing-1');",
+   "start": 4.364,
+   "end": 4.375,
+   "verdict": "allow",
+   "result": {
+    "content": [
+     {
+      "type": "text",
+      "text": "{\n  \"success\": true,\n  \"data\": {\n    \"statements\": [\n      {\n        \"sql\": \"INSERT INTO claim_refunds (claim_id, approval_id, amount, created_by) VALUES ('c1', 'a2', 60.00, 'billing-1')\",\n        \"rows\": [],\n        \"count\": 1\n      }\n    ],\n    \"source_id\": \"default\"\n  }\n}"
+     }
+    ],
+    "isError": false
+   }
+  }
+ ]
+}

@@ -166,6 +166,9 @@ pub enum CompileError {
     /// A tail references a variable that its head does not bind.
     #[error("tail variable {name:?} is not bound by the head")]
     UnboundVariable { name: String },
+    /// The analyzer takes a `last` rule only after `Rule::timed`.
+    #[error("a rule with a `last` window is analyzed through Rule::timed")]
+    Windowed,
     #[error(transparent)]
     Runtime(HistoryError),
 }

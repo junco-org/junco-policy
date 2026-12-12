@@ -703,11 +703,11 @@ pub proof fn lemma_refines_typed(d: DomainsView, known: KnownView, fs: Set<Field
 pub proof fn lemma_tails_typed(d: DomainsView, known: KnownView, fs: Set<FieldView>, head: HeadView, left: RegexView,
     right: RegexView)
     requires tails_included(Set::empty(), ordered_domains(d, known, fs), head, left, right), fs.subset_of(known.dom()),
-        constants_known(known, fs, seq![RuleView { mode: RuleMode::Forbid, head, tail: left },
-            RuleView { mode: RuleMode::Forbid, head, tail: right }]),
+        constants_known(known, fs, seq![RuleView { mode: RuleMode::Forbid, head, tail: left, last: None },
+            RuleView { mode: RuleMode::Forbid, head, tail: right, last: None }]),
     ensures tails_included(fs, d, head, left, right),
 {
-    let rules = seq![RuleView { mode: RuleMode::Forbid, head, tail: left }, RuleView { mode: RuleMode::Forbid, head, tail: right }];
+    let rules = seq![RuleView { mode: RuleMode::Forbid, head, tail: left, last: None }, RuleView { mode: RuleMode::Forbid, head, tail: right, last: None }];
     assert forall|c: RecordView, h: Seq<RecordView>| in_domains(d, c, h) && inputs_int(fs, c, h) && head_matches(head, c)
         && #[trigger] lang(left, head, c, h) implies lang(right, head, c, h) by {
         let (c2, h2) = theorem_order_collapse(d, known, fs, rules, c, h);

@@ -324,7 +324,7 @@ pub open spec fn rule_wf(rule: RuleView) -> bool {
 
 /// Both tails must fit in one registry and type environment.
 pub open spec fn head_tails_wf(head: HeadView, left: RegexView, right: RegexView) -> bool {
-    rule_wf(RuleView { mode: RuleMode::Forbid, head, tail: RegexView::Union(seq![left,right]) })
+    rule_wf(RuleView { mode: RuleMode::Forbid, head, tail: RegexView::Union(seq![left,right]), last: None })
 }
 
 /// A head mismatch is distinct from a matching head with an unsatisfied tail.
@@ -350,6 +350,41 @@ pub open spec fn history_view(history: Seq<Record>) -> Seq<RecordView> {
     history.map_values(|e: Record| e@)
 }
 
+/// `event` was committed at most `seconds` before `candidate`. A record without an integer
+/// `_timestamp` is never recent, and no event is recent for such a candidate.
+pub open spec fn recent(seconds: u32, candidate: RecordView, event: RecordView) -> bool {
+    candidate.contains_key(timestamp()) && event.contains_key(timestamp())
+        && match (candidate[timestamp()], event[timestamp()]) {
+            (ValueView::Int(now), ValueView::Int(at)) => at as int + seconds as int >= now as int,
+            _ => false,
+        }
+}
+
+/// Events before the window: the window is the longest suffix of recent events.
+pub open spec fn window_start(seconds: u32, candidate: RecordView, history: Seq<RecordView>) -> nat
+    decreases history.len(),
+{
+    if history.len() > 0 && recent(seconds, candidate, history.last()) {
+        window_start(seconds, candidate, history.drop_last())
+    } else { history.len() }
+}
+
+pub open spec fn rule_start(rule: RuleView, candidate: RecordView, history: Seq<RecordView>) -> nat {
+    match rule.last { None => 0, Some(seconds) => window_start(seconds, candidate, history) }
+}
+
+/// The events a rule's tail is matched against: all of them, or its `last` window.
+pub open spec fn rule_history(rule: RuleView, candidate: RecordView, history: Seq<RecordView>) -> Seq<RecordView> {
+    match rule.last {
+        None => history,
+        Some(seconds) => history.skip(window_start(seconds, candidate, history) as int),
+    }
+}
+
+pub open spec fn unwindowed(rules: Seq<RuleView>) -> bool {
+    forall|i: int| 0 <= i < rules.len() ==> (#[trigger] rules[i]).last is None
+}
+
 /// The views of a sequence of source rules, in order.
 pub open spec fn rule_views(rules: Seq<Rule>) -> Seq<RuleView> {
     rules.map_values(|r: Rule| r@)
@@ -360,14 +395,14 @@ pub open spec fn rule_views(rules: Seq<Rule>) -> Seq<RuleView> {
 pub open spec fn rule_evaluation(
     rule: RuleView, candidate: Record, history: Seq<Record>,
 ) -> Option<bool> {
-    rule_evaluation_view(rule, candidate@, history_view(history))
+    rule_evaluation_view(rule, candidate@, rule_history(rule, candidate@, history_view(history)))
 }
 
 /// Definition Rule violation (`def:violates`), over events.
 pub open spec fn rule_violated(
     rule: RuleView, candidate: Record, history: Seq<Record>,
 ) -> bool {
-    rule_violated_view(rule, candidate@, history_view(history))
+    rule_violated_view(rule, candidate@, rule_history(rule, candidate@, history_view(history)))
 }
 
 /// Definition Policy violation (`def:policy-violates`): some rule is violated.

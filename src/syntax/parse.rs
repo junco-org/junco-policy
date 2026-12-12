@@ -9,8 +9,8 @@ pub(super) type Error = (usize, String);
 type Extra<'src> = extra::Err<Rich<'src, char>>;
 
 /// Reserved everywhere; never a field, variable, constant or definition name.
-const KEYWORDS: [&str; 8] = [
-    "let", "forbid", "require", "any", "none", "nil", "true", "false",
+const KEYWORDS: [&str; 9] = [
+    "let", "forbid", "require", "last", "any", "none", "nil", "true", "false",
 ];
 
 /// A parser of `T` over policy text, with the operator forms the grammar repeats.
@@ -269,6 +269,8 @@ pub(super) enum Item<'src> {
         at: usize,
         /// `None` is the wildcard `_`.
         head: Vec<Option<Term<'src>>>,
+        /// The text between `last` and `=>`, and its byte offset.
+        last: Option<(&'src str, usize)>,
         tail: Regex<'src>,
     },
 }
@@ -297,16 +299,28 @@ impl<'src> Item<'src> {
             kw("require").to(RuleMode::Require),
         ))
         .spanned();
-        let rule =
-            mode.then(head)
-                .then_ignore(tok("=>"))
-                .then(regex)
-                .map(|((mode, head), tail)| Item::Rule {
-                    mode: mode.inner,
-                    at: mode.span.start,
-                    head,
-                    tail,
-                });
+        let last = kw("last")
+            .ignore_then(
+                any()
+                    .and_is(just("=>").not())
+                    .repeated()
+                    .to_slice()
+                    .spanned(),
+            )
+            .map(|text: Spanned<&str>| (text.inner, text.span.start))
+            .or_not();
+        let rule = mode
+            .then(head)
+            .then(last)
+            .then_ignore(tok("=>"))
+            .then(regex)
+            .map(|(((mode, head), last), tail)| Item::Rule {
+                mode: mode.inner,
+                at: mode.span.start,
+                head,
+                last,
+                tail,
+            });
         ws().ignore_then(choice((definition, rule)).repeated().collect())
             .then_ignore(end())
             .parse(source)

@@ -12,3 +12,5 @@ pub const CLASS: &str = "class";
 pub const HANDLE: &str = "handle";
 /// Classification attached to a value or destination in a flow record.
 pub const LABEL: &str = "label";
+/// Implicit arrival-time field: UNIX seconds, written when a record is committed.
+pub use history_syntax::TIMESTAMP;

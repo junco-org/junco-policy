@@ -335,6 +335,8 @@ struct Engine {
     ttl: Duration,
     /// call id → (push when the receiver's result is an error, record to push)
     inflight: HashMap<u64, (bool, Record)>,
+    /// claim → approvals with a refund the receiver reported failed
+    failed: HashMap<String, HashSet<String>>,
     calls: u64,
     hub: Arc<Hub>,
 }
@@ -371,6 +373,7 @@ impl Engine {
             refund_times: VecDeque::new(),
             ttl: APPROVAL_TTL,
             inflight: HashMap::new(),
+            failed: HashMap::new(),
             calls: 0,
             hub,
         }
@@ -404,6 +407,15 @@ impl Engine {
                 self.refund_hist.as_slice()[stale..].iter().cloned(),
             )
             .map_err(|e| e.to_string())?;
+            self.failed.clear();
+            for r in self.refund_hist.as_slice() {
+                if text(r, ACTION) == RefundAction::Failed.as_str() {
+                    self.failed
+                        .entry(text(r, CLAIM).to_owned())
+                        .or_default()
+                        .insert(text(r, APPROVAL).to_owned());
+                }
+            }
         }
         Ok(())
     }
@@ -606,12 +618,10 @@ impl Engine {
                     Some(denial) => {
                         violations.push(("refund", denial.failed_precondition, denial.allowed_fixes))
                     },
-                    None
-                        if self.refund_hist.as_slice().iter().any(|r| {
-                            text(r, ACTION) == RefundAction::Failed.as_str()
-                                && text(r, CLAIM) == claim
-                                && text(r, APPROVAL) == approval
-                        }) =>
+                    None if self
+                        .failed
+                        .get(claim.as_str())
+                        .is_some_and(|approvals| approvals.contains(approval.as_str())) =>
                     {
                         notes.push(format!(
                             "an earlier refund against {approval} failed at the receiver, so the approval is unspent"
@@ -709,10 +719,16 @@ impl Engine {
         if let Some((on_error, record)) = call.and_then(|call| self.inflight.remove(&call)) {
             let failed =
                 serde_json::from_str::<Json>(body).is_ok_and(|result| result["isError"] == true);
-            if failed == on_error
-                && let Err(e) = self.record(record)
-            {
-                eprintln!("refund history: {e}"); // fails closed: the approval stays unrecorded or spent
+            if failed == on_error {
+                if failed {
+                    self.failed
+                        .entry(text(&record, CLAIM).to_owned())
+                        .or_default()
+                        .insert(text(&record, APPROVAL).to_owned());
+                }
+                if let Err(e) = self.record(record) {
+                    eprintln!("refund history: {e}"); // fails closed: the approval stays unrecorded or spent
+                }
             }
         }
     }
@@ -952,14 +968,16 @@ async fn main() {
             tx: tx.clone(),
             hub,
         });
-    let http = tokio::net::TcpListener::bind("0.0.0.0:8080")
+    let http_addr = std::env::var("JUNCO_HTTP_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".to_owned());
+    let grpc_addr = std::env::var("JUNCO_GRPC_ADDR").unwrap_or_else(|_| "0.0.0.0:9000".to_owned());
+    let http = tokio::net::TcpListener::bind(&http_addr)
         .await
-        .expect("bind :8080");
+        .unwrap_or_else(|e| panic!("bind {http_addr}: {e}"));
     tokio::spawn(async move { axum::serve(http, app).await.expect("http server") });
-    println!("junco-extmcp: gRPC :9000, live page :8080");
+    println!("junco-extmcp: gRPC {grpc_addr}, live page {http_addr}");
     tonic::transport::Server::builder()
         .add_service(ExtMcpServer::new(Policy { tx }))
-        .serve("0.0.0.0:9000".parse().unwrap())
+        .serve(grpc_addr.parse().expect("JUNCO_GRPC_ADDR"))
         .await
         .expect("grpc server");
 }
@@ -1128,6 +1146,16 @@ mod tests {
         );
         e.response("billing", first, r#"{"isError":true}"#);
         let retry = pay(&mut e, "c1", "a1").expect("the failed refund spent nothing");
+        assert!(
+            e.hub
+                .log
+                .lock()
+                .unwrap()
+                .last()
+                .unwrap()
+                .contains("failed at the receiver"),
+            "retry is noted as unspent"
+        );
         e.response("billing", retry, "{}");
         let reason = pay(&mut e, "c1", "a1").expect_err("a1 is spent");
         assert!(

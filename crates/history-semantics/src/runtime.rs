@@ -5,7 +5,7 @@
 //! Graph construction and evaluation never report `WrongHistoryOwner`; typed facades check ownership.
 
 #[cfg(verus_keep_ghost)]
-use crate::compiled_rule::verify::numeric_result;
+use crate::compiled_rule::verify::{numeric_result, numeric_window_result};
 use crate::progress::CompiledPair;
 #[cfg(any(test, feature = "test-util"))]
 pub use crate::progress::WorkCounters;
@@ -774,6 +774,124 @@ impl RuleRuntime {
                             && answer == model::regex_lang(entry.pair.store.graph(), witness@,
                                 entry.pair.root@,
                                 history_store::store::verify::events_view(raw::stored_events(&stored)))) by {
+                        assert(crate::compile::verify::bindings_match(*template, *request, bindings));
+                    }
+                }
+                Ok(Some(answer))
+            }
+            Ok(None) => {
+                proof! { assert(false); }
+                Err(HistoryError::invariant(
+                    "complete history batch returned no answer",
+                ))
+            }
+        }
+    }
+
+    /// Decides the events from `start` on. Nothing is read from or published to the cursor cache.
+    #[verus_verify]
+    #[verus_spec(result =>
+        requires decision::runtime_represents(*template, *old(self)),
+            junco_core::flat::verify::structural_wf(*template),
+            start <= raw::stored_events(&stored).len(),
+        ensures decision::runtime_represents(*template, *final(self)),
+            runtime_wf(*final(self)),
+            progress::pair_frame(old(self).pair, final(self).pair),
+            final(self).spec_store() == old(self).spec_store(),
+            result != Err(HistoryError::WrongHistoryOwner),
+            language::no_invariant_failure(result),
+            result matches Err(error) ==> resource_error(error),
+            final(self).cursors@ == old(self).cursors@,
+            final(self).snapshots@ == old(self).snapshots@,
+            numeric_window_result(*template, *request, *stored, start as nat, result),
+    )]
+    pub(crate) fn accepts_window<L: Limits>(
+        &mut self,
+        template: &FlatPair<u64>,
+        request: &Event,
+        stored: &StoredHistory,
+        start: usize,
+        limits: &mut L,
+        world: &mut ObservationWorld,
+    ) -> Result<Option<bool>, HistoryError> {
+        proof_decl! { let ghost entry = *self; }
+        let bindings = match Self::bindings(template, request) {
+            Some(bindings) => bindings,
+            None => return Ok(None),
+        };
+        proof! {
+            crate::compile::verify::lemma_bindings_match(*template, *request, bindings);
+            history_store::history::lemma_stored_history_view(*stored);
+            reveal(runtime_wf);
+        }
+        let events = match stored.as_slice().get(start..stored.len()) {
+            Some(events) => events,
+            None => {
+                proof! { assert(false); }
+                return Err(HistoryError::invariant("invalid history batch slice"));
+            }
+        };
+        let target_len = events.len();
+        let mut cursor = BatchCursor {
+            target_len,
+            ..self.root_cursor()
+        };
+        proof! {
+            lemma_root_suffix(
+                self.pair,
+                history_store::store::verify::events_view(events@),
+                bindings@,
+                target_len as nat,
+            );
+        }
+        let rlimit = match self.match_budget {
+            MatchBudget::Fixed(limit) => limit,
+            MatchBudget::PerCall { cost } => match_rlimit(cost, limits.rlimit()),
+        };
+        let result = if rlimit.is_some() {
+            cursor.advance::<true, L>(
+                &mut self.pair,
+                events,
+                &bindings,
+                target_len,
+                usize::MAX,
+                None,
+                rlimit,
+                limits,
+                world,
+            )
+        } else {
+            cursor.advance::<false, L>(
+                &mut self.pair,
+                events,
+                &bindings,
+                target_len,
+                usize::MAX,
+                None,
+                None,
+                limits,
+                world,
+            )
+        };
+        proof! {
+            lemma_cursor_cache_frame(entry.pair, self.pair, self.cursors@, self.snapshots@);
+            decision::lemma_runtime_frame(*template, entry, *self);
+            let slice_view = history_store::store::verify::events_view(events@);
+            let full_view = history_store::store::verify::events_view(raw::stored_events(&stored));
+            assert(slice_view =~= full_view.skip(start as int));
+            assert(slice_view.take(target_len as int) =~= slice_view);
+            language::lemma_selected_end(0, target_len as nat, usize::MAX as nat);
+        }
+        match result {
+            Err(error) => Err(error),
+            Ok(Some(answer)) => {
+                proof! {
+                    assert(exists|witness: Bindings|
+                        crate::compile::verify::bindings_match(*template, *request, witness)
+                            && language::event_wf(witness@, witness@.len())
+                            && answer == crate::compile::verify::source_regex(*template,
+                                template.root as nat, witness@,
+                                history_store::store::verify::events_view(raw::stored_events(&stored)).skip(start as int))) by {
                         assert(crate::compile::verify::bindings_match(*template, *request, bindings));
                     }
                 }

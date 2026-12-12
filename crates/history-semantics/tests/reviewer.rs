@@ -22,7 +22,7 @@ use junco_core::event::Request;
 use junco_core::spec::questions::{DomainsView, in_domains, refines};
 use junco_core::spec::semantics::{
     head_matches, history_view, input_error, least_violation, policy_denies, policy_permits,
-    resource_error, rule_violated,
+    resource_error, rule_violated, unwindowed,
 };
 use junco_core::{CompileError, HistoryError};
 use vstd::prelude::*;
@@ -199,6 +199,7 @@ pub proof fn theorem_analyzer_to_monitor<M>(
 )
     requires
         refines(Set::empty(), domains, p.rules, q.rules),
+        unwindowed(p.rules), unwindowed(q.rules),
         q.history == p.history,
         in_domains(domains, request.event@, history_view(p.history)),
         check_step(p, p_tx, request, result_p), check_step(q, q_tx, request, result_q),
@@ -217,6 +218,45 @@ pub proof fn theorem_analyzer_to_monitor<M>(
     }
 }
 
+/// Analyzer-to-monitor bridge for windowed policies lowered through `Rule::timed`:
+/// if the timed rules of `p` refine those of `q` on the declared domains, then whenever
+/// a validator over `p` grants a timestamped request whose rebased request and history
+/// lie in the domains, the validator over `q` permits it and cannot deny it.
+pub proof fn theorem_timed_analyzer_to_monitor<M>(
+    domains: DomainsView, p: ValidatorView, q: ValidatorView, p_tx: Transaction, q_tx: Transaction,
+    request: Request<M>, now: i64, result_p: Result<Decision<M>, HistoryError>,
+    result_q: Result<Decision<M>, HistoryError>,
+)
+    requires
+        refines(Set::empty(), domains,
+            p.rules.map_values(|r: RuleView| timed(r)),
+            q.rules.map_values(|r: RuleView| timed(r))),
+        forall|i: int| 0 <= i < p.rules.len() ==> history_semantics::verify::window::untimed(#[trigger] p.rules[i]),
+        forall|i: int| 0 <= i < q.rules.len() ==> history_semantics::verify::window::untimed(#[trigger] q.rules[i]),
+        request.event@.contains_key(timestamp()),
+        request.event@[timestamp()] == ValueView::Int(now),
+        q.history == p.history,
+        in_domains(domains,
+            history_semantics::verify::refinement::semantics::rename_record(
+                history_semantics::verify::window::rebase(now), request.event@),
+            history_semantics::verify::refinement::semantics::rename_history(
+                history_semantics::verify::window::rebase(now), history_view(p.history))),
+        check_step(p, p_tx, request, result_p), check_step(q, q_tx, request, result_q),
+        result_p is Ok && result_p->Ok_0 is Grant,
+    ensures
+        policy_permits(q.rules, request.event, q.history),
+        !(result_q matches Ok(Decision::Denied(_))),
+{
+    history_semantics::verify::window::theorem_timed_denial(p.rules, request.event, p.history, now);
+    history_semantics::verify::window::theorem_timed_denial(q.rules, request.event, q.history, now);
+    assert(policy_permits(p.rules, request.event, p.history));
+    if let Ok(Decision::Denied(denial)) = result_q {
+        let i = choose|i: int| #[trigger] least_violation(q.rules, request.event, q.history, i)
+            && denial.mode == q.rules[i].mode;
+        assert(policy_denies(q.rules, request.event, q.history));
+    }
+}
+
 // ----- executable clients over the record interface -----
 
 /// Exec client: builds a validator with one rule over `head` and checks one request; the result
@@ -226,7 +266,7 @@ fn monitor_client<M>(head: Head, request: Request<M>, fields: &[(&str, Ty)])
     ensures result matches Ok((state, answer)) ==> {
         let before = ValidatorView { history: Seq::<Record>::empty(), ..state@ };
         &&& state.wf()
-        &&& state@.rules == seq![Rule { mode: RuleMode::Forbid, head, tail: RegexExpr::All }@]
+        &&& state@.rules == seq![Rule { mode: RuleMode::Forbid, head, tail: RegexExpr::All, last: None }@]
         &&& junco_core::spec::semantics::rule_wf(state@.rules[0])
         &&& check_frame(before, state@, request, answer)
         &&& stmt_monitor_check(before, state.transaction(), request, answer)

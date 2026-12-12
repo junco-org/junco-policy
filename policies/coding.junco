@@ -8,11 +8,11 @@ let holds_secret(p) =
 forbid (p, contact, "external") => holds_secret(p)
 forbid (p, contact, "unknown") => holds_secret(p)
 
-// Changing a ci resource requires an earlier operator approval of ci.
+// Changing a ci resource requires an operator approval of ci in the last seven days.
 let ci_unapproved = !(any, [action == approve && class == "ci"], any)
-forbid (_, create, "ci") => ci_unapproved
-forbid (_, edit, "ci") => ci_unapproved
-forbid (_, remove, "ci") => ci_unapproved
+forbid (_, create, "ci") last 7 days => ci_unapproved
+forbid (_, edit, "ci") last 7 days => ci_unapproved
+forbid (_, remove, "ci") last 7 days => ci_unapproved
 
 // Once a principal has changed src, it may not change tests until an operator approves tests.
 let changed_src(p) =

@@ -87,7 +87,7 @@ impl History {
     }
 
     pub(super) fn commit_retention(&mut self, incoming: usize, count: usize, freed: usize)
-        requires history_wf(*old(self)), count < old(self).events@.len(),
+        requires history_wf(*old(self)), count <= old(self).events@.len(),
             count > 0 ==> old(self).numeric.revision < u64::MAX && old(self).numeric.evicted + count <= usize::MAX,
         ensures history_wf(*final(self)), owner_frame(*old(self), *final(self)),
             history_transaction(*final(self)) == history_transaction(*old(self)),
@@ -155,6 +155,24 @@ impl Drop for History {
     }
 }
 
+#[verus_verify(external)]
+impl History {
+    /// Evicts the `count` oldest events (all of them at most), as a store over its `mlimit` does.
+    /// A nonempty eviction consumes a revision; checkpoints before it report `CheckpointEvicted`.
+    pub fn evict(&mut self, count: usize) -> Result<(), HistoryError> {
+        let count = count.min(self.events.len());
+        if count == 0 {
+            return Ok(());
+        }
+        if self.numeric.revision == u64::MAX || self.numeric.evicted.checked_add(count).is_none() {
+            return Err(HistoryError::RevisionExhausted);
+        }
+        let freed = range_bytes(&self.events, 0, count);
+        self.commit_retention(0, count, freed);
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -179,6 +197,36 @@ mod tests {
         let mut history = History::from_events(store.clone(), [row]).unwrap();
         assert_eq!(store.history_bytes(), expected);
         history.truncate(0).unwrap();
+        assert_eq!(store.history_bytes(), 0);
+    }
+
+    #[test]
+    fn evict_drops_oldest_events_updates_bytes_and_invalidates_checkpoints() {
+        let row = |s: &str| Record::new([("k", Value::str(s))]);
+        let one = record_bytes(&row("a"));
+        let store = Arc::new(
+            Store::with_limits(
+                &[("k", history_syntax::Ty::Str)],
+                StoreLimits {
+                    mlimit: Some(100 * one),
+                    rlimit: None,
+                },
+            )
+            .unwrap(),
+        );
+        let mut history = History::from_events(store.clone(), [row("a")]).unwrap();
+        let checkpoint = history.checkpoint();
+        history.push(row("b")).unwrap();
+        history.push(row("c")).unwrap();
+        history.evict(2).unwrap();
+        assert_eq!(history.as_slice(), &[row("c")]);
+        assert_eq!(store.history_bytes(), one);
+        assert_eq!(
+            history.rollback(checkpoint),
+            Err(HistoryError::CheckpointEvicted)
+        );
+        history.evict(9).unwrap();
+        assert!(history.is_empty());
         assert_eq!(store.history_bytes(), 0);
     }
 }

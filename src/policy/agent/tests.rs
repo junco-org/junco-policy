@@ -1,5 +1,5 @@
 use super::*;
-use crate::fields::{ACTION, CLASS, PRINCIPAL};
+use crate::fields::{ACTION, CLASS, PRINCIPAL, TIMESTAMP};
 use crate::{JuncoParser, RuleSet};
 use history_semantics::policy::field_is;
 use history_semantics::{PolicyDecision, TraceRule};
@@ -21,6 +21,7 @@ fn event(principal: &str, action: AgentAction, class: &str) -> Record {
         (PRINCIPAL, principal.into()),
         (ACTION, action.into()),
         (CLASS, class.into()),
+        (TIMESTAMP, Value::int(0)),
     ])
 }
 fn read(principal: &str, class: &str) -> Record {
@@ -440,4 +441,24 @@ fn classified_actions_round_trip_through_record_names() {
         assert_eq!(Value::from(action), Value::str(action.as_str()));
     }
     assert!("delete".parse::<AgentAction>().is_err());
+}
+
+#[test]
+fn a_ci_approval_lapses_after_seven_days() {
+    use crate::policy::rules::CLOCK;
+    let policy = coding();
+    let mut history = history(&[approve("ci")]);
+    CLOCK.set(604_800);
+    assert!(
+        policy
+            .check(&mut history, &[edit("a", "ci")], |_, _| {})
+            .is_ok()
+    );
+    CLOCK.set(604_801);
+    assert!(
+        policy
+            .check(&mut history, &[edit("a", "ci")], |_, _| {})
+            .is_err()
+    );
+    assert_eq!(history.len(), 2);
 }

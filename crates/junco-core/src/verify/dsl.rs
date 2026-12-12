@@ -40,7 +40,7 @@ pub proof fn lemma_empty_operators(
     }
 }
 
-proof fn lemma_star_test_lang(
+pub(crate) proof fn lemma_star_test_lang(
     test: TestView, head: HeadView, candidate: RecordView, word: Seq<RecordView>,
 )
     ensures

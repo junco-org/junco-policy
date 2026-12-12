@@ -249,3 +249,71 @@ fn types_survive_rollback() {
     );
     assert!(validator.history().is_empty());
 }
+
+#[test]
+fn a_last_rule_sees_only_recent_events() {
+    let fields = [("action", Ty::Str)];
+    let at = |action: &str, ts: i64| {
+        Record::new([
+            ("action", Value::str(action)),
+            ("_timestamp", Value::int(ts)),
+        ])
+    };
+    let forbid = forbid_send(atom("action", Comparison::Eq, Pattern::constant("read"))).within(60);
+    assert!(matches!(
+        check_rule(
+            &fields,
+            forbid.clone(),
+            &[at("read", 100), at("noop", 150)],
+            &at("send", 160)
+        ),
+        Decision::Denied(_)
+    ));
+    assert!(
+        check_rule(
+            &fields,
+            forbid.clone(),
+            &[at("read", 100), at("noop", 150)],
+            &at("send", 161)
+        )
+        .is_grant()
+    );
+    assert!(
+        check_rule(
+            &fields,
+            forbid.clone(),
+            &[at("read", 200), at("noop", 100)],
+            &at("send", 205)
+        )
+        .is_grant()
+    );
+    assert!(
+        check_rule(
+            &fields,
+            forbid,
+            &[at("read", 100)],
+            &text(&[("action", "send")])
+        )
+        .is_grant()
+    );
+
+    let require = Rule::new(
+        RuleMode::Require,
+        Head::new([("action", Pattern::constant("send"))]),
+        prior(atom("action", Comparison::Eq, Pattern::constant("read"))),
+    )
+    .within(60);
+    assert!(
+        check_rule(
+            &fields,
+            require.clone(),
+            &[at("read", 100)],
+            &at("send", 160)
+        )
+        .is_grant()
+    );
+    assert!(matches!(
+        check_rule(&fields, require, &[at("read", 100)], &at("send", 161)),
+        Decision::Denied(_)
+    ));
+}

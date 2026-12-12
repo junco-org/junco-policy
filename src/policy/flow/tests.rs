@@ -5,7 +5,7 @@ use history_syntax::Ty;
 use junco_core::HistoryError;
 
 use super::*;
-use crate::fields::ACTION;
+use crate::fields::{ACTION, TIMESTAMP};
 use crate::{JuncoParser, RuleSet};
 
 fn event(principal: &str, handle: &str, action: FlowAction, label: &str) -> Record {
@@ -14,6 +14,7 @@ fn event(principal: &str, handle: &str, action: FlowAction, label: &str) -> Reco
         (HANDLE, handle.into()),
         (ACTION, action.into()),
         (LABEL, label.into()),
+        (TIMESTAMP, Value::int(0)),
     ])
 }
 
@@ -264,6 +265,7 @@ fn sparse_records_are_rejected() {
             (HANDLE, Value::int(2)),
             (ACTION, action.into()),
             (LABEL, label.into()),
+            (TIMESTAMP, Value::int(0)),
         ])
     };
     let mut history =
@@ -311,4 +313,67 @@ fn flow_actions_round_trip_through_record_names() {
         assert_eq!(Value::from(action), Value::str(action.as_str()));
     }
     assert!("send".parse::<FlowAction>().is_err());
+}
+
+#[test]
+fn taint_lapses_after_three_hours() {
+    use crate::policy::rules::CLOCK;
+    let mut history = history(&[
+        event("B", "$2", FlowAction::Read, "untrusted"),
+        event("B", "$2", FlowAction::Receive, "untrusted"),
+    ]);
+    let candidate = event("B", "$2", FlowAction::Contact, "sink");
+    CLOCK.set(10_800);
+    assert!(policy().decide(&history, &candidate).is_some());
+    CLOCK.set(10_801);
+    policy()
+        .check(&mut history, from_ref(&candidate), |_, _| {})
+        .unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(
+        history.as_slice()[0].get(TIMESTAMP),
+        Some(&Value::int(10_801))
+    );
+}
+
+#[test]
+fn a_supplied_timestamp_is_replaced() {
+    use crate::policy::rules::CLOCK;
+    CLOCK.set(50);
+    let mut history = history(&[]);
+    let forged = Record::new([
+        (PRINCIPAL, "B".into()),
+        (HANDLE, "$2".into()),
+        (ACTION, FlowAction::Read.into()),
+        (LABEL, "trusted".into()),
+        (TIMESTAMP, Value::int(999_999)),
+    ]);
+    policy()
+        .check(&mut history, from_ref(&forged), |_, _| {})
+        .unwrap();
+    assert_eq!(history.as_slice()[0].get(TIMESTAMP), Some(&Value::int(50)));
+}
+
+#[test]
+fn time_never_runs_backwards() {
+    use crate::policy::rules::CLOCK;
+    let mut history = history(&[event("B", "$2", FlowAction::Read, "trusted")]);
+    history
+        .push(Record::new([
+            (PRINCIPAL, "B".into()),
+            (HANDLE, "$2".into()),
+            (ACTION, FlowAction::Read.into()),
+            (LABEL, "trusted".into()),
+            (TIMESTAMP, Value::int(500)),
+        ]))
+        .unwrap();
+    CLOCK.set(100);
+    let read = event("B", "$2", FlowAction::Read, "trusted");
+    policy()
+        .check(&mut history, from_ref(&read), |_, _| {})
+        .unwrap();
+    assert_eq!(
+        history.as_slice().last().and_then(|e| e.get(TIMESTAMP)),
+        Some(&Value::int(500))
+    );
 }

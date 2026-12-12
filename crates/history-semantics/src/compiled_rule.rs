@@ -121,6 +121,7 @@ pub mod verify {
         &&& books::snapshot_wf(s, cap) && books::snapshot_published(books::registry_id(&compiled.store), s)
         &&& junco_core::flat::verify::structural_wf(compiled.template) && compiled.template.head@.len() == cap
         &&& compiled.mode == compiled.source@.mode && dsl::rule_wf(compiled.source@@)
+        &&& compiled.last == compiled.source@.last
         &&& history_syntax::spec::records::ty_le(dsl::rule_ty(compiled.source@@), junco_core::compile::registry_ty(s.fields))
         &&& language::compiled(compiled.source@, compiled.template, s.fields, s.book)
         &&& decision::runtime_represents(compiled.template, compiled.runtime)
@@ -219,7 +220,7 @@ pub mod verify {
 
     pub open(crate) spec fn compiled_structure_frame(before: CompiledRule, after: CompiledRule) -> bool {
         compiled_wf(after) && source_rule(after) == source_rule(before)
-            && after.store == before.store && after.mode == before.mode
+            && after.store == before.store && after.mode == before.mode && after.last == before.last
             && after.template == before.template && compiled_snapshot(after) == compiled_snapshot(before)
     }
 
@@ -355,12 +356,25 @@ pub mod verify {
         }
     }
 
+    pub open(crate) spec fn numeric_window_result(template: FlatPair<u64>, request: history_store::store::Event,
+        stored: StoredHistory, start: nat, result: Result<Option<bool>, HistoryError>) -> bool {
+        result matches Ok(answer) ==> match answer {
+            None => crate::compile::verify::head_rejects(template, request),
+            Some(accepted) => exists|bindings: junco_core::kernel::Bindings|
+                crate::compile::verify::bindings_match(template, request, bindings)
+                    && junco_core::verify::history_specs::event_wf(bindings@, bindings@.len())
+                    && accepted == crate::compile::verify::source_regex(template, template.root as nat,
+                        bindings@, history_store::store::verify::events_view(raw::stored_events(&stored)).skip(start as int)),
+        }
+    }
+
     pub(crate) proof fn lemma_record_result(compiled: CompiledRule, history: History, candidate: Record,
         request: NumericEvent, s: Snapshot, result: Result<Option<bool>, HistoryError>)
         requires compiled_wf(compiled), raw::history_wf(history), compiled.store == raw::store_of(history),
             books::snapshot_wf(s, compiled.store.capacity_spec()), books::snapshot_extends(compiled_snapshot(compiled), s),
             books::snapshot_extends(raw::history_snapshot(history), s), books::record_encoded(s, candidate@, request),
             encoding::event_representation(books::numeric_values(request), request@),
+            compiled.source@.last is None,
             numeric_result(compiled.template, request, *history.numeric(), result),
         ensures dsl_result(compiled.source@, history, candidate, result),
             result matches Ok(answer) ==> (answer == Some(true)) == junco_core::verify::history_specs::pair_lang(
@@ -395,6 +409,63 @@ pub mod verify {
             }
         }
     }
+
+    pub(crate) proof fn lemma_window_result(compiled: CompiledRule, history: History, candidate: Record,
+        request: NumericEvent, s: Snapshot, start: nat, result: Result<Option<bool>, HistoryError>)
+        requires compiled_wf(compiled), raw::history_wf(history), compiled.store == raw::store_of(history),
+            books::snapshot_wf(s, compiled.store.capacity_spec()), books::snapshot_extends(compiled_snapshot(compiled), s),
+            books::snapshot_extends(raw::history_snapshot(history), s), books::record_encoded(s, candidate@, request),
+            encoding::event_representation(books::numeric_values(request), request@),
+            start == dsl::rule_start(compiled.source@@, candidate@, dsl::history_view(raw::raw_events(history))),
+            numeric_window_result(compiled.template, request, *history.numeric(), start, result),
+        ensures dsl_result(compiled.source@, history, candidate, result),
+    {
+        let old = compiled_snapshot(compiled);
+        let raw_ev = raw::raw_events(history);
+        let word = raw::numeric_word(history);
+        raw::lemma_history_word(history, s);
+        history_store::history::lemma_stored_history_view(*history.numeric());
+        junco_core::verify::window::lemma_rule_history(compiled.source@@, candidate@, dsl::history_view(raw_ev));
+        let raw_win = raw_ev.skip(start as int);
+        let word_win = word.skip(start as int);
+        let num_win = history_store::store::verify::events_view(raw::stored_events(history.numeric())).skip(start as int);
+        assert(dsl::history_view(raw_win) =~= dsl::history_view(raw_ev).skip(start as int));
+        assert(language::word_encoded(s.fields, s.book, dsl::history_view(raw_win), word_win)) by {
+            assert forall|i: int| 0 <= i < raw_win.len() implies
+                language::record_encoded(s.fields, s.book, dsl::history_view(raw_win)[i], word_win[i]) by {
+                assert(dsl::history_view(raw_win)[i] == raw::raw_word(history)[start as int + i]);
+                assert(word_win[i] == word[start as int + i]);
+            }
+        }
+        assert(encoding::word_representation(word_win, num_win)) by {
+            assert forall|i: int| 0 <= i < word_win.len() implies
+                encoding::event_representation(word_win[i], num_win[i]) by {
+                assert(word_win[i] == word[start as int + i]);
+                assert(num_win[i] == (*history.numeric())@.events[start as int + i]);
+            }
+        }
+        language::rule_evaluation_pair_lang(compiled.source@, compiled.template, old.fields, old.book, s.fields, s.book,
+            candidate, books::numeric_values(request), raw_win, word_win, request@, num_win);
+        assert forall|i: int| 0 <= i < word_win.len() implies (#[trigger] word_win[i]).len() == books::numeric_values(request).len() by {
+            assert(language::record_encoded(s.fields, s.book, dsl::history_view(raw_win)[i], word_win[i]));
+        }
+        crate::compile::verify::lemma_flat_head(compiled.template, books::numeric_values(request), request@);
+        if let Ok(answer) = result {
+            match answer {
+                None => crate::compile::verify::lemma_head_rejects(compiled.template, request),
+                Some(accepted) => {
+                    let bindings = choose|bindings: junco_core::kernel::Bindings|
+                        crate::compile::verify::bindings_match(compiled.template, request, bindings)
+                            && junco_core::verify::history_specs::event_wf(bindings@, bindings@.len())
+                            && accepted == crate::compile::verify::source_regex(compiled.template,
+                                compiled.template.root as nat, bindings@, num_win);
+                    crate::compile::verify::lemma_bindings_match(compiled.template, request, bindings);
+                    crate::compile::verify::lemma_flat_regex(compiled.template, compiled.template.root as nat,
+                        books::numeric_values(request), request@, word_win, num_win, bindings@);
+                },
+            }
+        }
+    }
     }
 }
 
@@ -403,6 +474,7 @@ pub mod verify {
 pub struct CompiledRule {
     pub(crate) template: FlatPair<u64>,
     pub(crate) mode: RuleMode,
+    pub(crate) last: Option<u32>,
     pub(crate) store: Arc<Store>,
     pub(crate) runtime: RuleRuntime,
     #[cfg(verus_keep_ghost)]
@@ -420,6 +492,75 @@ verus! {
 impl CompiledRule {
     pub closed spec fn mode_spec(&self) -> RuleMode { self.mode }
 }
+}
+
+/// Index of the first event inside the window of `seconds` ending at `candidate`.
+#[verus_verify]
+#[verus_spec(start =>
+    ensures start <= events@.len(),
+        start as nat == dsl::window_start(seconds, candidate@, dsl::history_view(events@)),
+)]
+fn window_start(events: &[Record], candidate: &Record, seconds: u32) -> usize {
+    let now = match candidate.get("_timestamp") {
+        Some(history_syntax::Value::Int(now)) => *now,
+        _ => {
+            proof! {
+                junco_core::verify::window::lemma_window_start(
+                    seconds,
+                    candidate@,
+                    dsl::history_view(events@),
+                    events@.len() as int,
+                );
+            }
+            return events.len();
+        }
+    };
+    let mut start = events.len();
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant start <= events@.len(),
+            candidate@.contains_key(history_syntax::spec::records::timestamp()),
+            candidate@[history_syntax::spec::records::timestamp()]
+                == history_syntax::spec::records::ValueView::Int(now),
+            forall|j: int| start <= j < events@.len() ==>
+                dsl::recent(seconds, candidate@, #[trigger] dsl::history_view(events@)[j]),
+        decreases start,
+    ))]
+    while start > 0 {
+        let prev = start - 1;
+        match events[prev].get("_timestamp") {
+            Some(history_syntax::Value::Int(at))
+                if (*at as i128) + (seconds as i128) >= (now as i128) =>
+            {
+                proof! {
+                    assert(dsl::history_view(events@)[prev as int] == events@[prev as int]@);
+                    assert(dsl::recent(seconds, candidate@, dsl::history_view(events@)[prev as int]));
+                }
+                start = prev;
+            }
+            _ => {
+                proof! {
+                    assert(dsl::history_view(events@)[prev as int] == events@[prev as int]@);
+                    assert(!dsl::recent(seconds, candidate@, dsl::history_view(events@)[prev as int]));
+                    junco_core::verify::window::lemma_window_start(
+                        seconds,
+                        candidate@,
+                        dsl::history_view(events@),
+                        start as int,
+                    );
+                }
+                return start;
+            }
+        }
+    }
+    proof! {
+        junco_core::verify::window::lemma_window_start(
+            seconds,
+            candidate@,
+            dsl::history_view(events@),
+            0,
+        );
+    }
+    0
 }
 
 #[verus_verify]
@@ -501,6 +642,7 @@ impl CompiledRule {
         if match_limit.is_some() {
             warn_match_cost(&rule.tail);
         }
+        let last = rule.last;
         rule.dispose();
         let runtime = match RuleRuntime::new_for_rule(
             owner,
@@ -518,6 +660,7 @@ impl CompiledRule {
             Ok(Self {
                 template,
                 mode,
+                last,
                 store,
                 runtime,
                 #[cfg(verus_keep_ghost)]
@@ -634,9 +777,28 @@ impl CompiledRule {
             assert(compiled_wf(*self));
         }
         proof_decl! { let ghost observed = self.runtime.snapshots@; }
-        let first = self
-            .runtime
-            .accepts(&self.template, request, history.numeric(), limits, world);
+        proof! { raw::lemma_history_word(*history, _snapshot@); }
+        #[expect(
+            clippy::manual_map,
+            reason = "Verus verifies the explicit match directly"
+        )]
+        let start = match self.last {
+            None => None,
+            Some(seconds) => Some(window_start(history.as_slice(), _candidate, seconds)),
+        };
+        let first = match start {
+            None => self
+                .runtime
+                .accepts(&self.template, request, history.numeric(), limits, world),
+            Some(start) => self.runtime.accepts_window(
+                &self.template,
+                request,
+                history.numeric(),
+                start,
+                limits,
+                world,
+            ),
+        };
         proof! {
             let key = (history.id(), history.numeric().revision());
             let events = history_store::store::verify::events_view(raw::stored_events(history.numeric()));
@@ -675,13 +837,23 @@ impl CompiledRule {
                     assert(decision::runtime_represents(self.template, replacement));
                 }
                 proof_decl! { let ghost new_snapshots = replacement.snapshots@; }
-                let answer = replacement.accepts(
-                    &self.template,
-                    request,
-                    history.numeric(),
-                    limits,
-                    world,
-                )?;
+                let answer = match start {
+                    None => replacement.accepts(
+                        &self.template,
+                        request,
+                        history.numeric(),
+                        limits,
+                        world,
+                    )?,
+                    Some(start) => replacement.accepts_window(
+                        &self.template,
+                        request,
+                        history.numeric(),
+                        start,
+                        limits,
+                        world,
+                    )?,
+                };
                 proof! {
                     let key = (history.id(), history.numeric().revision());
                     let events = history_store::store::verify::events_view(raw::stored_events(history.numeric()));
@@ -699,7 +871,12 @@ impl CompiledRule {
             }
             other => other,
         };
-        proof! { lemma_record_result(entry, *history, *_candidate, *request, _snapshot@, result); }
+        proof! {
+            match start {
+                None => lemma_record_result(entry, *history, *_candidate, *request, _snapshot@, result),
+                Some(start) => lemma_window_result(entry, *history, *_candidate, *request, _snapshot@, start as nat, result),
+            }
+        }
         result
     }
 }

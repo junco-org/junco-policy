@@ -277,7 +277,7 @@ impl PolicyAnalyzer {
 
     fn lower_parts(&mut self,mode:RuleMode,head:&Head,tail:&RegexExpr) -> (result:Result<(FlatPair<u64>,FlatRule<Value>),CompileError>)
         requires old(self).wf(),
-        ensures ({ let r=Rule{mode,head:*head,tail:*tail}; let a=*old(self); let b=*final(self);
+        ensures ({ let r=Rule{mode,head:*head,tail:*tail,last:None}; let a=*old(self); let b=*final(self);
             &&& b.wf() && b.rules==a.rules && b.flats==a.flats && b.universes==a.universes && b.declared==a.declared && b.owner==a.owner
             &&& b@.rules==a@.rules && b@.domains==a@.domains && b.owner()==a.owner()
             &&& constants_frame(a.constants,b.constants) && fl::registry_from(a.registry_view(),b.registry_view(),r@)
@@ -295,7 +295,7 @@ impl PolicyAnalyzer {
             }
         }),
     {
-        let ghost r=Rule{mode,head:*head,tail:*tail}; let ghost before=*self;
+        let ghost r=Rule{mode,head:*head,tail:*tail,last:None}; let ghost before=*self;
         let flat_result=flatten_rule_parts(mode,head,tail,&mut self.constants.registry,&mut Unmetered,&mut ObservationWorld);
         proof { lemma_field_registration(before.constants,self.constants); }
         let flat=match flat_result { Ok(flat)=>flat, Err(e)=>{
@@ -366,12 +366,15 @@ impl PolicyAnalyzer {
             junco_core::verify::history_specs::no_invariant_compile_failure(result),
             result matches Ok(id) ==> final(self)@.known==spec::known_with(old(self)@.known,spec::rule_known(rule@))
                 && final(self)@.rules==old(self)@.rules.push(rule@) && sem::rule_wf(rule@)
+                && rule@.last is None
                 && id.index()==old(self)@.rules.len() && id.owner()==final(self).owner() && id.owner()!=0,
-            result matches Err(e) ==> final(self)@.rules==old(self)@.rules && fl::compile_error(e,rule@,old(self).registry_view(),MAX_ARITY as nat),
-            sem::rule_wf(rule@) && compatible(registry_ty(old(self).registry_view()),sem::rule_ty(rule@))
+            result matches Err(e) ==> final(self)@.rules==old(self)@.rules
+                && ((e is Windowed && rule@.last is Some) || fl::compile_error(e,rule@,old(self).registry_view(),MAX_ARITY as nat)),
+            rule@.last is None && sem::rule_wf(rule@) && compatible(registry_ty(old(self).registry_view()),sem::rule_ty(rule@))
                 && (registry_names(old(self).registry_view())+sem::rule_fields(rule@)).len()<=MAX_ARITY
                 ==> (result is Ok || (result matches Err(CompileError::Runtime(e)) && sem::resource_error(e))),
     {
+        if rule.last.is_some() { return Err(CompileError::Windowed); }
         let ghost before=*self;
         let lowered=self.lower_parts(rule.mode,&rule.head,&rule.tail);
         proof { lemma_known_count(before.constants); lemma_known_count(self.constants); }

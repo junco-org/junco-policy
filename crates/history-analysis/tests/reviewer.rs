@@ -12,7 +12,7 @@ use junco_core::spec::{
     questions::*,
     semantics::{
         self as sem, head_matches, history_view, lang, least_violation, policy_denies,
-        policy_permits, rule_violated_view,
+        policy_permits, rule_violated_view, unwindowed,
     },
 };
 use junco_core::verify::{
@@ -185,6 +185,7 @@ pub proof fn theorem_vacuity_corollaries(a: AnalyzerView,r: nat,f: nat,v_never: 
 pub proof fn theorem_analyzer_to_monitor<M>(a: AnalyzerView,p: Seq<nat>,q: Seq<nat>,vp: ValidatorView,vq: ValidatorView,
     request: Request<M>, txp: Transaction, txq: Transaction, result_p: Result<Decision<M>,HistoryError>,result_q: Result<Decision<M>,HistoryError>)
     requires at_least_as_strict_spec(a,p,q,InclusionView::Holds),vp.rules==rules_of(a,p),vq.rules==rules_of(a,q),vq.history==vp.history,
+        unwindowed(vp.rules),unwindowed(vq.rules),
         in_domains(a.domains,request.event@,history_view(vp.history)),inputs_int(policy_orders(a.rules),request.event@,history_view(vp.history)),
         check_step(vp,txp,request,result_p),check_step(vq,txq,request,result_q),
         result_p is Ok && result_p->Ok_0 is Grant,
@@ -269,7 +270,7 @@ fn analyzer_client(rule: &Rule,head: &Head,l: &RegexExpr,r: &RegexExpr)
 }
 
 fn resource_checked_registration(a: &mut PolicyAnalyzer,r: &Rule) -> (result: Result<RuleId,CompileError>)
-    requires old(a).wf(),add_rule_capacity(old(a)@,r@),sem::rule_wf(r@),compatible(registry_ty(old(a).registry_view()),sem::rule_ty(r@)),
+    requires old(a).wf(),r@.last is None,add_rule_capacity(old(a)@,r@),sem::rule_wf(r@),compatible(registry_ty(old(a).registry_view()),sem::rule_ty(r@)),
         (registry_names(old(a).registry_view())+sem::rule_fields(r@)).len()<=MAX_ARITY,
     ensures final(a).wf(), result is Ok || (result matches Err(CompileError::Runtime(e)) && sem::resource_error(e)),
 { a.add_rule(r) }

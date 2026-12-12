@@ -822,6 +822,7 @@ pub open spec fn compile_error(e: CompileError, rule: RuleView, before: Registry
         CompileError::DuplicateHeadField { field } => exists|i: int, j: int| 0 <= i < j < rule.head.len() && (#[trigger] rule.head[i]).0 == field@ && (#[trigger] rule.head[j]).0 == field@,
         CompileError::VariableFieldConflict { name } => exists|i: int, j: int| 0 <= i < j < rule.head.len() && (#[trigger] rule.head[i]).1 == PatternView::Variable(name@) && (#[trigger] rule.head[j]).1 == PatternView::Variable(name@),
         CompileError::UnboundVariable { .. } => !dsl::regex_scoped(rule.tail, rule.head),
+        CompileError::Windowed => false,
     }
 }
 

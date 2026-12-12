@@ -459,6 +459,7 @@ pub mod records {
                 ("principal"@, p), ("resource"@, r)],
             tail: somewhere(TestView::And(seq![eq("action"@, PatternView::Constant(ValueView::Str("edit"@))),
                 eq("principal"@, p), eq("resource"@, r)])),
+            last: None,
         }
     }
 

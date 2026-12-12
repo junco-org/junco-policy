@@ -20,5 +20,5 @@ pub use key_hash::KeyHash;
 pub use record::{Record, Ty, Value};
 pub use syntax::{
     AtomPattern, Comparison, Component, Head, MAX_ARITY, Pattern, RegexExpr, Rule, RuleMode,
-    TestExpr,
+    TIMESTAMP, TestExpr,
 };

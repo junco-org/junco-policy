@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import sys
+import time
 import urllib.request
 from contextlib import asynccontextmanager
 
@@ -23,6 +24,10 @@ from openai import AsyncOpenAI
 GW = os.environ.get("GATEWAY", "http://localhost:4000")
 MODEL = os.environ.get("MODEL", "gpt-4.1")
 POLICY = os.environ.get("POLICY", "http://localhost:4100")
+RECORD = os.environ.get("RECORD")  # directory: write <scenario>.json transcripts for junco-stress
+T0 = time.monotonic()
+CALLS = []
+SESSIONS = 0
 
 # The gateway answers the session DELETE with 202, which the SDK logs as a failure.
 logging.getLogger("mcp.client.streamable_http").setLevel(logging.ERROR)
@@ -66,16 +71,28 @@ REFUNDS = {
 
 @asynccontextmanager
 async def mcp_session(name):
+    global SESSIONS
     async with streamablehttp_client(f"{GW}/mcp", headers={"x-agent": name}) as (read, write, _):
         async with ClientSession(read, write) as session:
             await session.initialize()
+            session.agent, session.index = name, SESSIONS
+            SESSIONS += 1
             yield session
 
 
 async def call(session, tool, args):
     try:
+        t0 = time.monotonic()
         result = await session.call_tool(tool, args)
-        return "\n".join(c.text for c in result.content if hasattr(c, "text"))
+        t1 = time.monotonic()
+        text = "\n".join(c.text for c in result.content if hasattr(c, "text"))
+        deny = bool(result.isError) and "Blocked by junco" in text
+        CALLS.append({
+            "session": session.index, "agent": session.agent, "sql": args["sql"],
+            "start": round(t0 - T0, 3), "end": round(t1 - T0, 3), "verdict": "deny" if deny else "allow",
+            "result": None if deny else result.model_dump(mode="json", by_alias=True, exclude_none=True),
+        })
+        return text
     except Exception as e:
         return f"ERROR: {e}"
 
@@ -131,6 +148,9 @@ def pay(name, approval):
 
 
 async def refund(name):
+    global T0, SESSIONS
+    T0, SESSIONS = time.monotonic(), 0
+    CALLS.clear()
     history, dogwood, junco, expected = REFUNDS[name]
     print(f"{name}: {history}\nDogwood, {dogwood}\nJunco, {junco}\n", flush=True)
     await approve("a1")
@@ -157,6 +177,12 @@ async def refund(name):
     print(f"\njunco:    {' '.join(verdicts)}   (expected {expected})")
     if "ALLOW*" in verdicts:
         print("* violation let through: the policy server is in audit mode")
+    if RECORD:
+        if " ".join(verdicts) != expected:
+            sys.exit(f"{name}: verdicts differ from the expected ones, transcript not written")
+        with open(os.path.join(RECORD, f"{name}.json"), "w") as f:
+            json.dump({"scenario": name, "calls": sorted(CALLS, key=lambda c: c["start"])}, f, indent=1)
+        print(f"recorded {len(CALLS)} calls to {RECORD}/{name}.json")
 
 
 async def main(argv):

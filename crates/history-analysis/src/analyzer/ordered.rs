@@ -1489,10 +1489,10 @@ pub(crate) proof fn lemma_strict_verdict(a: PolicyAnalyzer, o: AnalyzerView, p: 
 
 /// The fields a pair of tails compares with `>` are the orders of the two rules holding them.
 pub(crate) proof fn lemma_tail_orders(head: HeadView, left: RegexView, right: RegexView)
-    ensures spec::policy_orders(seq![RuleView { mode: RuleMode::Forbid, head, tail: left },
-        RuleView { mode: RuleMode::Forbid, head, tail: right }]) == spec::tail_orders(left, right),
+    ensures spec::policy_orders(seq![RuleView { mode: RuleMode::Forbid, head, tail: left, last: None },
+        RuleView { mode: RuleMode::Forbid, head, tail: right, last: None }]) == spec::tail_orders(left, right),
 {
-    let rules = seq![RuleView { mode: RuleMode::Forbid, head, tail: left }, RuleView { mode: RuleMode::Forbid, head, tail: right }];
+    let rules = seq![RuleView { mode: RuleMode::Forbid, head, tail: left, last: None }, RuleView { mode: RuleMode::Forbid, head, tail: right, last: None }];
     assert forall|f: FieldView| spec::policy_orders(rules).contains(f) == spec::tail_orders(left, right).contains(f) by {
         lemma_policy_orders(rules, f);
         if rule_orders(rules[0]).contains(f) {}
@@ -1504,8 +1504,8 @@ pub(crate) proof fn lemma_tail_orders(head: HeadView, left: RegexView, right: Re
 /// Tail inclusion decided on the ordered view of an analyzer storing the two tails as rules.
 pub(crate) proof fn lemma_tail_verdict(t: PolicyAnalyzer, a: AnalyzerView, o: AnalyzerView,
     head: HeadView, left: RegexView, right: RegexView, v: InclusionView)
-    requires t.wf(), t@.rules == seq![RuleView { mode: RuleMode::Forbid, head, tail: left },
-            RuleView { mode: RuleMode::Forbid, head, tail: right }],
+    requires t.wf(), t@.rules == seq![RuleView { mode: RuleMode::Forbid, head, tail: left, last: None },
+            RuleView { mode: RuleMode::Forbid, head, tail: right, last: None }],
         a.domains == t@.domains, a.known == t@.known,
         o == spec::ordered_view(t@, spec::policy_orders(t@.rules)),
         spec::tail_included_spec(o, head, left, right, v),

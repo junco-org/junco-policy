@@ -1,0 +1,19 @@
+# agentgateway for ./stress.sh: MCP only, junco judging every tools/call, playback upstream.
+gateways:
+  default:
+    port: 4010
+mcp:
+  policies:
+    mcpGuardrails:
+      processors:
+      - kind: remote
+        host: 127.0.0.1:9010
+        failureMode: failClosed
+        methods: {"tools/call": full}
+        metadata:
+          agent: 'request.headers["x-agent"]'
+          call: 'mcpGuardrails.call'
+  targets:
+  - name: db
+    mcp:
+      host: http://127.0.0.1:4020/mcp

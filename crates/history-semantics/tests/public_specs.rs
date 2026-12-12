@@ -68,7 +68,7 @@ fn compiled_truth_table(
     ensures result matches Ok((value, rule, answer)) ==>
         history::raw_events(value) == events@
         && compiled::source_rule(rule) == (Rule { mode, head,
-            tail: if universal { RegexExpr::All } else { RegexExpr::Empty } })
+            tail: if universal { RegexExpr::All } else { RegexExpr::Empty }, last: None })
         && answer != Err(HistoryError::WrongHistoryOwner)
         && history_specs::no_invariant_failure(answer)
         && (answer matches Ok(option) ==>
@@ -165,8 +165,8 @@ fn trace_first_diagnostic<D0: Fn(&Record) -> (String, Vec<String>) + Send + Sync
     ensures result matches Ok((value, state, answer)) ==>
         history::raw_events(value) == events@
         && trace::trace_sources(state) == seq![
-            Rule { mode: RuleMode::Forbid, head: first_head, tail: RegexExpr::All },
-            Rule { mode: RuleMode::Require, head: second_head, tail: RegexExpr::Empty }]
+            Rule { mode: RuleMode::Forbid, head: first_head, tail: RegexExpr::All, last: None },
+            Rule { mode: RuleMode::Require, head: second_head, tail: RegexExpr::Empty, last: None }]
         && trace::trace_diagnostic_ids(state) == seq![
             trace::trace_callback_identity(first_diagnostic), trace::trace_callback_identity(second_diagnostic)]
         && answer != Err(HistoryError::WrongHistoryOwner)

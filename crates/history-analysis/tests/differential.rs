@@ -818,11 +818,11 @@ impl Setup {
 
     fn test(&self, rng: &mut Rng, depth: usize) -> TestExpr {
         if depth > 0 && rng.below(3) == 0 {
-            let children = vec![self.test(rng, depth - 1), self.test(rng, depth - 1)];
-            return if rng.below(2) == 0 {
-                TestExpr::And(children)
-            } else {
-                TestExpr::Or(children)
+            return match rng.below(3) {
+                // `<`, `<=` and `>=` lower to negations.
+                0 => TestExpr::not(self.test(rng, depth - 1)),
+                1 => TestExpr::And(vec![self.test(rng, depth - 1), self.test(rng, depth - 1)]),
+                _ => TestExpr::Or(vec![self.test(rng, depth - 1), self.test(rng, depth - 1)]),
             };
         }
         let (pattern, ordered) = match rng.below(6) {
@@ -1361,35 +1361,62 @@ impl<'a> Interpreter<'a> {
     }
 }
 
-// Random policies over two declared fields: enumerate every candidate and bounded history.
+// Random policies over two integer fields: enumerate every candidate and bounded history. `x` is
+// either declared or open; `y` is always declared.
 const PAIR_FIELDS: [&str; 2] = ["x", "y"];
 const PAIR_D0: [i64; 3] = [0, 1, 2];
 const PAIR_D1: [i64; 2] = [0, 1];
-/// Longest history the brute force enumerates.
-const PAIR_BOUND: usize = 3;
-/// Random policies per query kind.
+/// Values of an open `x`: the constants rules mention and three integers either side, enough
+/// for every order between a candidate, an event and the constants.
+const PAIR_OPEN: [i64; 9] = [-3, -2, -1, 0, 1, 2, 3, 4, 5];
+/// Longest history the brute force enumerates with `x` declared, and with `x` open.
+const PAIR_BOUND: [usize; 2] = [3, 2];
+/// Random policies per query kind and per declaration of `x`.
 const PAIR_CASES: usize = 30;
 
-fn pair_domains() -> Domains {
-    Domains::infinite()
-        .with_domain("x", &PAIR_D0.map(Value::int))
-        .expect("domain")
+fn pair_domains(open: bool) -> Domains {
+    let domains = Domains::infinite()
         .with_domain("y", &PAIR_D1.map(Value::int))
-        .expect("domain")
+        .expect("domain");
+    if open {
+        domains
+    } else {
+        domains
+            .with_domain("x", &PAIR_D0.map(Value::int))
+            .expect("domain")
+    }
 }
 
-fn pair_events() -> Vec<Record> {
-    PAIR_D0
-        .into_iter()
-        .flat_map(|x| PAIR_D1.map(|y| Record::new([("x", Value::int(x)), ("y", Value::int(y))])))
+/// The events a verdict ranges over. An open `x` may be absent unless some rule compares it
+/// with `>`, which restricts the verdict to inputs holding an integer there.
+fn pair_events(open: bool, ordered: bool) -> Vec<Record> {
+    let xs: Vec<Option<i64>> = if open {
+        PAIR_OPEN
+            .map(Some)
+            .into_iter()
+            .chain((!ordered).then_some(None))
+            .collect()
+    } else {
+        PAIR_D0.map(Some).to_vec()
+    };
+    xs.into_iter()
+        .flat_map(|x| {
+            PAIR_D1.map(|y| {
+                Record::new(
+                    x.map(|x| ("x", Value::int(x)))
+                        .into_iter()
+                        .chain([("y", Value::int(y))]),
+                )
+            })
+        })
         .collect()
 }
 
-/// Every history of length at most `PAIR_BOUND`, shortest first.
-fn pair_histories(events: &[Record]) -> Vec<Vec<Record>> {
+/// Every history of length at most `bound`, shortest first.
+fn pair_histories(events: &[Record], bound: usize) -> Vec<Vec<Record>> {
     let mut all = vec![Vec::new()];
     let mut layer = vec![Vec::new()];
-    for _ in 0..PAIR_BOUND {
+    for _ in 0..bound {
         layer = layer
             .iter()
             .flat_map(|history: &Vec<Record>| {
@@ -1434,7 +1461,13 @@ fn pair_test(rng: &mut Rng, head: &Head) -> TestExpr {
         Pattern::constant(pair_constant(rng, field))
     };
     let comparison = [Comparison::Eq, Comparison::Neq, Comparison::Gt][rng.below(3)];
-    TestExpr::atom(comparison, AtomPattern::new(field.as_str(), pattern))
+    let atom = TestExpr::atom(comparison, AtomPattern::new(field.as_str(), pattern));
+    // `<`, `<=` and `>=` lower to negations of `>`; a negated `==` holds on an absent field.
+    if rng.below(4) == 0 {
+        TestExpr::not(atom)
+    } else {
+        atom
+    }
 }
 
 fn pair_regex(rng: &mut Rng, head: &Head, depth: usize) -> RegexExpr {
@@ -1569,34 +1602,48 @@ fn pair_denies(rules: &[Rule], policy: &[usize], candidate: &Record, history: &[
         .any(|&index| pair_violated(&rules[index], candidate, history))
 }
 
-/// All domains are declared, so a witness has exactly one real instance.
-fn pair_instance(witness: &Counterexample) -> (Record, Vec<Record>) {
-    fn event(record: &SymbolicRecord) -> Record {
-        assert_eq!(record.0.len(), 2);
+/// Decodes a witness. Declared fields are constants; an open `x` is fresh or absent only when no
+/// rule compares it with `>`.
+fn pair_instance(witness: &Counterexample, open: bool, ordered: bool) -> (Record, Vec<Record>) {
+    let event = |record: &SymbolicRecord| {
         let event = Record::new(record.0.iter().map(|(f, v)| match v {
             Symbolic::Constant(v) => (f.as_str(), v.clone()),
-            Symbolic::Fresh(_) => panic!("declared field {f} is fresh: {record:?}"),
+            Symbolic::Fresh(n) if open && !ordered && f == "x" => {
+                ("x", Value::int(100 + i64::try_from(*n).unwrap()))
+            }
+            Symbolic::Fresh(_) => panic!("{f} is fresh: {record:?}"),
         }));
-        assert!(matches!(event.get("x"), Some(Value::Int(x)) if PAIR_D0.contains(x)));
+        assert!(
+            match event.get("x") {
+                Some(Value::Int(x)) => open || PAIR_D0.contains(x),
+                None => open && !ordered,
+                Some(_) => false,
+            },
+            "{record:?}"
+        );
         assert!(matches!(event.get("y"), Some(Value::Int(y)) if PAIR_D1.contains(y)));
         event
-    }
+    };
     (
         event(&witness.candidate),
         witness.history.iter().map(event).collect(),
     )
 }
 
-/// `verdict` against brute force over every pair with a history of length at most `PAIR_BOUND`:
-/// `Holds` iff no enumerated pair `fails`; a counterexample instantiates to a pair that `fails`,
-/// and is no longer than the bound only if the brute force found a failing pair too.
+/// `verdict` against brute force over every pair of the events the verdict ranges over with a
+/// history of bounded length: `Holds` iff no enumerated pair `fails`; a counterexample
+/// instantiates to a pair that `fails`, and is no longer than the bound only if the brute force
+/// found a failing pair too. `ordered`: whether some rule compares `x` with `>`.
 fn pair_check(
+    open: bool,
+    ordered: bool,
     verdict: Inclusion,
     fails: impl Fn(&Record, &[Record]) -> bool,
     context: &dyn Fn() -> String,
 ) {
-    let events = pair_events();
-    let histories = pair_histories(&events);
+    let events = pair_events(open, ordered);
+    let bound = PAIR_BOUND[usize::from(open)];
+    let histories = pair_histories(&events, bound);
     let brute = events.iter().find_map(|candidate| {
         histories
             .iter()
@@ -1610,14 +1657,14 @@ fn pair_check(
             context()
         ),
         Inclusion::Counterexample(witness) => {
-            let (candidate, history) = pair_instance(&witness);
+            let (candidate, history) = pair_instance(&witness, open, ordered);
             assert!(
                 fails(&candidate, &history),
                 "{witness:?} decodes to {candidate:?}/{history:?}, which does not fail: {}",
                 context()
             );
             assert!(
-                brute.is_some() || history.len() > PAIR_BOUND,
+                brute.is_some() || history.len() > bound,
                 "brute force found no failing pair but {witness:?} is short: {}",
                 context()
             );
@@ -1626,9 +1673,14 @@ fn pair_check(
     }
 }
 
-fn pair_setup(rng: &mut Rng, count: usize) -> (PolicyAnalyzer, Vec<Rule>, Vec<RuleId>) {
+/// Whether some rule compares `x` with `>`.
+fn pair_ordered(rules: &[Rule]) -> bool {
+    rules.iter().any(|rule| gt_field(&rule.tail, "x"))
+}
+
+fn pair_setup(rng: &mut Rng, count: usize, open: bool) -> (PolicyAnalyzer, Vec<Rule>, Vec<RuleId>) {
     let rules = (0..count).map(|_| pair_rule(rng)).collect::<Vec<_>>();
-    let mut analyzer = PolicyAnalyzer::new(pair_domains());
+    let mut analyzer = PolicyAnalyzer::new(pair_domains(open));
     let ids = rules
         .iter()
         .map(|rule| analyzer.add_rule(rule).unwrap())
@@ -1639,75 +1691,91 @@ fn pair_setup(rng: &mut Rng, count: usize) -> (PolicyAnalyzer, Vec<Rule>, Vec<Ru
 #[test]
 fn pair_covered_agrees_with_brute_force() {
     let mut rng = Rng(0x6a75_6e63_6f00_0011);
-    for _ in 0..PAIR_CASES {
-        let (analyzer, rules, ids) = pair_setup(&mut rng, 3);
-        let verdict = analyzer.covered(ids[0], &ids[1..]).unwrap();
-        pair_check(
-            verdict,
-            |c, h| pair_violated(&rules[0], c, h) && !pair_denies(&rules, &[1, 2], c, h),
-            &|| format!("covered: {rules:?}"),
-        );
+    for open in [false, true] {
+        for _ in 0..PAIR_CASES {
+            let (analyzer, rules, ids) = pair_setup(&mut rng, 3, open);
+            let verdict = analyzer.covered(ids[0], &ids[1..]).unwrap();
+            pair_check(
+                open,
+                pair_ordered(&rules),
+                verdict,
+                |c, h| pair_violated(&rules[0], c, h) && !pair_denies(&rules, &[1, 2], c, h),
+                &|| format!("covered (open x: {open}): {rules:?}"),
+            );
+        }
     }
 }
 
 #[test]
 fn pair_redundant_agrees_with_brute_force() {
     let mut rng = Rng(0x6a75_6e63_6f00_0012);
-    for _ in 0..PAIR_CASES {
-        let (analyzer, rules, ids) = pair_setup(&mut rng, 3);
-        let verdict = analyzer.redundant(ids[0], &ids).unwrap();
-        pair_check(
-            verdict,
-            |c, h| pair_denies(&rules, &[0, 1, 2], c, h) != pair_denies(&rules, &[1, 2], c, h),
-            &|| format!("redundant: {rules:?}"),
-        );
+    for open in [false, true] {
+        for _ in 0..PAIR_CASES {
+            let (analyzer, rules, ids) = pair_setup(&mut rng, 3, open);
+            let verdict = analyzer.redundant(ids[0], &ids).unwrap();
+            pair_check(
+                open,
+                pair_ordered(&rules),
+                verdict,
+                |c, h| pair_denies(&rules, &[0, 1, 2], c, h) != pair_denies(&rules, &[1, 2], c, h),
+                &|| format!("redundant (open x: {open}): {rules:?}"),
+            );
+        }
     }
 }
 
 #[test]
 fn pair_at_least_as_strict_agrees_with_brute_force() {
     let mut rng = Rng(0x6a75_6e63_6f00_0013);
-    for _ in 0..PAIR_CASES {
-        let (analyzer, rules, ids) = pair_setup(&mut rng, 4);
-        let verdict = analyzer.at_least_as_strict(&ids[..2], &ids[2..]).unwrap();
-        pair_check(
-            verdict,
-            |c, h| pair_denies(&rules, &[2, 3], c, h) && !pair_denies(&rules, &[0, 1], c, h),
-            &|| format!("at_least_as_strict: {rules:?}"),
-        );
+    for open in [false, true] {
+        for _ in 0..PAIR_CASES {
+            let (analyzer, rules, ids) = pair_setup(&mut rng, 4, open);
+            let verdict = analyzer.at_least_as_strict(&ids[..2], &ids[2..]).unwrap();
+            pair_check(
+                open,
+                pair_ordered(&rules),
+                verdict,
+                |c, h| pair_denies(&rules, &[2, 3], c, h) && !pair_denies(&rules, &[0, 1], c, h),
+                &|| format!("at_least_as_strict (open x: {open}): {rules:?}"),
+            );
+        }
     }
 }
 
 #[test]
 fn pair_tail_included_agrees_with_brute_force() {
     let mut rng = Rng(0x6a75_6e63_6f00_0014);
-    for _ in 0..PAIR_CASES {
-        let head = pair_head(&mut rng);
-        let left = pair_regex(&mut rng, &head, 2);
-        let right = pair_regex(&mut rng, &head, 2);
-        let mut analyzer = PolicyAnalyzer::new(pair_domains());
-        let verdict = analyzer.tail_included(&head, &left, &right).unwrap();
-        let fails = |c: &Record, h: &[Record]| {
-            head_matches(&head, c)
-                && pair_lang(&left, &head, c, h)
-                && !pair_lang(&right, &head, c, h)
-        };
-        if let Inclusion::Counterexample(witness) = &verdict {
-            // Tail counterexamples have globally minimum length (`shortest`).
-            let (_, history) = pair_instance(witness);
-            let events = pair_events();
-            let shortest = pair_histories(&events)
-                .iter()
-                .find(|h| events.iter().any(|c| fails(c, h)))
-                .map(|h| h.len());
-            assert_eq!(
-                shortest.unwrap_or(PAIR_BOUND + 1).min(history.len()),
-                history.len(),
-                "{witness:?} is not shortest: {head:?} {left:?} {right:?}"
-            );
+    for open in [false, true] {
+        for _ in 0..PAIR_CASES {
+            let head = pair_head(&mut rng);
+            let left = pair_regex(&mut rng, &head, 2);
+            let right = pair_regex(&mut rng, &head, 2);
+            let ordered = gt_field(&left, "x") || gt_field(&right, "x");
+            let mut analyzer = PolicyAnalyzer::new(pair_domains(open));
+            let verdict = analyzer.tail_included(&head, &left, &right).unwrap();
+            let fails = |c: &Record, h: &[Record]| {
+                head_matches(&head, c)
+                    && pair_lang(&left, &head, c, h)
+                    && !pair_lang(&right, &head, c, h)
+            };
+            if let Inclusion::Counterexample(witness) = &verdict {
+                // Tail counterexamples have globally minimum length (`shortest`).
+                let (_, history) = pair_instance(witness, open, ordered);
+                let events = pair_events(open, ordered);
+                let bound = PAIR_BOUND[usize::from(open)];
+                let shortest = pair_histories(&events, bound)
+                    .iter()
+                    .find(|h| events.iter().any(|c| fails(c, h)))
+                    .map(|h| h.len());
+                assert_eq!(
+                    shortest.unwrap_or(bound + 1).min(history.len()),
+                    history.len(),
+                    "{witness:?} is not shortest: {head:?} {left:?} {right:?}"
+                );
+            }
+            pair_check(open, ordered, verdict, fails, &|| {
+                format!("tail_included (open x: {open}): {head:?} {left:?} {right:?}")
+            });
         }
-        pair_check(verdict, fails, &|| {
-            format!("tail_included: {head:?} {left:?} {right:?}")
-        });
     }
 }

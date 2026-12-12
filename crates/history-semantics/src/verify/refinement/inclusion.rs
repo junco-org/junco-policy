@@ -11,7 +11,8 @@ use history_syntax::spec::records::{FieldView, RecordView, RegexView, RuleView};
 use history_syntax::syntax::{Component, RuleMode};
 use junco_core::kernel::verify as model;
 use junco_core::spec::questions::{
-    DomainsView, always_denies, denies_view, forbid_all, in_domains, inputs_int, never_denies, refines,
+    DomainsView, always_denies, denies_view, forbid_all, in_domains, inputs_int, never_denies,
+    refines,
 };
 use junco_core::spec::semantics::{head_matches, lang, rule_violated_view, violated_by};
 use junco_core::verify::history_specs as language;

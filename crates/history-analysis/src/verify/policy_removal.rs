@@ -9,8 +9,8 @@ use crate::spec::analyzer::{
 use history_semantics::verify::refinement::semantics;
 use history_syntax::spec::records::{FieldView, RecordView};
 use junco_core::spec::questions::{
-    FreshChoice, InclusionView, admissible, cex_has_instance, covers, denies_view,
-    every_instance, in_domains, inputs_int, instantiates,
+    FreshChoice, InclusionView, admissible, cex_has_instance, covers, denies_view, every_instance,
+    in_domains, inputs_int, instantiates,
 };
 use junco_core::spec::semantics::rule_violated_view;
 use vstd::prelude::*;

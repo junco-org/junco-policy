@@ -449,3 +449,30 @@ fn enum_constants_may_be_quoted_but_not_misspelt() {
     assert!(error("forbid (_, \"edti\", _) => any").contains("is not a constant"));
     assert!(error("forbid (_, edti, _) => any").contains("never used"));
 }
+
+#[test]
+fn last_clause_parses_durations_and_reports_errors() {
+    assert_eq!(
+        rules("forbid (_, edit, _) last 3 hours => any")[0].last,
+        Some(10_800)
+    );
+    assert_eq!(
+        rules("forbid (_, edit, _) last 1h 30m => any")[0].last,
+        Some(5_400)
+    );
+    assert_eq!(rules("forbid (_, edit, _) => any")[0].last, None);
+    assert_eq!(
+        rules("require (_, edit, _) last 2days => any")[0].last,
+        Some(172_800)
+    );
+    assert_eq!(
+        error("forbid (_, edit, _) last soon => any"),
+        "1:26: invalid duration \"soon\": expected number at 0"
+    );
+    assert_eq!(
+        error("forbid (_, edit, _) last 500ms => any"),
+        "1:26: a `last` window is a whole number of seconds, at most 4294967295"
+    );
+    let err = JuncoParser::from_str::<Event>("let last = nil").unwrap_err();
+    assert_eq!((err.line, err.column), (1, 5));
+}

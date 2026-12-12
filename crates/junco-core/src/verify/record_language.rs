@@ -604,11 +604,11 @@ pub proof fn rule_evaluation_pair_lang(rule: Rule, p: FlatPair<u64>, old_fields:
         book.len() == p.head@.len(), record_encoded(fields, book, candidate@, q), word_encoded(fields, book, dsl::history_view(records), word),
         int_ordered(fields, book),
         enc::event_representation(q, request), enc::word_representation(word, history),
-    ensures dsl::rule_evaluation(rule@, candidate, records) == if numeric_head(p, q) {
+    ensures dsl::rule_evaluation_view(rule@, candidate@, dsl::history_view(records)) == if numeric_head(p, q) {
             Some(numeric_tail(p, p.root as nat, q, word)) } else { None },
-        dsl::rule_evaluation(rule@, candidate, records) == if kernel::head_match(kernel_head(p), request, kernel::head_bindings(kernel_head(p), request)) {
+        dsl::rule_evaluation_view(rule@, candidate@, dsl::history_view(records)) == if kernel::head_match(kernel_head(p), request, kernel::head_bindings(kernel_head(p), request)) {
             Some(kernel::pair_lang(kernel_head(p), kernel_regex(p, p.root as nat), request, history)) } else { None },
-        (dsl::rule_evaluation(rule@, candidate, records) == Some(true)) == kernel::pair_lang(kernel_head(p), kernel_regex(p, p.root as nat), request, history),
+        (dsl::rule_evaluation_view(rule@, candidate@, dsl::history_view(records)) == Some(true)) == kernel::pair_lang(kernel_head(p), kernel_regex(p, p.root as nat), request, history),
 {
     let views = dsl::history_view(records);
     flattening_preserves_semantics(rule, p, old_fields, old_book, fields, book, candidate@, q, views, word);
