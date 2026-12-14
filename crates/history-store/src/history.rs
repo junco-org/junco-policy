@@ -201,6 +201,8 @@ pub struct Checkpoint {
 #[verus_verify]
 pub struct History {
     pub(crate) events: Vec<Record>,
+    pub(crate) timestamps: Vec<Option<i64>>,
+    pub(crate) monotonic_timestamps: bool,
     pub(crate) bytes: usize,
     pub(crate) numeric: StoredHistory,
     pub(crate) store: Arc<Store>,
@@ -280,6 +282,7 @@ impl History {
     {
         if self.store.id() != prepared.issuer { return Err(HistoryError::WrongHistoryOwner); }
         allocation(world.try_reserve_vec(&mut self.events, 1))?;
+        allocation(world.try_reserve_vec(&mut self.timestamps, 1))?;
         proof {
             use_type_invariant(&prepared);
             lemma_correspondence_extends(self.events@, self.numeric.events@, history_snapshot(*self), prepared.transaction().after);
@@ -305,8 +308,49 @@ impl History {
         }
         let ghost before = *self;
         let (bytes, count, freed) = self.prepare_append(&event)?;
+        let ts = match event.get("_timestamp") {
+            Some(history_syntax::Value::Int(at)) => Some(*at),
+            _ => None,
+        };
         self.numeric.append_events(&[encoded], limits, world)?;
         self.events.push(event);
+        let n = self.timestamps.len();
+        let still_monotonic = self.monotonic_timestamps
+            && match ts {
+                Some(at) => n == 0 || match self.timestamps[n - 1] {
+                    Some(prev) => prev <= at,
+                    None => false,
+                },
+                None => false,
+            };
+        self.timestamps.push(ts);
+        self.monotonic_timestamps = still_monotonic;
+        proof {
+            assert(self.timestamps@ == before.timestamps@.push(ts));
+            assert(ts == spec_record_timestamp(event@));
+            assert forall|i: int| 0 <= i < self.events@.len() implies
+                #[trigger] self.timestamps@[i] == spec_record_timestamp(self.events@[i]@) by {
+                if i < before.events@.len() { assert(self.events@[i] == before.events@[i]); }
+            }
+            if still_monotonic {
+                assert forall|i: int, j: int| 0 <= i <= j < self.events@.len() implies
+                    (#[trigger] spec_record_timestamp(self.events@[i]@)).unwrap()
+                        <= (#[trigger] spec_record_timestamp(self.events@[j]@)).unwrap() by {
+                    if j < n {
+                        assert(self.events@[i] == before.events@[i] && self.events@[j] == before.events@[j]);
+                    } else if i < j {
+                        assert(self.events@[i] == before.events@[i]);
+                        assert(self.events@[n - 1] == before.events@[n - 1]);
+                        assert(spec_record_timestamp(before.events@[i]@).unwrap()
+                            <= spec_record_timestamp(before.events@[n - 1]@).unwrap());
+                    }
+                }
+                assert forall|i: int| 0 <= i < self.events@.len() implies
+                    (#[trigger] spec_record_timestamp(self.events@[i]@)) is Some by {
+                    if i < n { assert(self.events@[i] == before.events@[i]); }
+                }
+            }
+        }
         proof {
             assert(self.numeric.events@ == before.numeric.events@.push(encoded));
             assert(stored_events(&self.numeric) =~= stored_events(&before.numeric) + seq![encoded]);
@@ -383,6 +427,8 @@ impl History {
         proof_decl! { let ghost snapshot = store_spec::base_snapshot(&*store); }
         Ok(Self {
             events: Vec::new(),
+            timestamps: Vec::new(),
+            monotonic_timestamps: true,
             bytes: 0,
             numeric,
             store,
@@ -543,6 +589,7 @@ impl History {
             reveal(StoredHistory::spec_revision);
         }
         allocation(world.try_reserve_vec(&mut self.events, 1))?;
+        allocation(world.try_reserve_vec(&mut self.timestamps, 1))?;
         #[cfg(verus_keep_ghost)]
         let (encoded, transaction) = self.store.encode_observed(
             &event,
@@ -576,6 +623,30 @@ impl History {
             self.uncharge_tail(len);
         }
         self.events.truncate(len);
+        self.timestamps.truncate(len);
+        if self.timestamps.is_empty() {
+            self.monotonic_timestamps = true;
+        }
+        proof! {
+            if len < before.events@.len() {
+                assert(self.events@ == before.events@.take(len as int));
+                assert(self.timestamps@ == before.timestamps@.take(len as int));
+            }
+            assert forall|i: int| 0 <= i < self.events@.len() implies
+                self.events@[i] == before.events@[i] && #[trigger] self.timestamps@[i] == before.timestamps@[i] by {}
+            if self.monotonic_timestamps && self.events@.len() > 0 {
+                assert forall|i: int, j: int| 0 <= i <= j < self.events@.len() implies
+                    (#[trigger] spec_record_timestamp(self.events@[i]@)).unwrap()
+                        <= (#[trigger] spec_record_timestamp(self.events@[j]@)).unwrap() by {
+                    assert(spec_record_timestamp(before.events@[i]@).unwrap()
+                        <= spec_record_timestamp(before.events@[j]@).unwrap());
+                }
+                assert forall|i: int| 0 <= i < self.events@.len() implies
+                    (#[trigger] spec_record_timestamp(self.events@[i]@)) is Some by {
+                    assert(spec_record_timestamp(before.events@[i]@) is Some);
+                }
+            }
+        }
         proof! {
             if len < before.events@.len() {
                 assert(self.events@ == before.events@.take(len as int));
@@ -644,18 +715,22 @@ impl History {
     ) -> Result<Self, HistoryError> {
         let mut events = Vec::<Record>::new();
         allocation(world.try_reserve_vec_exact(&mut events, self.events.len()))?;
+        let mut timestamps = Vec::<Option<i64>>::new();
+        allocation(world.try_reserve_vec_exact(&mut timestamps, self.timestamps.len()))?;
         let mut numeric_events = Vec::new();
         allocation(world.try_reserve_vec_exact(&mut numeric_events, self.numeric.events.len()))?;
         limits.enforce_memory()?;
         let mut index = 0;
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant index <= self.events@.len(),
             events@.len() == index,
+            timestamps@ == self.timestamps@.take(index as int),
             forall|i: int| 0 <= i < index ==> (#[trigger] events@[i]).field_seq() == self.events@[i].field_seq(),
             numeric_events@ == self.numeric.events@.take(index as int),
             history_wf(*self),
             decreases self.events@.len() - index))]
         while index < self.events.len() {
             events.push(self.events[index].clone());
+            timestamps.push(self.timestamps[index]);
             numeric_events.push(self.numeric.events[index]);
             index += 1;
         }
@@ -685,6 +760,8 @@ impl History {
         proof! { reveal(<StoredHistory as View>::view); }
         let clone = Self {
             events,
+            timestamps,
+            monotonic_timestamps: self.monotonic_timestamps,
             bytes: self.bytes,
             numeric,
             store: share_store(&self.store),
@@ -700,6 +777,11 @@ impl History {
         clone.charge_clone();
         proof! {
             assert(same_rows(clone.events@, self.events@));
+            assert(clone.timestamps@ =~= self.timestamps@);
+            assert forall|i: int| 0 <= i < clone.events@.len() implies
+                #[trigger] clone.events@[i]@ == self.events@[i]@ by {
+                assert(clone.events@[i].field_seq() == self.events@[i].field_seq());
+            }
             assert forall|i: int| 0 <= i < clone.events@.len() implies
                 committed_row(history_snapshot(clone), clone.events@[i], clone.numeric.events@[i]) by {
                 assert(clone.events@[i].field_seq() == self.events@[i].field_seq());
@@ -720,6 +802,21 @@ impl History {
     #[verus_spec(result => ensures result@ == raw_events(*self))]
     pub fn as_slice(&self) -> &[Record] {
         &self.events
+    }
+
+    /// Returns the cached `_timestamp` integer field of each retained event.
+    #[verus_spec(result => requires history_wf(*self),
+        ensures result@.len() == raw_events(*self).len(),
+            forall|i: int| 0 <= i < result@.len() ==> result@[i] == spec_record_timestamp(raw_events(*self)[i]@))]
+    pub fn timestamps(&self) -> &[Option<i64>] {
+        &self.timestamps
+    }
+
+    /// Whether every retained event has an integer `_timestamp` in nondecreasing order.
+    #[verus_spec(result => requires history_wf(*self),
+        ensures result ==> timestamps_monotonic(raw_events(*self)))]
+    pub const fn monotonic_timestamps(&self) -> bool {
+        self.monotonic_timestamps
     }
 
     /// Iterates the original committed events in order.
@@ -1061,6 +1158,30 @@ pub mod verify {
         store_spec::transaction_frame(&*store, tx.before, tx.before, tx) && store_spec::encode_result(tx, record, Err(e))
     }
 
+    pub open spec fn spec_record_timestamp(record: RecordView) -> Option<i64> {
+        if record.contains_key(history_syntax::spec::records::timestamp()) {
+            match record[history_syntax::spec::records::timestamp()] {
+                history_syntax::spec::records::ValueView::Int(at) => Some(at),
+                _ => None,
+            }
+        } else {
+            None
+        }
+    }
+
+    /// Every event has an integer `_timestamp`, in nondecreasing order.
+    pub open spec fn timestamps_monotonic(raw: Seq<Record>) -> bool {
+        (forall|i: int| 0 <= i < raw.len() ==> (#[trigger] spec_record_timestamp(raw[i]@)) is Some)
+        && (forall|i: int, j: int| 0 <= i <= j < raw.len()
+            ==> (#[trigger] spec_record_timestamp(raw[i]@)).unwrap() <= (#[trigger] spec_record_timestamp(raw[j]@)).unwrap())
+    }
+
+    pub open spec fn timestamps_wf(raw: Seq<Record>, timestamps: Seq<Option<i64>>, monotonic: bool) -> bool {
+        timestamps.len() == raw.len()
+        && (forall|i: int| 0 <= i < raw.len() ==> #[trigger] timestamps[i] == spec_record_timestamp(raw[i]@))
+        && (monotonic ==> timestamps_monotonic(raw))
+    }
+
     pub open(super) spec fn history_wf(history: History) -> bool {
         store_spec::store_wf(*history.store)
         && history.registration@.id() == store_spec::registry_id(&*history.store)
@@ -1077,6 +1198,7 @@ pub mod verify {
         && store_spec::snapshot_wf(history_snapshot(history), history.store.capacity_spec())
         && store_spec::snapshot_published(store_spec::registry_id(&*history.store), history_snapshot(history))
         && correspondence(history.events@, history.numeric.events@, history_snapshot(history))
+        && timestamps_wf(history.events@, history.timestamps@, history.monotonic_timestamps)
     }
 
     pub open spec fn raw_word(history: History) -> Seq<RecordView> {

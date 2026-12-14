@@ -497,68 +497,109 @@ impl CompiledRule {
 /// Index of the first event inside the window of `seconds` ending at `candidate`.
 #[verus_verify]
 #[verus_spec(start =>
-    ensures start <= events@.len(),
-        start as nat == dsl::window_start(seconds, candidate@, dsl::history_view(events@)),
+    requires raw::history_wf(*history),
+    ensures start <= raw::raw_events(*history).len(),
+        start as nat == dsl::window_start(seconds, candidate@, dsl::history_view(raw::raw_events(*history))),
 )]
-fn window_start(events: &[Record], candidate: &Record, seconds: u32) -> usize {
+fn window_start(history: &History, candidate: &Record, seconds: u32) -> usize {
+    let ts = history.timestamps();
+    proof_decl! { let ghost h = dsl::history_view(raw::raw_events(*history)); }
     let now = match candidate.get("_timestamp") {
         Some(history_syntax::Value::Int(now)) => *now,
         _ => {
             proof! {
-                junco_core::verify::window::lemma_window_start(
-                    seconds,
-                    candidate@,
-                    dsl::history_view(events@),
-                    events@.len() as int,
-                );
+                junco_core::verify::window::lemma_window_start(seconds, candidate@, h, ts@.len() as int);
             }
-            return events.len();
+            return ts.len();
         }
     };
-    let mut start = events.len();
+    let cutoff = (now as i128) - (seconds as i128);
+    proof! {
+        // An event is recent exactly when its cached timestamp reaches the cutoff.
+        assert forall|j: int| 0 <= j < ts@.len() implies
+            dsl::recent(seconds, candidate@, #[trigger] h[j])
+                == (ts@[j] is Some && ts@[j].unwrap() as int >= cutoff) by {
+            assert(h[j] == raw::raw_events(*history)[j]@);
+        }
+    }
+    if history.monotonic_timestamps() {
+        proof! {
+            assert forall|i: int, j: int| 0 <= i <= j < ts@.len() implies
+                (#[trigger] ts@[i]) is Some && ts@[i].unwrap() <= (#[trigger] ts@[j]).unwrap() by {
+                assert(raw::spec_record_timestamp(raw::raw_events(*history)[i]@) is Some);
+                assert(raw::spec_record_timestamp(raw::raw_events(*history)[j]@) is Some);
+            }
+        }
+        let mut lo = 0;
+        let mut hi = ts.len();
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant lo <= hi <= ts@.len(), h.len() == ts@.len(),
+                forall|j: int| 0 <= j < ts@.len() ==> dsl::recent(seconds, candidate@, #[trigger] h[j])
+                    == (ts@[j] is Some && ts@[j].unwrap() as int >= cutoff),
+                forall|i: int, j: int| 0 <= i <= j < ts@.len() ==>
+                    (#[trigger] ts@[i]) is Some && ts@[i].unwrap() <= (#[trigger] ts@[j]).unwrap(),
+                forall|j: int| 0 <= j < lo ==> !dsl::recent(seconds, candidate@, #[trigger] h[j]),
+                forall|j: int| hi <= j < ts@.len() ==> dsl::recent(seconds, candidate@, #[trigger] h[j]),
+            decreases hi - lo,
+        ))]
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let reaches = match ts[mid] {
+                Some(at) => (at as i128) >= cutoff,
+                None => false,
+            };
+            if reaches {
+                proof! {
+                    assert forall|j: int| mid <= j < ts@.len() implies
+                        dsl::recent(seconds, candidate@, #[trigger] h[j]) by {
+                        assert(ts@[mid as int].unwrap() <= ts@[j].unwrap());
+                    }
+                }
+                hi = mid;
+            } else {
+                proof! {
+                    assert(ts@[mid as int].unwrap() <= ts@[mid as int].unwrap());
+                    assert forall|j: int| 0 <= j <= mid implies
+                        !dsl::recent(seconds, candidate@, #[trigger] h[j]) by {
+                        assert(ts@[j].unwrap() <= ts@[mid as int].unwrap());
+                    }
+                }
+                lo = mid + 1;
+            }
+        }
+        proof! {
+            if lo > 0 { assert(!dsl::recent(seconds, candidate@, h[lo - 1])); }
+            junco_core::verify::window::lemma_window_start(seconds, candidate@, h, lo as int);
+        }
+        return lo;
+    }
+    let mut start = ts.len();
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant start <= events@.len(),
-            candidate@.contains_key(history_syntax::spec::records::timestamp()),
-            candidate@[history_syntax::spec::records::timestamp()]
-                == history_syntax::spec::records::ValueView::Int(now),
-            forall|j: int| start <= j < events@.len() ==>
-                dsl::recent(seconds, candidate@, #[trigger] dsl::history_view(events@)[j]),
+        invariant start <= ts@.len(), h.len() == ts@.len(), ts@.len() == raw::raw_events(*history).len(),
+            h == dsl::history_view(raw::raw_events(*history)),
+            forall|j: int| 0 <= j < ts@.len() ==> dsl::recent(seconds, candidate@, #[trigger] h[j])
+                == (ts@[j] is Some && ts@[j].unwrap() as int >= cutoff),
+            forall|j: int| start <= j < ts@.len() ==> dsl::recent(seconds, candidate@, #[trigger] h[j]),
         decreases start,
     ))]
     while start > 0 {
         let prev = start - 1;
-        match events[prev].get("_timestamp") {
-            Some(history_syntax::Value::Int(at))
-                if (*at as i128) + (seconds as i128) >= (now as i128) =>
-            {
-                proof! {
-                    assert(dsl::history_view(events@)[prev as int] == events@[prev as int]@);
-                    assert(dsl::recent(seconds, candidate@, dsl::history_view(events@)[prev as int]));
-                }
-                start = prev;
+        let reaches = match ts[prev] {
+            Some(at) => (at as i128) >= cutoff,
+            None => false,
+        };
+        if !reaches {
+            proof! {
+                assert(!dsl::recent(seconds, candidate@, h[prev as int]));
+                junco_core::verify::window::lemma_window_start(seconds, candidate@, h, start as int);
             }
-            _ => {
-                proof! {
-                    assert(dsl::history_view(events@)[prev as int] == events@[prev as int]@);
-                    assert(!dsl::recent(seconds, candidate@, dsl::history_view(events@)[prev as int]));
-                    junco_core::verify::window::lemma_window_start(
-                        seconds,
-                        candidate@,
-                        dsl::history_view(events@),
-                        start as int,
-                    );
-                }
-                return start;
-            }
+            return start;
         }
+        proof! { assert(dsl::recent(seconds, candidate@, h[prev as int])); }
+        start = prev;
     }
     proof! {
-        junco_core::verify::window::lemma_window_start(
-            seconds,
-            candidate@,
-            dsl::history_view(events@),
-            0,
-        );
+        junco_core::verify::window::lemma_window_start(seconds, candidate@, h, 0);
     }
     0
 }
@@ -784,7 +825,7 @@ impl CompiledRule {
         )]
         let start = match self.last {
             None => None,
-            Some(seconds) => Some(window_start(history.as_slice(), _candidate, seconds)),
+            Some(seconds) => Some(window_start(history, _candidate, seconds)),
         };
         let first = match start {
             None => self

@@ -9,8 +9,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::convert::Infallible;
 use std::ops::ControlFlow;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, mpsc};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -23,7 +24,7 @@ use ext_mcp::{
     AuthorizationError, McpRequest, McpRequestResult, McpResponse, McpResponseResult, Pass,
     mcp_request_result, mcp_response_result,
 };
-use history_semantics::PolicyDecision;
+use history_semantics::{PolicyDecision, TracePolicy, TraceRule};
 use history_store::{History, Store};
 use junco_policy::fields::{ACTION, HANDLE, LABEL, PRINCIPAL, RESOURCE};
 use junco_policy::{
@@ -54,7 +55,6 @@ static IBAN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\b[A-Z]{2}[0-9]{2}[A-Z0-9]{10,30}\b").unwrap());
 const GATED: &[&str] = &["approvals", "claim_refunds"]; // written only by one literal single-row INSERT
 const APPROVERS: &[&str] = &["manager"]; // humans; an agent may not approve its own refund
-const APPROVAL_TTL: Duration = Duration::from_secs(15 * 60);
 const CLAIM: &str = "claim";
 const APPROVAL: &str = "approval";
 
@@ -65,10 +65,29 @@ const POLICIES: &[(&str, &str)] = &[
         include_str!("../../policies/flow_any.junco"),
     ),
     ("lock.junco", include_str!("../../policies/lock.junco")),
-    ("refund.junco", include_str!("refund.junco")),
 ];
 
+/// `last` clause of `refund.junco`'s rule; `JUNCO_REFUND_WINDOW` (e.g. `5m`) replaces its duration.
+/// The `=>` keeps the match to the rule itself: comments in the file must not repeat it.
+const REFUND_WINDOW: &str = "last 10m =>";
+
+/// `refund.junco` as compiled and served.
+static REFUND_SOURCE: LazyLock<String> = LazyLock::new(|| {
+    let source = include_str!("refund.junco");
+    assert!(
+        source.contains(REFUND_WINDOW),
+        "refund.junco must contain `{REFUND_WINDOW}`"
+    );
+    match std::env::var("JUNCO_REFUND_WINDOW") {
+        Ok(window) => source.replace(REFUND_WINDOW, &format!("last {window} =>")),
+        Err(_) => source.to_owned(),
+    }
+});
+
 fn policy_source(name: &str) -> Option<&'static str> {
+    if name == "refund.junco" {
+        return Some(REFUND_SOURCE.as_str());
+    }
     POLICIES
         .iter()
         .find(|(n, _)| *n == name)
@@ -202,9 +221,8 @@ fn flow_policy() -> FlowPolicy {
     FlowPolicy::new().rule(RuleSet::with_diagnostics(rules, denials))
 }
 
-fn refund_policy() -> RulePolicy {
-    let rules = JuncoParser::from_str::<RefundEvent>(policy_source("refund.junco").unwrap())
-        .expect("refund.junco compiles");
+fn refund_rules(source: &str) -> Vec<TraceRule> {
+    let rules = JuncoParser::from_str::<RefundEvent>(source).expect("refund.junco compiles");
     let denial = |event: &Record| {
         (
             format!(
@@ -219,7 +237,36 @@ fn refund_policy() -> RulePolicy {
             ],
         )
     };
-    RulePolicy::new().rule(RuleSet::with_diagnostics(rules, [denial]))
+    rules
+        .into_iter()
+        .map(move |rule| TraceRule::new(rule, denial))
+        .collect()
+}
+
+fn refund_policy(source: &str) -> RulePolicy {
+    RulePolicy::new().rule(RuleSet::new(refund_rules(source)))
+}
+
+fn refund_judge(store: Arc<Store>, source: &str) -> TracePolicy {
+    TracePolicy::new(store, refund_rules(source)).expect("refund.junco compiles")
+}
+
+const REFUND_SHARDS: usize = 256;
+
+/// Deterministic FNV-1a shard index for a claim id.
+fn shard_of(claim: &str) -> usize {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in claim.as_bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    (h as usize) & (REFUND_SHARDS - 1)
+}
+
+fn now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 struct Gated {
@@ -291,22 +338,143 @@ fn gated(statements: &[Statement]) -> Result<Option<Gated>, String> {
     Ok(found)
 }
 
+struct Parsed {
+    ops: Vec<Op>,
+    gated: Option<Gated>,
+}
+
+fn parse_sql(sql: &str) -> Result<Parsed, String> {
+    let statements = parse(sql)?;
+    let ops: Vec<Op> = statements.iter().flat_map(statement_ops).collect();
+    let gated = gated(&statements)?;
+    Ok(Parsed { ops, gated })
+}
+
+struct PublishJob {
+    seq: u64,
+    ts: u64,
+    enforce: bool,
+    reset: bool,
+    event: Option<EventLog>,
+    agents: Vec<(String, bool)>,
+    tables: Vec<(String, bool, Option<String>, Option<String>)>,
+}
+
+struct EventLog {
+    agent: String,
+    tool: String,
+    sql: String,
+    ops: Vec<Op>,
+    verdict: &'static str,
+    policy: Option<&'static str>,
+    reason: String,
+    fixes: Vec<String>,
+    notes: Vec<String>,
+}
+
+impl PublishJob {
+    fn into_json(self) -> String {
+        let event = match self.event {
+            None => Json::Null,
+            Some(e) => json!({
+                "agent": e.agent,
+                "tool": e.tool,
+                "sql": e.sql,
+                "ops": e.ops.iter().map(|o| json!({
+                    "action": if o.kind == Kind::Read { "read" } else { "write" },
+                    "table": o.table,
+                })).collect::<Vec<_>>(),
+                "verdict": e.verdict,
+                "policy": e.policy,
+                "reason": e.reason,
+                "fixes": e.fixes,
+                "notes": e.notes,
+            }),
+        };
+        let agents: serde_json::Map<String, Json> = self
+            .agents
+            .into_iter()
+            .map(|(a, tainted)| (a, json!({ "tainted": tainted })))
+            .collect();
+        let tables: serde_json::Map<String, Json> = self
+            .tables
+            .into_iter()
+            .map(|(t, tainted, reader, writer)| {
+                let labels: Vec<&str> = [
+                    ("untrusted", UNTRUSTED),
+                    ("sink", SINKS),
+                    ("trusted", TRUSTED),
+                ]
+                .into_iter()
+                .filter(|(_, set)| set.contains(&t.as_str()))
+                .map(|(label, _)| label)
+                .collect();
+                (
+                    t,
+                    json!({ "labels": labels, "tainted": tainted, "reader": reader, "writer": writer }),
+                )
+            })
+            .collect();
+        let mode = if self.enforce { "enforce" } else { "audit" };
+        json!({
+            "seq": self.seq, "ts": self.ts, "mode": mode, "reset": self.reset,
+            "event": event, "agents": agents, "tables": tables,
+        })
+        .to_string()
+    }
+}
+
+const LOG_CAP: usize = 10_000; // live-page backlog: older messages are dropped
+
 struct Hub {
-    log: Mutex<Vec<String>>,
+    log: Mutex<VecDeque<String>>,
     tx: broadcast::Sender<String>,
+    pub_tx: Option<mpsc::SyncSender<PublishJob>>,
+    /// agents currently expecting IBAN harvesting on their next response
+    pending_lookups: AtomicUsize,
+    /// peak retained refund-history events and accounted bytes since the last reset
+    refund_events: AtomicUsize,
+    refund_bytes: AtomicUsize,
 }
 
 impl Hub {
+    #[cfg(test)]
     fn new() -> Self {
         Self {
-            log: Mutex::new(Vec::new()),
+            log: Mutex::new(VecDeque::new()),
             tx: broadcast::channel(1024).0,
+            pub_tx: None,
+            pending_lookups: AtomicUsize::new(0),
+            refund_events: AtomicUsize::new(0),
+            refund_bytes: AtomicUsize::new(0),
         }
+    }
+
+    fn with_async_publisher() -> Arc<Self> {
+        let (pub_tx, pub_rx) = mpsc::sync_channel::<PublishJob>(1024);
+        let hub = Arc::new(Self {
+            log: Mutex::new(VecDeque::new()),
+            tx: broadcast::channel(1024).0,
+            pub_tx: Some(pub_tx),
+            pending_lookups: AtomicUsize::new(0),
+            refund_events: AtomicUsize::new(0),
+            refund_bytes: AtomicUsize::new(0),
+        });
+        let sink = hub.clone();
+        std::thread::spawn(move || {
+            for job in pub_rx {
+                sink.publish(job.into_json());
+            }
+        });
+        hub
     }
 
     fn publish(&self, message: String) {
         let mut log = self.log.lock().unwrap();
-        log.push(message.clone());
+        if log.len() == LOG_CAP {
+            log.pop_front();
+        }
+        log.push_back(message.clone());
         let _ = self.tx.send(message);
     }
 }
@@ -329,10 +497,11 @@ struct Engine {
     agents: BTreeSet<String>,
     seq: u64,
     refund: RulePolicy,
-    refund_hist: History,
-    /// push time of each `refund_hist` event
-    refund_times: VecDeque<Instant>,
-    ttl: Duration,
+    refund_judge: TracePolicy,
+    refund_store: Arc<Store>,
+    /// claim-sharded refund histories; exact because every predicate in `refund.junco` binds `claim == c`
+    refund_hists: Vec<History>,
+    refund_events_total: usize,
     /// call id → (push when the receiver's result is an error, record to push)
     inflight: HashMap<u64, (bool, Record)>,
     /// claim → approvals with a refund the receiver reported failed
@@ -356,6 +525,10 @@ impl Engine {
             ])
             .expect("flow store"),
         );
+        let r_store = refund_store();
+        let refund_hists = (0..REFUND_SHARDS)
+            .map(|_| History::new(r_store.clone()).expect("refund history"))
+            .collect();
         Self {
             enforce,
             lock: LockPolicy::new(lock_store.clone()).expect("lock policy compiles"),
@@ -368,10 +541,11 @@ impl Engine {
             tables: BTreeMap::new(),
             agents: BTreeSet::new(),
             seq: 0,
-            refund: refund_policy(),
-            refund_hist: History::new(refund_store()).expect("refund history"),
-            refund_times: VecDeque::new(),
-            ttl: APPROVAL_TTL,
+            refund: refund_policy(&REFUND_SOURCE),
+            refund_judge: refund_judge(r_store.clone(), &REFUND_SOURCE),
+            refund_store: r_store,
+            refund_hists,
+            refund_events_total: 0,
             inflight: HashMap::new(),
             failed: HashMap::new(),
             calls: 0,
@@ -388,112 +562,100 @@ impl Engine {
     }
 
     fn record(&mut self, record: Record) -> Result<(), String> {
-        self.refund_hist.push(record).map_err(|e| e.to_string())?;
-        self.refund_times.push_back(Instant::now());
-        Ok(())
-    }
-
-    /// Approvals are valid for 15 minutes: forget refund events older than that.
-    fn expire(&mut self) -> Result<(), String> {
-        let stale = self
-            .refund_times
-            .iter()
-            .take_while(|t| t.elapsed() >= self.ttl)
-            .count();
-        if stale > 0 {
-            self.refund_times.drain(..stale);
-            self.refund_hist = History::from_events(
-                self.refund_hist.store().clone(),
-                self.refund_hist.as_slice()[stale..].iter().cloned(),
-            )
+        let shard = &mut self.refund_hists[shard_of(text(&record, CLAIM))];
+        let before = shard.len();
+        self.refund
+            .commit(shard, &record)
             .map_err(|e| e.to_string())?;
-            self.failed.clear();
-            for r in self.refund_hist.as_slice() {
-                if text(r, ACTION) == RefundAction::Failed.as_str() {
-                    self.failed
-                        .entry(text(r, CLAIM).to_owned())
-                        .or_default()
-                        .insert(text(r, APPROVAL).to_owned());
-                }
-            }
-        }
+        self.refund_events_total = self.refund_events_total + shard.len() - before;
+        self.hub
+            .refund_events
+            .fetch_max(self.refund_events_total, Ordering::Relaxed);
+        self.hub
+            .refund_bytes
+            .fetch_max(self.refund_store.history_bytes(), Ordering::Relaxed);
         Ok(())
     }
 
-    fn publish(&mut self, event: Json, reset: bool) {
+    fn publish_job(&mut self, event: Option<EventLog>, reset: bool) {
         self.seq += 1;
-        let agents: serde_json::Map<String, Json> = self
-            .agents
-            .iter()
-            .map(|a| (a.clone(), json!({ "tainted": self.tainted(a) })))
-            .collect();
-        let tables: serde_json::Map<String, Json> = self
-            .tables
-            .iter()
-            .map(|(t, (reader, writer))| {
-                let labels: Vec<&str> = [
-                    ("untrusted", UNTRUSTED),
-                    ("sink", SINKS),
-                    ("trusted", TRUSTED),
-                ]
-                .into_iter()
-                .filter(|(_, set)| set.contains(&t.as_str()))
-                .map(|(label, _)| label)
-                .collect();
-                let tainted = UNTRUSTED.contains(&t.as_str()) || self.tainted_tables.contains(t);
-                (
-                    t.clone(),
-                    json!({ "labels": labels, "tainted": tainted, "reader": reader, "writer": writer }),
-                )
-            })
-            .collect();
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_millis() as u64;
-        let mode = if self.enforce { "enforce" } else { "audit" };
-        let message = json!({
-            "seq": self.seq, "ts": ts, "mode": mode, "reset": reset,
-            "event": event, "agents": agents, "tables": tables,
-        });
-        self.hub.publish(message.to_string());
+        let agents = self
+            .agents
+            .iter()
+            .map(|a| (a.clone(), self.tainted(a)))
+            .collect();
+        let tables = self
+            .tables
+            .iter()
+            .map(|(t, (reader, writer))| {
+                let tainted = UNTRUSTED.contains(&t.as_str()) || self.tainted_tables.contains(t);
+                (t.clone(), tainted, reader.clone(), writer.clone())
+            })
+            .collect();
+        let job = PublishJob {
+            seq: self.seq,
+            ts,
+            enforce: self.enforce,
+            reset,
+            event,
+            agents,
+            tables,
+        };
+        if let Some(tx) = &self.hub.pub_tx {
+            let _ = tx.try_send(job);
+        } else {
+            self.hub.publish(job.into_json());
+        }
+    }
+
+    #[cfg(test)]
+    fn request(&mut self, agent: &str, tool: &str, sql: &str) -> Reply {
+        let parsed = tool.ends_with("execute_sql").then(|| parse_sql(sql));
+        self.request_parsed(agent.to_owned(), tool.to_owned(), sql.to_owned(), parsed)
     }
 
     /// `Ok(call id of a committed gated write)` lets the call through; `Err` is the deny reason.
-    fn request(&mut self, agent: &str, tool: &str, sql: &str) -> Reply {
-        self.agents.insert(agent.to_owned());
-        let mut event = json!({
-            "agent": agent, "tool": tool, "sql": sql, "ops": [], "verdict": "allow",
-            "policy": null, "reason": "", "fixes": [], "notes": [],
-        });
-        if !tool.ends_with("execute_sql") {
-            self.publish(event, false);
+    fn request_parsed(
+        &mut self,
+        agent: String,
+        tool: String,
+        sql: String,
+        parsed: Option<Result<Parsed, String>>,
+    ) -> Reply {
+        self.agents.insert(agent.clone());
+        let Some(parsed) = parsed else {
+            self.publish_job(
+                Some(EventLog {
+                    agent,
+                    tool,
+                    sql,
+                    ops: Vec::new(),
+                    verdict: "allow",
+                    policy: None,
+                    reason: String::new(),
+                    fixes: Vec::new(),
+                    notes: Vec::new(),
+                }),
+                false,
+            );
             return Ok(None);
-        }
-        let statements = match parse(sql) {
-            Ok(statements) => statements,
-            Err(reason) => return self.deny(event, reason),
         };
-        let ops: Vec<Op> = statements.iter().flat_map(statement_ops).collect();
-        event["ops"] = ops
-            .iter()
-            .map(
-                |o| json!({ "action": if o.kind == Kind::Read { "read" } else { "write" }, "table": o.table }),
-            )
-            .collect();
+        let Parsed { ops, gated } = match parsed {
+            Ok(parsed) => parsed,
+            Err(reason) => return self.deny(agent, tool, sql, Vec::new(), reason),
+        };
         for op in &ops {
             self.tables.entry(op.table.clone()).or_default();
         }
-        let gated = match gated(&statements) {
-            Ok(gated) => gated,
-            Err(reason) => return self.deny(event, reason),
-        };
         let mut notes = Vec::new();
-        let judged = self.judge(agent, sql, &ops, gated.as_ref(), &mut notes);
-        event["notes"] = json!(notes);
+        let judged = self.judge(&agent, &sql, &ops, gated.as_ref(), &mut notes);
         let committed = judged.and_then(|(violations, contacts)| {
             let call = if violations.is_empty() || !self.enforce {
-                self.commit(agent, &ops, contacts, gated)?
+                self.commit(&agent, &ops, contacts, gated)?
             } else {
                 None
             };
@@ -501,10 +663,23 @@ impl Engine {
         });
         let (violations, call) = match committed {
             Ok(committed) => committed,
-            Err(e) => return self.deny(event, format!("policy failed: {e}")),
+            Err(e) => return self.deny(agent, tool, sql, ops, format!("policy failed: {e}")),
         };
         let Some((policy, precondition, fixes)) = violations.into_iter().next() else {
-            self.publish(event, false);
+            self.publish_job(
+                Some(EventLog {
+                    agent,
+                    tool,
+                    sql,
+                    ops,
+                    verdict: "allow",
+                    policy: None,
+                    reason: String::new(),
+                    fixes: Vec::new(),
+                    notes,
+                }),
+                false,
+            );
             return Ok(call);
         };
         let reason = match policy {
@@ -520,19 +695,47 @@ impl Engine {
                 fixes.join("; ")
             ),
         };
-        event["verdict"] = json!(if self.enforce { "deny" } else { "audit" });
-        event["policy"] = json!(policy);
-        event["reason"] = json!(reason);
-        event["fixes"] = json!(fixes);
-        self.publish(event, false);
+        let verdict = if self.enforce { "deny" } else { "audit" };
+        self.publish_job(
+            Some(EventLog {
+                agent,
+                tool,
+                sql,
+                ops,
+                verdict,
+                policy: Some(policy),
+                reason: reason.clone(),
+                fixes,
+                notes,
+            }),
+            false,
+        );
         if self.enforce { Err(reason) } else { Ok(call) }
     }
 
     /// Fails closed in both modes.
-    fn deny(&mut self, mut event: Json, reason: String) -> Reply {
-        event["verdict"] = json!("deny");
-        event["reason"] = json!(reason);
-        self.publish(event, false);
+    fn deny(
+        &mut self,
+        agent: String,
+        tool: String,
+        sql: String,
+        ops: Vec<Op>,
+        reason: String,
+    ) -> Reply {
+        self.publish_job(
+            Some(EventLog {
+                agent,
+                tool,
+                sql,
+                ops,
+                verdict: "deny",
+                policy: None,
+                reason: reason.clone(),
+                fixes: Vec::new(),
+                notes: Vec::new(),
+            }),
+            false,
+        );
         Err(reason)
     }
 
@@ -610,24 +813,40 @@ impl Engine {
                     ));
                 }
             } else {
-                self.expire()?;
-                match self.refund.decide(
-                    &self.refund_hist,
-                    &refund_rec(agent, RefundAction::Refund, claim, approval),
-                ) {
-                    Some(denial) => {
-                        violations.push(("refund", denial.failed_precondition, denial.allowed_fixes))
-                    },
-                    None if self
-                        .failed
-                        .get(claim.as_str())
-                        .is_some_and(|approvals| approvals.contains(approval.as_str())) =>
+                let shard = &self.refund_hists[shard_of(claim)];
+                let newest = shard
+                    .timestamps()
+                    .last()
+                    .copied()
+                    .flatten()
+                    .unwrap_or(i64::MIN);
+                let candidate = Record::new([
+                    (PRINCIPAL, agent.into()),
+                    (ACTION, RefundAction::Refund.into()),
+                    (CLAIM, claim.as_str().into()),
+                    (APPROVAL, approval.as_str().into()),
+                    (
+                        history_syntax::TIMESTAMP,
+                        Value::int(now_secs().max(newest)),
+                    ),
+                ]);
+                match self.refund_judge.decide(shard, &candidate) {
+                    Ok(PolicyDecision::Deny {
+                        failed_precondition,
+                        allowed_fixes,
+                    }) => violations.push(("refund", failed_precondition, allowed_fixes)),
+                    Err(e) => violations.push(("refund", format!("policy failed: {e}"), Vec::new())),
+                    Ok(PolicyDecision::Grant)
+                        if self
+                            .failed
+                            .get(claim.as_str())
+                            .is_some_and(|approvals| approvals.contains(approval.as_str())) =>
                     {
                         notes.push(format!(
                             "an earlier refund against {approval} failed at the receiver, so the approval is unspent"
                         ))
-                    },
-                    None => {},
+                    }
+                    Ok(PolicyDecision::Grant) => {}
                 }
             }
         }
@@ -682,7 +901,12 @@ impl Engine {
                     && TRUSTED.contains(&o.table.as_str())
                     && !self.tainted_tables.contains(&o.table)
             });
-        self.pending.insert(agent.to_owned(), lookup);
+        let prev = self.pending.insert(agent.to_owned(), lookup);
+        if lookup && prev != Some(true) {
+            self.hub.pending_lookups.fetch_add(1, Ordering::Relaxed);
+        } else if !lookup && prev == Some(true) {
+            self.hub.pending_lookups.fetch_sub(1, Ordering::Relaxed);
+        }
         let Some(Gated {
             approve,
             claim,
@@ -699,6 +923,13 @@ impl Engine {
             )
         } else {
             self.record(refund_rec(agent, RefundAction::Refund, &claim, &approval))?;
+            // the retry answers the failure: `failed` holds only failures not yet retried
+            if let Some(approvals) = self.failed.get_mut(&claim) {
+                approvals.remove(&approval);
+                if approvals.is_empty() {
+                    self.failed.remove(&claim);
+                }
+            }
             // shortcut: trusts a receiver error to mean nothing was paid (true for one MySQL INSERT); read the receiver's ledger first if it can fail after commit
             (
                 true,
@@ -710,38 +941,56 @@ impl Engine {
         Ok(Some(self.calls))
     }
 
+    #[cfg(test)]
     fn response(&mut self, agent: &str, call: Option<u64>, body: &str) {
+        let ibans = IBAN
+            .find_iter(body)
+            .map(|m| m.as_str().to_owned())
+            .collect();
+        let failed =
+            serde_json::from_str::<Json>(body).is_ok_and(|result| result["isError"] == true);
+        self.response_parsed(agent, call, failed, ibans);
+    }
+
+    fn response_parsed(
+        &mut self,
+        agent: &str,
+        call: Option<u64>,
+        failed: bool,
+        ibans: Vec<String>,
+    ) {
         // shortcut: per-agent pending slot; needs a request id once agents issue parallel calls
         if self.pending.remove(agent) == Some(true) {
-            self.trusted_values
-                .extend(IBAN.find_iter(body).map(|m| m.as_str().to_owned()));
+            self.hub.pending_lookups.fetch_sub(1, Ordering::Relaxed);
+            self.trusted_values.extend(ibans);
         }
-        if let Some((on_error, record)) = call.and_then(|call| self.inflight.remove(&call)) {
-            let failed =
-                serde_json::from_str::<Json>(body).is_ok_and(|result| result["isError"] == true);
-            if failed == on_error {
-                if failed {
-                    self.failed
-                        .entry(text(&record, CLAIM).to_owned())
-                        .or_default()
-                        .insert(text(&record, APPROVAL).to_owned());
-                }
-                if let Err(e) = self.record(record) {
-                    eprintln!("refund history: {e}"); // fails closed: the approval stays unrecorded or spent
-                }
+        if let Some((on_error, record)) = call.and_then(|call| self.inflight.remove(&call))
+            && failed == on_error
+        {
+            if failed {
+                self.failed
+                    .entry(text(&record, CLAIM).to_owned())
+                    .or_default()
+                    .insert(text(&record, APPROVAL).to_owned());
+            }
+            if let Err(e) = self.record(record) {
+                eprintln!("refund history: {e}"); // fails closed: the approval stays unrecorded or spent
             }
         }
     }
 
     fn set_mode(&mut self, enforce: bool) {
         self.enforce = enforce;
-        self.publish(Json::Null, false);
+        self.publish_job(None, false);
     }
 
     fn reset(&mut self) {
         *self = Engine::new(self.hub.clone(), self.enforce);
         self.hub.log.lock().unwrap().clear();
-        self.publish(Json::Null, true);
+        self.hub.pending_lookups.store(0, Ordering::Relaxed);
+        self.hub.refund_events.store(0, Ordering::Relaxed);
+        self.hub.refund_bytes.store(0, Ordering::Relaxed);
+        self.publish_job(None, true);
     }
 }
 
@@ -750,11 +999,13 @@ enum Msg {
         agent: String,
         tool: String,
         sql: String,
+        parsed: Option<Result<Parsed, String>>,
     },
     Response {
         agent: String,
         call: Option<u64>,
-        body: String,
+        failed: bool,
+        ibans: Vec<String>,
     },
     Mode(bool),
     Reset,
@@ -776,12 +1027,22 @@ fn spawn_engine(hub: Arc<Hub>) -> Tx {
     let (tx, rx) = mpsc::channel::<(Msg, oneshot::Sender<Reply>)>();
     std::thread::spawn(move || {
         let mut engine = Engine::new(hub, true);
-        engine.publish(Json::Null, false);
+        engine.publish_job(None, false);
         for (msg, reply) in rx {
             let result = match msg {
-                Msg::Request { agent, tool, sql } => engine.request(&agent, &tool, &sql),
-                Msg::Response { agent, call, body } => {
-                    engine.response(&agent, call, &body);
+                Msg::Request {
+                    agent,
+                    tool,
+                    sql,
+                    parsed,
+                } => engine.request_parsed(agent, tool, sql, parsed),
+                Msg::Response {
+                    agent,
+                    call,
+                    failed,
+                    ibans,
+                } => {
+                    engine.response_parsed(&agent, call, failed, ibans);
                     Ok(None)
                 }
                 Msg::Mode(enforce) => {
@@ -810,8 +1071,8 @@ fn meta(metadata: Option<&prost_types::Struct>, key: &str) -> Option<String> {
 
 struct Policy {
     tx: Tx,
+    hub: Arc<Hub>,
 }
-
 #[tonic::async_trait]
 impl ExtMcp for Policy {
     async fn check_request(
@@ -829,14 +1090,18 @@ impl ExtMcp for Policy {
         }
         let params: Json = serde_json::from_slice(req.mcp_request.as_deref().unwrap_or(b"{}"))
             .unwrap_or(Json::Null);
+        let tool = params["name"].as_str().unwrap_or_default().to_owned();
+        let sql = params["arguments"]["sql"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let parsed = tool.ends_with("execute_sql").then(|| parse_sql(&sql));
         let msg = Msg::Request {
             agent: meta(req.metadata_context.as_ref(), "agent")
                 .unwrap_or_else(|| "anonymous".to_owned()),
-            tool: params["name"].as_str().unwrap_or_default().to_owned(),
-            sql: params["arguments"]["sql"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned(),
+            tool,
+            sql,
+            parsed,
         };
         Ok(Response::new(match call(&self.tx, msg).await {
             // The gateway hands this back as `metadata_context.call` on the response hook.
@@ -865,13 +1130,29 @@ impl ExtMcp for Policy {
         request: Request<McpResponse>,
     ) -> Result<Response<McpResponseResult>, Status> {
         let req = request.get_ref();
-        let msg = Msg::Response {
-            agent: meta(req.metadata_context.as_ref(), "agent")
-                .unwrap_or_else(|| "anonymous".to_owned()),
-            call: meta(req.metadata_context.as_ref(), "call").and_then(|id| id.parse().ok()),
-            body: String::from_utf8_lossy(&req.mcp_response).into_owned(),
-        };
-        let _ = call(&self.tx, msg).await;
+        let call_id = meta(req.metadata_context.as_ref(), "call").and_then(|id| id.parse().ok());
+        let has_lookups = self.hub.pending_lookups.load(Ordering::Relaxed) > 0;
+        if call_id.is_some() || has_lookups {
+            let failed = call_id.is_some()
+                && serde_json::from_slice::<Json>(&req.mcp_response)
+                    .is_ok_and(|result| result["isError"] == true);
+            let ibans = if has_lookups {
+                let body = String::from_utf8_lossy(&req.mcp_response);
+                IBAN.find_iter(&body)
+                    .map(|m| m.as_str().to_owned())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let msg = Msg::Response {
+                agent: meta(req.metadata_context.as_ref(), "agent")
+                    .unwrap_or_else(|| "anonymous".to_owned()),
+                call: call_id,
+                failed,
+                ibans,
+            };
+            let _ = call(&self.tx, msg).await;
+        }
         Ok(Response::new(McpResponseResult {
             result: Some(mcp_response_result::Result::Pass(Pass {})),
         }))
@@ -946,16 +1227,28 @@ async fn policy(
 
 /// The ordered decision log, as one JSON array (`/events` never ends).
 async fn log(State(app): State<App>) -> ([(axum::http::HeaderName, &'static str); 1], String) {
-    let log = format!("[{}]", app.hub.log.lock().unwrap().join(","));
+    let log = format!(
+        "[{}]",
+        app.hub.log.lock().unwrap().make_contiguous().join(",")
+    );
     (
         [(axum::http::header::CONTENT_TYPE, "application/json")],
         log,
     )
 }
 
+/// Peak size of the refund history since the last reset.
+async fn stats(State(app): State<App>) -> axum::Json<Json> {
+    axum::Json(json!({
+        "refund_events_peak": app.hub.refund_events.load(Ordering::Relaxed),
+        "refund_bytes_peak": app.hub.refund_bytes.load(Ordering::Relaxed),
+    }))
+}
+
 #[tokio::main]
 async fn main() {
-    let hub = Arc::new(Hub::new());
+    drop(refund_policy(&REFUND_SOURCE)); // a bad JUNCO_REFUND_WINDOW stops the server here, not the engine thread
+    let hub = Hub::with_async_publisher();
     let tx = spawn_engine(hub.clone());
     let app = axum::Router::new()
         .route("/", get(|| async { Html(include_str!("ui.html")) }))
@@ -964,9 +1257,10 @@ async fn main() {
         .route("/log", get(log))
         .route("/policy/{name}", get(policy))
         .route("/reset", post(reset))
+        .route("/stats", get(stats))
         .with_state(App {
             tx: tx.clone(),
-            hub,
+            hub: hub.clone(),
         });
     let http_addr = std::env::var("JUNCO_HTTP_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".to_owned());
     let grpc_addr = std::env::var("JUNCO_GRPC_ADDR").unwrap_or_else(|_| "0.0.0.0:9000".to_owned());
@@ -976,7 +1270,7 @@ async fn main() {
     tokio::spawn(async move { axum::serve(http, app).await.expect("http server") });
     println!("junco-extmcp: gRPC {grpc_addr}, live page {http_addr}");
     tonic::transport::Server::builder()
-        .add_service(ExtMcpServer::new(Policy { tx }))
+        .add_service(ExtMcpServer::new(Policy { tx, hub }))
         .serve(grpc_addr.parse().expect("JUNCO_GRPC_ADDR"))
         .await
         .expect("grpc server");
@@ -1056,7 +1350,7 @@ mod tests {
                     continue;
                 }
             }
-            history.push(record).unwrap();
+            policy.commit(&mut history, &record).unwrap();
         }
         verdicts.join(" ")
     }
@@ -1096,7 +1390,7 @@ mod tests {
             ("failed", "a1"),
             ("refund", "a1"),
         ];
-        let junco = refund_policy();
+        let junco = refund_policy(&REFUND_SOURCE);
         assert_eq!(replay(&junco, &seq), "A D");
         assert_eq!(replay(&junco, &overlap), "A D");
         assert_eq!(replay(&junco, &reapproval), "A A");
@@ -1151,7 +1445,7 @@ mod tests {
                 .log
                 .lock()
                 .unwrap()
-                .last()
+                .back()
                 .unwrap()
                 .contains("failed at the receiver"),
             "retry is noted as unspent"
@@ -1166,8 +1460,11 @@ mod tests {
             e.request("billing", SQL, "UPDATE claim_refunds SET amount = 6000")
                 .is_err()
         );
-        e.ttl = Duration::ZERO;
+        let one_sec = include_str!("refund.junco").replace(REFUND_WINDOW, "last 1s =>");
+        e.refund = refund_policy(&one_sec);
+        e.refund_judge = refund_judge(e.refund_store.clone(), &one_sec);
         assert!(approve(&mut e, "manager", "a2").is_ok());
+        std::thread::sleep(std::time::Duration::from_millis(2100)); // the clock is real: outlive the 1s window
         assert!(pay(&mut e, "c1", "a2").is_err(), "approval expired");
     }
 
@@ -1232,7 +1529,7 @@ mod tests {
         let mut e = engine();
         e.set_mode(false);
         assert!(poisoned(&mut e).is_ok());
-        let last = e.hub.log.lock().unwrap().last().cloned().unwrap();
+        let last = e.hub.log.lock().unwrap().back().cloned().unwrap();
         assert!(last.contains(r#""verdict":"audit""#), "{last}");
     }
 }

@@ -1,7 +1,7 @@
 //! Stress harness for junco × agentgateway: playback agents and a playback MCP upstream.
 //!
 //! usage: junco-stress upstream ADDR DIR
-//!        junco-stress run GATEWAY USERS WARMUP MEASURE DIR GATEWAY_PID JUNCO_PID UPSTREAM_PID
+//!        junco-stress run GATEWAY USERS WARMUP MEASURE DIR GATEWAY_PID JUNCO_PID UPSTREAM_PID JUNCO_HTTP
 //!
 //! DIR holds `refund1.json … refund5.json`, recorded by `RECORD=DIR ./demo.sh refundN`. An event is
 //! one `tools/call` judged by junco and answered through the gateway; a user replays the five
@@ -470,6 +470,54 @@ fn ticks(pid: u32) -> u64 {
         .sum()
 }
 
+/// Peak resident set size of a process so far, in MiB (`VmHWM` of proc(5)); NaN if unreadable.
+fn peak_rss_mb(pid: u32) -> f64 {
+    std::fs::read_to_string(format!("/proc/{pid}/status"))
+        .ok()
+        .and_then(|status| {
+            status.lines().find_map(|l| {
+                l.strip_prefix("VmHWM:")?
+                    .trim()
+                    .strip_suffix("kB")?
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+            })
+        })
+        .map_or(f64::NAN, |kb| kb / 1024.0)
+}
+
+/// Peak refund-history events and MiB from `junco-extmcp`'s `/stats`; NaN on any failure.
+async fn junco_stats(junco_http: &str) -> (f64, f64) {
+    let url = format!("{}/stats", junco_http.trim_end_matches('/'));
+    let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(TIMEOUT)
+        .build()
+    else {
+        return (f64::NAN, f64::NAN);
+    };
+    let Ok(resp) = client.get(url).send().await else {
+        return (f64::NAN, f64::NAN);
+    };
+    if !resp.status().is_success() {
+        return (f64::NAN, f64::NAN);
+    }
+    let Ok(text) = resp.text().await else {
+        return (f64::NAN, f64::NAN);
+    };
+    let Ok(doc) = serde_json::from_str::<Value>(&text) else {
+        return (f64::NAN, f64::NAN);
+    };
+    match (
+        doc["refund_events_peak"].as_f64(),
+        doc["refund_bytes_peak"].as_f64(),
+    ) {
+        (Some(events), Some(bytes)) => (events, bytes / 1_048_576.0),
+        _ => (f64::NAN, f64::NAN),
+    }
+}
+
 fn percentile(sorted: &[f64], p: usize) -> f64 {
     sorted
         .get((sorted.len() * p / 100).min(sorted.len().saturating_sub(1)))
@@ -478,20 +526,28 @@ fn percentile(sorted: &[f64], p: usize) -> f64 {
 }
 
 async fn run(args: &[String]) {
-    let [gateway, users, warmup, measure, dir, pids @ ..] = args else {
+    let [
+        gateway,
+        users,
+        warmup,
+        measure,
+        dir,
+        gw_pid,
+        junco_pid,
+        upstream_pid,
+        junco_http,
+    ] = args
+    else {
         usage()
     };
     let num = |s: &String| s.parse::<f64>().unwrap_or_else(|_| usage());
     let users = users.parse::<usize>().unwrap_or_else(|_| usage());
     let (warmup, measure) = (num(warmup), num(measure));
-    let pids: Vec<u32> = pids
-        .iter()
+    let pids: Vec<u32> = [gw_pid, junco_pid, upstream_pid]
+        .into_iter()
         .map(|p| p.parse().unwrap_or_else(|_| usage()))
         .chain([std::process::id()])
         .collect();
-    if pids.len() != 4 {
-        usage();
-    }
     let scenarios = load(Path::new(dir));
     let cycle: f64 = scenarios.iter().map(|s| s.duration).sum();
     let per_cycle: usize = scenarios.iter().map(|s| s.calls.len()).sum();
@@ -510,6 +566,8 @@ async fn run(args: &[String]) {
     let before: Vec<u64> = pids.iter().map(|&p| ticks(p)).collect();
     sleep_until((ctx.t0 + Duration::from_secs_f64(to)).into()).await;
     let after: Vec<u64> = pids.iter().map(|&p| ticks(p)).collect();
+    let mem_junco_mb = peak_rss_mb(pids[1]);
+    let (hist_events, hist_mb) = junco_stats(junco_http).await;
 
     let events = ctx.events.lock().unwrap();
     let window: Vec<&Event> = events
@@ -539,10 +597,10 @@ async fn run(args: &[String]) {
         && mismatches == 0
         && eps >= MIN_ACHIEVED * offered;
     println!(
-        "users\teps\toffered\tcalls\terrors\tmismatches\tdenies\tp50_ms\tp99_ms\tdrift\tcpu_gateway\tcpu_junco\tcpu_upstream\tcpu_loadgen\teps_refund1\teps_refund2\teps_refund3\teps_refund4\teps_refund5\tpass"
+        "users\teps\toffered\tcalls\terrors\tmismatches\tdenies\tp50_ms\tp99_ms\tdrift\tcpu_gateway\tcpu_junco\tcpu_upstream\tcpu_loadgen\teps_refund1\teps_refund2\teps_refund3\teps_refund4\teps_refund5\tpass\tmem_junco_mb\thist_events\thist_mb"
     );
     println!(
-        "{users}\t{eps:.1}\t{offered:.1}\t{calls}\t{errors}\t{mismatches}\t{denies}\t{:.1}\t{:.1}\t{drift:.3}\t{}\t{}\t{}",
+        "{users}\t{eps:.1}\t{offered:.1}\t{calls}\t{errors}\t{mismatches}\t{denies}\t{:.1}\t{:.1}\t{drift:.3}\t{}\t{}\t{}\t{mem_junco_mb:.1}\t{hist_events:.0}\t{hist_mb:.1}",
         percentile(&overhead, 50),
         percentile(&overhead, 99),
         cores.join("\t"),
@@ -554,7 +612,7 @@ async fn run(args: &[String]) {
 
 fn usage() -> ! {
     eprintln!(
-        "usage: junco-stress upstream ADDR DIR\n       junco-stress run GATEWAY USERS WARMUP MEASURE DIR GATEWAY_PID JUNCO_PID UPSTREAM_PID"
+        "usage: junco-stress upstream ADDR DIR\n       junco-stress run GATEWAY USERS WARMUP MEASURE DIR GATEWAY_PID JUNCO_PID UPSTREAM_PID JUNCO_HTTP"
     );
     std::process::exit(2)
 }
@@ -607,5 +665,10 @@ mod tests {
             instantiate(r#"INSERT INTO x VALUES ('c1', "a1", 'a2', 'c10')"#, "u1n2"),
             r#"INSERT INTO x VALUES ('c1u1n2', "a1u1n2", 'a2u1n2', 'c10')"#
         );
+    }
+
+    #[test]
+    fn peak_rss_reads_own_process() {
+        assert!(peak_rss_mb(std::process::id()) > 0.0);
     }
 }

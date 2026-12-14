@@ -91,7 +91,8 @@ impl From<Vec<Rule>> for RuleSet {
 /// (5) decide-then-append: a granted event is pushed to the history after its decision;
 /// (6) audit mode, which also appends denied events and reports them without enforcing;
 /// (7) error-to-deny: a compile or history error becomes a `Deny` decision (and a reported
-/// denial, even in audit mode when the truncation or append itself failed). The verified
+/// denial, even in audit mode when the truncation or append itself failed); (8) `commit`, which
+/// appends an event decided elsewhere with the same stamping and truncation. The verified
 /// `check_step` contract covers each `TracePolicy::decide` call, not this composition.
 #[derive(Debug, Default)]
 pub struct RulePolicy {
@@ -223,6 +224,18 @@ impl RulePolicy {
             }),
         }
     }
+
+    /// Appends an event decided elsewhere, or one no rule judges: stamped like a checked event,
+    /// after evicting the events no window reaches.
+    ///
+    /// # Errors
+    /// Returns the history failure; the event was not appended.
+    pub fn commit(&self, history: &mut History, event: &Record) -> Result<(), HistoryError> {
+        let stamped = self.timed().then(|| stamp(history, event));
+        let event = stamped.as_ref().unwrap_or(event);
+        truncate(history, self.oldest(event))?;
+        history.push(event.clone())
+    }
 }
 
 /// UNIX time in seconds. Unit tests set their own thread's clock.
@@ -261,15 +274,36 @@ fn stamp(history: &History, event: &Record) -> Record {
     Record::new(fields.chain([(TIMESTAMP.to_owned(), Value::int(clock().max(newest)))]))
 }
 
-/// Evicts the leading events older than `oldest`: no rule's window reaches them.
+/// Evicts leading events older than `oldest` once at least a quarter of the history is stale,
+/// amortizing `History::evict`'s suffix shift to O(1) per append.
 fn truncate(history: &mut History, oldest: Option<i64>) -> Result<(), HistoryError> {
     let Some(oldest) = oldest else {
         return Ok(());
     };
-    let old = history
-        .as_slice()
+    let ts = history.timestamps();
+    let len = ts.len();
+    if len == 0 {
+        return Ok(());
+    }
+    if history.monotonic_timestamps() {
+        let probe = len / 4;
+        if matches!(ts[probe], Some(at) if at >= oldest) {
+            return Ok(());
+        }
+        let mut lo = probe + 1;
+        let mut hi = len;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            match ts[mid] {
+                Some(at) if at >= oldest => hi = mid,
+                _ => lo = mid + 1,
+            }
+        }
+        return history.evict(lo);
+    }
+    let old = ts
         .iter()
-        .take_while(|event| !matches!(event.get(TIMESTAMP), Some(Value::Int(at)) if *at >= oldest))
+        .take_while(|t| !matches!(t, Some(at) if *at >= oldest))
         .count();
     history.evict(old)
 }
@@ -367,5 +401,64 @@ mod tests {
             .unwrap_err();
         assert_eq!(denied, [error]);
         assert!(history.is_empty());
+    }
+
+    #[test]
+    fn commit_stamps_and_evicts_like_check() {
+        let rule = Rule::new(
+            RuleMode::Forbid,
+            Head::new([("action", Pattern::constant("edit"))]),
+            RegexExpr::all(),
+        )
+        .within(60);
+        let policy = RulePolicy::new().rule(vec![rule]);
+        let mut history =
+            History::new(Arc::new(Store::new(&[("action", Ty::Str)]).unwrap())).unwrap();
+        let read = Record::new([("action", Value::str("read"))]);
+        CLOCK.set(100);
+        policy.commit(&mut history, &read).unwrap();
+        assert_eq!(history.as_slice()[0].get(TIMESTAMP), Some(&Value::int(100)));
+        CLOCK.set(161);
+        policy.commit(&mut history, &read).unwrap();
+        assert_eq!(history.len(), 1, "the first event left the 60s window");
+        assert_eq!(history.as_slice()[0].get(TIMESTAMP), Some(&Value::int(161)));
+    }
+
+    #[test]
+    fn truncate_amortizes_eviction_while_decide_honours_exact_window() {
+        let rule = Rule::new(
+            RuleMode::Require,
+            Head::new([("action", Pattern::constant("edit"))]),
+            RegexExpr::epsilon(),
+        )
+        .within(60);
+        let policy = RulePolicy::new().rule(vec![rule]);
+        let mut history =
+            History::new(Arc::new(Store::new(&[("action", Ty::Str)]).unwrap())).unwrap();
+        let read = Record::new([("action", Value::str("read"))]);
+        let edit = Record::new([("action", Value::str("edit"))]);
+        for i in 0..8 {
+            CLOCK.set(100 + i * 10);
+            policy.commit(&mut history, &read).unwrap();
+        }
+        assert_eq!(history.len(), 8);
+        // Only 1 of 8 events is expired (< 1/4): deferred, not evicted yet.
+        CLOCK.set(161);
+        policy.commit(&mut history, &read).unwrap();
+        assert_eq!(history.len(), 9);
+        // Advance until all 8 old events are expired (>= 1/4): batch-evicted.
+        CLOCK.set(240);
+        policy.commit(&mut history, &read).unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history.as_slice()[0].get(TIMESTAMP), Some(&Value::int(240)));
+        // Exact window boundary still enforced by decide even before eviction fires.
+        for i in 1..8 {
+            CLOCK.set(240 + i * 10);
+            policy.commit(&mut history, &read).unwrap();
+        }
+        CLOCK.set(310);
+        assert!(policy.decide(&history, &edit).is_some());
+        CLOCK.set(371);
+        assert!(policy.decide(&history, &edit).is_none());
     }
 }

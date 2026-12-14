@@ -99,6 +99,10 @@ impl History {
         let ghost before = *self;
         if count > 0 {
             drain_prefix(&mut self.events, count);
+            drain_prefix(&mut self.timestamps, count);
+            if self.timestamps.is_empty() {
+                self.monotonic_timestamps = true;
+            }
             drain_prefix(&mut self.numeric.events, count);
             self.numeric.evicted += count;
             self.numeric.revision += 1;
@@ -110,6 +114,21 @@ impl History {
                     committed_row(history_snapshot(*self), self.events@[i], self.numeric.events@[i]) by {
                     assert(committed_row(history_snapshot(before), before.events@[count + i],
                         before.numeric.events@[count + i]));
+                }
+                assert forall|i: int| 0 <= i < self.events@.len() implies
+                    self.events@[i] == before.events@[count + i]
+                        && #[trigger] self.timestamps@[i] == before.timestamps@[count + i] by {}
+                if self.monotonic_timestamps && self.events@.len() > 0 {
+                    assert forall|i: int, j: int| 0 <= i <= j < self.events@.len() implies
+                        (#[trigger] spec_record_timestamp(self.events@[i]@)).unwrap()
+                            <= (#[trigger] spec_record_timestamp(self.events@[j]@)).unwrap() by {
+                        assert(spec_record_timestamp(before.events@[count + i]@).unwrap()
+                            <= spec_record_timestamp(before.events@[count + j]@).unwrap());
+                    }
+                    assert forall|i: int| 0 <= i < self.events@.len() implies
+                        (#[trigger] spec_record_timestamp(self.events@[i]@)) is Some by {
+                        assert(spec_record_timestamp(before.events@[count + i]@) is Some);
+                    }
                 }
                 self.lifecycle.borrow_mut().advance(self.numeric@);
             }
@@ -136,6 +155,8 @@ impl History {
             final(self).store == old(self).store, final(self).transaction@ == old(self).transaction@,
             final(self).lifecycle@ == old(self).lifecycle@, final(self).registration@ == old(self).registration@,
             final(self).global_registration@ == old(self).global_registration@,
+            final(self).timestamps@ == old(self).timestamps@,
+            final(self).monotonic_timestamps == old(self).monotonic_timestamps,
     {
         let freed = if len == 0 { self.bytes } else { range_bytes(&self.events, len, self.events.len()) };
         self.store.limits.history.sub(freed);
