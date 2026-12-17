@@ -67,7 +67,10 @@ step() {
       exit 1
     fi
   fi
-  docker run -d --rm --name junco-stress-gw --network host --log-driver none \
+  # WORKER_THREADS: in v1.8.1 every MCP upstream client's session-id arc_swap store/drop scans each worker's
+  # debt list; at the default (one worker per core, 256 here) that was 41% of gateway CPU at 20k users and
+  # queued calls (p50 60 ms), while 32 workers saturate. 64 measured best on this host.
+  docker run -d --rm --name junco-stress-gw --network host --log-driver none -e WORKER_THREADS=64 \
     --ulimit nofile=1048576:1048576 -v "$PWD/stress-gateway.yaml:/config.yaml:ro" $IMAGE -f /config.yaml >/dev/null
   wait_for 127.0.0.1:15021/healthz/ready
   local gw
