@@ -9,6 +9,7 @@
 //! Iterator conversion retains an ordered suffix. Eviction and truncation invalidate cached
 //! decisions by advancing the revision; checkpoints name absolute positions within their owner.
 
+pub mod index;
 mod retention;
 
 #[cfg(verus_keep_ghost)]
@@ -20,7 +21,7 @@ use crate::store::Event;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt;
-use history_syntax::Record;
+use history_syntax::{MAX_ARITY, Record};
 use junco_core::errors::HistoryError;
 use junco_core::limits::Limits;
 use junco_core::observation::ObservationWorld;
@@ -203,6 +204,8 @@ pub struct History {
     pub(crate) events: Vec<Record>,
     pub(crate) timestamps: Vec<Option<i64>>,
     pub(crate) monotonic_timestamps: bool,
+    pub(crate) links: Vec<[usize; MAX_ARITY]>,
+    pub(crate) heads: index::Heads,
     pub(crate) bytes: usize,
     pub(crate) numeric: StoredHistory,
     pub(crate) store: Arc<Store>,
@@ -283,6 +286,7 @@ impl History {
         if self.store.id() != prepared.issuer { return Err(HistoryError::WrongHistoryOwner); }
         allocation(world.try_reserve_vec(&mut self.events, 1))?;
         allocation(world.try_reserve_vec(&mut self.timestamps, 1))?;
+        allocation(world.try_reserve_vec(&mut self.links, 1))?;
         proof {
             use_type_invariant(&prepared);
             lemma_correspondence_extends(self.events@, self.numeric.events@, history_snapshot(*self), prepared.transaction().after);
@@ -325,6 +329,12 @@ impl History {
             };
         self.timestamps.push(ts);
         self.monotonic_timestamps = still_monotonic;
+        proof {
+            assert(self.timestamps@.len() == n + 1);
+            vstd::std_specs::vec::axiom_spec_len(&self.timestamps);
+            assert(self.links@.len() == n);
+        }
+        index::index_append(&mut self.links, &mut self.heads, &encoded, Ghost(before.numeric.events@));
         proof {
             assert(self.timestamps@ == before.timestamps@.push(ts));
             assert(ts == spec_record_timestamp(event@));
@@ -429,6 +439,8 @@ impl History {
             events: Vec::new(),
             timestamps: Vec::new(),
             monotonic_timestamps: true,
+            links: Vec::new(),
+            heads: index::Heads::new(),
             bytes: 0,
             numeric,
             store,
@@ -590,6 +602,7 @@ impl History {
         }
         allocation(world.try_reserve_vec(&mut self.events, 1))?;
         allocation(world.try_reserve_vec(&mut self.timestamps, 1))?;
+        allocation(world.try_reserve_vec(&mut self.links, 1))?;
         #[cfg(verus_keep_ghost)]
         let (encoded, transaction) = self.store.encode_observed(
             &event,
@@ -618,6 +631,9 @@ impl History {
     pub fn truncate(&mut self, len: usize) -> Result<(), HistoryError> {
         proof_decl! { let ghost before = *self; }
         proof! { reveal(<StoredHistory as View>::view); }
+        if len < self.events.len() && self.numeric.revision < u64::MAX {
+            index::index_truncate(&mut self.links, &mut self.heads, self.numeric.events.as_slice(), len);
+        }
         self.numeric.truncate_events(len)?;
         if len < self.events.len() {
             self.uncharge_tail(len);
@@ -717,6 +733,8 @@ impl History {
         allocation(world.try_reserve_vec_exact(&mut events, self.events.len()))?;
         let mut timestamps = Vec::<Option<i64>>::new();
         allocation(world.try_reserve_vec_exact(&mut timestamps, self.timestamps.len()))?;
+        let mut links = Vec::<[usize; MAX_ARITY]>::new();
+        allocation(world.try_reserve_vec_exact(&mut links, self.links.len()))?;
         let mut numeric_events = Vec::new();
         allocation(world.try_reserve_vec_exact(&mut numeric_events, self.numeric.events.len()))?;
         limits.enforce_memory()?;
@@ -724,6 +742,7 @@ impl History {
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant index <= self.events@.len(),
             events@.len() == index,
             timestamps@ == self.timestamps@.take(index as int),
+            links@ == self.links@.take(index as int),
             forall|i: int| 0 <= i < index ==> (#[trigger] events@[i]).field_seq() == self.events@[i].field_seq(),
             numeric_events@ == self.numeric.events@.take(index as int),
             history_wf(*self),
@@ -731,6 +750,7 @@ impl History {
         while index < self.events.len() {
             events.push(self.events[index].clone());
             timestamps.push(self.timestamps[index]);
+            links.push(self.links[index]);
             numeric_events.push(self.numeric.events[index]);
             index += 1;
         }
@@ -762,6 +782,8 @@ impl History {
             events,
             timestamps,
             monotonic_timestamps: self.monotonic_timestamps,
+            links,
+            heads: self.heads.duplicate(),
             bytes: self.bytes,
             numeric,
             store: share_store(&self.store),
@@ -778,6 +800,7 @@ impl History {
         proof! {
             assert(same_rows(clone.events@, self.events@));
             assert(clone.timestamps@ =~= self.timestamps@);
+            assert(clone.links@ =~= self.links@);
             assert forall|i: int| 0 <= i < clone.events@.len() implies
                 #[trigger] clone.events@[i]@ == self.events@[i]@ by {
                 assert(clone.events@[i].field_seq() == self.events@[i].field_seq());
@@ -1199,6 +1222,7 @@ pub mod verify {
         && store_spec::snapshot_published(store_spec::registry_id(&*history.store), history_snapshot(history))
         && correspondence(history.events@, history.numeric.events@, history_snapshot(history))
         && timestamps_wf(history.events@, history.timestamps@, history.monotonic_timestamps)
+        && index::index_wf(history.numeric.events@, history.links@, history.heads@)
     }
 
     pub open spec fn raw_word(history: History) -> Seq<RecordView> {
@@ -2159,6 +2183,49 @@ mod record_tests {
             .push_prepared(prepared, &mut FailLimits::default(), &mut ObservationWorld)
             .unwrap();
         assert_unchanged(&history, &[candidate], &[numeric], 0);
+    }
+
+    #[test]
+    fn index_matches_a_scan_under_push_evict_truncate_and_clone() {
+        let mut history = History::new(typed(&[("a", Ty::Int), ("b", Ty::Int)])).unwrap();
+        let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut step = move || {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as usize
+        };
+        for _ in 0..2000 {
+            match step() % 8 {
+                0..=4 => {
+                    let a = Value::int((step() % 5) as i64);
+                    let b = Value::int((step() % 5) as i64);
+                    history.push(Record::new([("a", a), ("b", b)])).unwrap();
+                }
+                5 => history.evict(step() % 3).unwrap(),
+                6 => {
+                    let len = history.len();
+                    history.truncate(step() % (len + 1)).unwrap();
+                }
+                _ => history = history.try_clone().unwrap(),
+            }
+            let events = history.numeric().as_slice();
+            for field in 0..2 {
+                let scan = |value: u64, bound: usize| {
+                    (0..bound).rev().find(|&j| events[j].component(field) == value)
+                };
+                let values: alloc::collections::BTreeSet<u64> =
+                    events.iter().map(|e| e.component(field)).chain([u64::MAX]).collect();
+                for &value in &values {
+                    for bound in 0..=events.len() {
+                        assert_eq!(history.last_match(field, value, bound), scan(value, bound));
+                    }
+                }
+                for (i, event) in events.iter().enumerate() {
+                    assert_eq!(history.prev_match(field, i), scan(event.component(field), i));
+                }
+            }
+        }
     }
 }
 

@@ -34,25 +34,25 @@ is not verified at all (see Unverified glue below).
 |---|---:|---:|---:|---:|---:|---:|
 | `assume_specification` | 0 | 0 | 0 | 0 | 19 | 19 |
 | `external_fn_specification` | 0 | 0 | 0 | 0 | 0 | 0 |
-| `external_body` | 0 | 15 | 44 | 0 | 4 | 63 |
+| `external_body` | 0 | 15 | 51 | 1 | 4 | 71 |
 | `external_type_specification` | 0 | 0 | 2 | 0 | 3 | 5 |
 | `external_trait_specification` | 0 | 0 | 0 | 1 | 1 | 2 |
-| `external` | 0 | 0 | 4 | 0 | 0 | 4 |
+| `external` | 0 | 0 | 5 | 0 | 0 | 5 |
 | `admit` | 0 | 0 | 0 | 0 | 0 | 0 |
 | `assume` | 0 | 0 | 0 | 0 | 0 | 0 |
 | `exec_allows_no_decreases_clause` | 0 | 1 | 1 | 1 | 0 | 3 |
 | `axiom` | 0 | 0 | 0 | 0 | 0 | 0 |
-| `uninterp` | 0 | 9 | 21 | 0 | 3 | 33 |
+| `uninterp` | 0 | 9 | 22 | 0 | 3 | 34 |
 | `derived_eq_claim` | 3 | 0 | 1 | 1 | 10 | 15 |
 | `unannotated_pub_fn` | 0 | 17 | 3 | 1 | 0 | 21 |
-| **total** | **3** | **42** | **76** | **4** | **40** | **165** |
+| **total** | **3** | **42** | **85** | **5** | **40** | **175** |
 
 ## `crates/history-analysis`
 
 ### `derived_eq_claim` (3)
 
-- `crates/history-analysis/src/constraint.rs:878`: `impl vstd::std_specs::cmp::PartialEqSpecImpl for RegisterConstraint`
-- `crates/history-analysis/src/constraint.rs:920`: `impl vstd::std_specs::cmp::PartialEqSpecImpl for Constraint`
+- `crates/history-analysis/src/constraint.rs:1169`: `impl vstd::std_specs::cmp::PartialEqSpecImpl for RegisterConstraint`
+- `crates/history-analysis/src/constraint.rs:1211`: `impl vstd::std_specs::cmp::PartialEqSpecImpl for Constraint`
 - `crates/history-analysis/src/prune.rs:61`: `impl vstd::std_specs::cmp::PartialEqSpecImpl for Parts`
 
 ## `crates/history-semantics`
@@ -60,7 +60,7 @@ is not verified at all (see Unverified glue below).
 ### `external_body` (15)
 
 - `crates/history-semantics/src/compiled_rule.rs:37`: `fn warn_match_cost`
-- `crates/history-semantics/src/compiled_rule.rs:430`: `impl CompiledRule :: fn same_owner`
+- `crates/history-semantics/src/compiled_rule.rs:612`: `impl CompiledRule :: fn same_owner`
 - `crates/history-semantics/src/policy/evaluate.rs:74`: `fn render_denial`
 - `crates/history-semantics/src/policy/evaluate.rs:169`: `fn unpack_policy_rule`
 - `crates/history-semantics/src/policy/rule.rs:23`: `struct PolicyRule<C>`
@@ -68,12 +68,12 @@ is not verified at all (see Unverified glue below).
 - `crates/history-semantics/src/policy/rule.rs:66`: `fn diagnostic_from_fn`
 - `crates/history-semantics/src/policy/rule.rs:91`: `fn pack_policy_rule`
 - `crates/history-semantics/src/policy/trace.rs:38`: `struct NativeTraceDiagnostic`
-- `crates/history-semantics/src/policy/trace.rs:212`: `fn store_trace_diagnostic`
-- `crates/history-semantics/src/policy/trace.rs:237`: `fn pack_trace_rule`
-- `crates/history-semantics/src/policy/trace.rs:245`: `fn unpack_trace_rule`
-- `crates/history-semantics/src/policy/trace.rs:256`: `fn forward_trace_diagnostic`
-- `crates/history-semantics/src/policy/trace.rs:288`: `struct TraceRule`
-- `crates/history-semantics/src/policy/trace.rs:316`: `impl Clone for TraceRule :: fn clone`
+- `crates/history-semantics/src/policy/trace.rs:209`: `fn store_trace_diagnostic`
+- `crates/history-semantics/src/policy/trace.rs:234`: `fn pack_trace_rule`
+- `crates/history-semantics/src/policy/trace.rs:242`: `fn unpack_trace_rule`
+- `crates/history-semantics/src/policy/trace.rs:253`: `fn forward_trace_diagnostic`
+- `crates/history-semantics/src/policy/trace.rs:285`: `struct TraceRule`
+- `crates/history-semantics/src/policy/trace.rs:313`: `impl Clone for TraceRule :: fn clone`
 
 ### `exec_allows_no_decreases_clause` (1)
 
@@ -93,32 +93,39 @@ is not verified at all (see Unverified glue below).
 
 ### `unannotated_pub_fn` (17)
 
-- `crates/history-semantics/src/compiled_rule.rs:705`: `impl CompiledRule :: fn new_lazy`
-- `crates/history-semantics/src/compiled_rule.rs:718`: `impl CompiledRule :: fn work_counters`
-- `crates/history-semantics/src/compiled_rule.rs:722`: `impl CompiledRule :: fn work_events`
-- `crates/history-semantics/src/compiled_rule.rs:726`: `impl CompiledRule :: fn reset_work_events`
-- `crates/history-semantics/src/compiled_rule.rs:730`: `impl CompiledRule :: fn cursor_positions`
-- `crates/history-semantics/src/compiled_rule.rs:736`: `impl CompiledRule :: fn replace_graph_byte_pressure`
-- `crates/history-semantics/src/compiled_rule.rs:740`: `impl CompiledRule :: fn set_answer_checkpoint_failure`
-- `crates/history-semantics/src/progress.rs:3014`: `impl CompiledPair :: fn reset_work_events`
-- `crates/history-semantics/src/progress.rs:3018`: `impl CompiledPair :: fn work_events`
-- `crates/history-semantics/src/progress.rs:3022`: `impl CompiledPair :: fn set_answer_checkpoint_failure`
-- `crates/history-semantics/src/runtime.rs:1009`: `impl RuleRuntime :: fn work_counters`
-- `crates/history-semantics/src/runtime.rs:1013`: `impl RuleRuntime :: fn reset_work_events`
-- `crates/history-semantics/src/runtime.rs:1017`: `impl RuleRuntime :: fn work_events`
-- `crates/history-semantics/src/runtime.rs:1022`: `impl RuleRuntime :: fn cursor_positions`
-- `crates/history-semantics/src/runtime.rs:1038`: `impl RuleRuntime :: fn replace_graph_byte_pressure`
-- `crates/history-semantics/src/runtime.rs:1042`: `impl RuleRuntime :: fn set_answer_checkpoint_failure`
-- `crates/history-semantics/src/validator.rs:348`: `impl ValidatorBuilder :: fn finish_without_cursor_cache`
+- `crates/history-semantics/src/compiled_rule.rs:928`: `impl CompiledRule :: fn new_lazy`
+- `crates/history-semantics/src/compiled_rule.rs:941`: `impl CompiledRule :: fn work_counters`
+- `crates/history-semantics/src/compiled_rule.rs:945`: `impl CompiledRule :: fn work_events`
+- `crates/history-semantics/src/compiled_rule.rs:949`: `impl CompiledRule :: fn reset_work_events`
+- `crates/history-semantics/src/compiled_rule.rs:953`: `impl CompiledRule :: fn cursor_positions`
+- `crates/history-semantics/src/compiled_rule.rs:959`: `impl CompiledRule :: fn replace_graph_byte_pressure`
+- `crates/history-semantics/src/compiled_rule.rs:963`: `impl CompiledRule :: fn set_answer_checkpoint_failure`
+- `crates/history-semantics/src/progress.rs:3350`: `impl CompiledPair :: fn reset_work_events`
+- `crates/history-semantics/src/progress.rs:3354`: `impl CompiledPair :: fn work_events`
+- `crates/history-semantics/src/progress.rs:3358`: `impl CompiledPair :: fn set_answer_checkpoint_failure`
+- `crates/history-semantics/src/runtime.rs:1116`: `impl RuleRuntime :: fn work_counters`
+- `crates/history-semantics/src/runtime.rs:1120`: `impl RuleRuntime :: fn reset_work_events`
+- `crates/history-semantics/src/runtime.rs:1124`: `impl RuleRuntime :: fn work_events`
+- `crates/history-semantics/src/runtime.rs:1129`: `impl RuleRuntime :: fn cursor_positions`
+- `crates/history-semantics/src/runtime.rs:1145`: `impl RuleRuntime :: fn replace_graph_byte_pressure`
+- `crates/history-semantics/src/runtime.rs:1149`: `impl RuleRuntime :: fn set_answer_checkpoint_failure`
+- `crates/history-semantics/src/validator.rs:352`: `impl ValidatorBuilder :: fn finish_without_cursor_cache`
 
 ## `crates/history-store`
 
-### `external_body` (44)
+### `external_body` (51)
 
 - `crates/history-store/src/cache.rs:71`: `impl GraphCaches :: fn successor_cache`
 - `crates/history-store/src/cache.rs:81`: `impl GraphCaches :: fn successor_get`
 - `crates/history-store/src/cache.rs:95`: `impl GraphCaches :: fn successor_put`
 - `crates/history-store/src/cache.rs:133`: `impl HistoryCursor :: fn position`
+- `crates/history-store/src/history/index.rs:110`: `struct Heads`
+- `crates/history-store/src/history/index.rs:123`: `impl Heads :: fn new`
+- `crates/history-store/src/history/index.rs:130`: `impl Heads :: fn get`
+- `crates/history-store/src/history/index.rs:137`: `impl Heads :: fn set`
+- `crates/history-store/src/history/index.rs:144`: `impl Heads :: fn remove`
+- `crates/history-store/src/history/index.rs:151`: `impl Heads :: fn shift`
+- `crates/history-store/src/history/index.rs:162`: `impl Heads :: fn duplicate`
 - `crates/history-store/src/history/retention.rs:52`: `fn drain_prefix`
 - `crates/history-store/src/keyed.rs:165`: `impl<K: Eq + KeyHash, V> KeyedMap<K, V> :: fn reserve_one`
 - `crates/history-store/src/limits.rs:10`: `struct ByteCount(AtomicUsize)`
@@ -126,17 +133,17 @@ is not verified at all (see Unverified glue below).
 - `crates/history-store/src/limits.rs:17`: `impl ByteCount :: fn get`
 - `crates/history-store/src/limits.rs:20`: `impl ByteCount :: fn add`
 - `crates/history-store/src/limits.rs:27`: `impl ByteCount :: fn sub`
-- `crates/history-store/src/limits.rs:50`: `impl LimitState :: fn charge_graph`
-- `crates/history-store/src/limits.rs:107`: `impl Limits for Metered :: fn enforce_memory`
-- `crates/history-store/src/record.rs:108`: `struct NativeStoreIds`
-- `crates/history-store/src/record.rs:114`: `impl NativeStoreIds :: fn new`
-- `crates/history-store/src/record.rs:121`: `impl NativeStoreIds :: fn with_state`
-- `crates/history-store/src/record.rs:270`: `struct NativeRegistry`
-- `crates/history-store/src/record.rs:274`: `impl NativeRegistry :: fn new`
-- `crates/history-store/src/record.rs:283`: `impl NativeRegistry :: fn with_state`
-- `crates/history-store/src/record.rs:331`: `fn share_store`
-- `crates/history-store/src/record.rs:341`: `fn borrow_store`
-- `crates/history-store/src/record.rs:349`: `fn process_store_ids_ref`
+- `crates/history-store/src/limits.rs:51`: `impl LimitState :: fn charge_graph`
+- `crates/history-store/src/limits.rs:109`: `impl Limits for Metered :: fn enforce_memory`
+- `crates/history-store/src/record.rs:110`: `struct NativeStoreIds`
+- `crates/history-store/src/record.rs:116`: `impl NativeStoreIds :: fn new`
+- `crates/history-store/src/record.rs:123`: `impl NativeStoreIds :: fn with_state`
+- `crates/history-store/src/record.rs:278`: `struct NativeRegistry`
+- `crates/history-store/src/record.rs:282`: `impl NativeRegistry :: fn new`
+- `crates/history-store/src/record.rs:291`: `impl NativeRegistry :: fn with_state`
+- `crates/history-store/src/record.rs:342`: `fn share_store`
+- `crates/history-store/src/record.rs:352`: `fn borrow_store`
+- `crates/history-store/src/record.rs:360`: `fn process_store_ids_ref`
 - `crates/history-store/src/store.rs:635`: `struct NativeCoordinates`
 - `crates/history-store/src/store.rs:641`: `impl NativeCoordinates :: fn new`
 - `crates/history-store/src/store.rs:650`: `impl NativeCoordinates :: fn with_state`
@@ -157,33 +164,35 @@ is not verified at all (see Unverified glue below).
 - `crates/history-store/src/store.rs:1759`: `impl<'a> NativeRecordReadGuard<'a> :: fn acquire`
 - `crates/history-store/src/store.rs:1768`: `impl<'a> NativeRecordReadGuard<'a> :: fn cell`
 - `crates/history-store/src/store.rs:1832`: `impl HistoryStore :: fn new`
-- `crates/history-store/src/store/byte_interner.rs:28`: `fn domain_arena`
-- `crates/history-store/src/store/byte_interner.rs:36`: `fn bytes_equal`
+- `crates/history-store/src/store/byte_interner.rs:34`: `fn domain_arena`
+- `crates/history-store/src/store/byte_interner.rs:42`: `fn bytes_equal`
 
 ### `external_type_specification` (2)
 
 - `crates/history-store/src/cache.rs:249`: `struct ExSuccessorHasher(lru::DefaultHasher) (opaque)`
 - `crates/history-store/src/cache.rs:252`: `struct ExLruCache<K, V, S>(LruCache<K, V, S>) (opaque)`
 
-### `external` (4)
+### `external` (5)
 
-- `crates/history-store/src/graph.rs:530`: `impl Drop for ArenaStorage`
-- `crates/history-store/src/graph.rs:1386`: `impl core::fmt::Debug for ArenaStorage`
-- `crates/history-store/src/history/retention.rs:151`: `impl Drop for History`
-- `crates/history-store/src/limits.rs:86`: `impl Drop for GraphReservation`
+- `crates/history-store/src/graph.rs:561`: `impl Drop for ArenaStorage`
+- `crates/history-store/src/graph.rs:1417`: `impl core::fmt::Debug for ArenaStorage`
+- `crates/history-store/src/history/retention.rs:174`: `impl Drop for History`
+- `crates/history-store/src/history/retention.rs:181`: `impl History`
+- `crates/history-store/src/limits.rs:88`: `impl Drop for GraphReservation`
 
 ### `exec_allows_no_decreases_clause` (1)
 
-- `crates/history-store/src/history.rs:449`: `impl History :: fn from_iterator`
+- `crates/history-store/src/history.rs:507`: `impl History :: fn from_iterator`
 
-### `uninterp` (21)
+### `uninterp` (22)
 
 - `crates/history-store/src/cache.rs:265`: `fn successor_cache_view` — **meaning**: the entries of the LRU successor cache; contracts allow eviction, never a fabricated entry
-- `crates/history-store/src/record.rs:697`: `fn store_ids_authority_id`
-- `crates/history-store/src/record.rs:698`: `fn process_store_ids` — **meaning**: the process-wide store-id allocator (static installation)
-- `crates/history-store/src/record.rs:702`: `fn store_ids_mutex_valid`
-- `crates/history-store/src/record.rs:820`: `fn snapshot_published` — **meaning**: persistent provenance of a codebook snapshot under the registry resource
-- `crates/history-store/src/record.rs:905`: `fn mutex_valid`
+- `crates/history-store/src/history/index.rs:115`: `fn heads_view`
+- `crates/history-store/src/record.rs:714`: `fn store_ids_authority_id`
+- `crates/history-store/src/record.rs:715`: `fn process_store_ids` — **meaning**: the process-wide store-id allocator (static installation)
+- `crates/history-store/src/record.rs:719`: `fn store_ids_mutex_valid`
+- `crates/history-store/src/record.rs:839`: `fn snapshot_published` — **meaning**: persistent provenance of a codebook snapshot under the registry resource
+- `crates/history-store/src/record.rs:925`: `fn mutex_valid`
 - `crates/history-store/src/store.rs:827`: `fn record_id`
 - `crates/history-store/src/store.rs:828`: `fn lifecycle_id`
 - `crates/history-store/src/store.rs:889`: `fn native_domain_valid`
@@ -206,11 +215,15 @@ is not verified at all (see Unverified glue below).
 
 ### `unannotated_pub_fn` (3)
 
-- `crates/history-store/src/graph.rs:1809`: `impl CanonicalStore :: fn replace_graph_byte_pressure`
-- `crates/history-store/src/graph.rs:1813`: `impl CanonicalStore :: fn charged_bytes`
-- `crates/history-store/src/graph.rs:1820`: `impl CanonicalStore :: fn table_counts`
+- `crates/history-store/src/graph.rs:1843`: `impl CanonicalStore :: fn replace_graph_byte_pressure`
+- `crates/history-store/src/graph.rs:1847`: `impl CanonicalStore :: fn charged_bytes`
+- `crates/history-store/src/graph.rs:1854`: `impl CanonicalStore :: fn table_counts`
 
 ## `crates/history-syntax`
+
+### `external_body` (1)
+
+- `crates/history-syntax/src/syntax.rs:366`: `impl Rule :: fn timed`
 
 ### `external_trait_specification` (1)
 
@@ -254,7 +267,7 @@ is not verified at all (see Unverified glue below).
 
 ### `external_body` (4)
 
-- `crates/junco-core/src/limits.rs:173`: `fn resource_limit_exceeded`
+- `crates/junco-core/src/limits.rs:181`: `fn resource_limit_exceeded`
 - `crates/junco-core/src/observation.rs:83`: `impl ObservationWorld :: fn try_reserve_vec`
 - `crates/junco-core/src/observation.rs:97`: `impl ObservationWorld :: fn try_reserve_vec_exact`
 - `crates/junco-core/src/observation.rs:111`: `impl ObservationWorld :: fn try_reserve_words`
@@ -277,16 +290,16 @@ is not verified at all (see Unverified glue below).
 
 ### `derived_eq_claim` (10)
 
-- `crates/junco-core/src/kernel.rs:1046`: `impl PartialEqSpecImpl for $id`
-- `crates/junco-core/src/kernel.rs:1054`: `impl OrdSpecImpl for $id`
-- `crates/junco-core/src/kernel.rs:1062`: `impl PartialOrdSpecImpl for $id`
-- `crates/junco-core/src/kernel.rs:1150`: `impl PartialEqSpecImpl for super::Term`
-- `crates/junco-core/src/kernel.rs:1154`: `impl PartialEqSpecImpl for super::Primitive`
-- `crates/junco-core/src/kernel.rs:1158`: `impl PartialEqSpecImpl for TestView<'_>`
-- `crates/junco-core/src/kernel.rs:1162`: `impl PartialEqSpecImpl for RegexKindView<'_>`
-- `crates/junco-core/src/kernel.rs:1166`: `impl PartialEqSpecImpl for RegexView<'_>`
-- `crates/junco-core/src/kernel.rs:1170`: `impl PartialEqSpecImpl for TransitionView<'_>`
-- `crates/junco-core/src/kernel.rs:1197`: `impl PartialEqSpecImpl for Bindings`
+- `crates/junco-core/src/kernel.rs:1049`: `impl PartialEqSpecImpl for $id`
+- `crates/junco-core/src/kernel.rs:1057`: `impl OrdSpecImpl for $id`
+- `crates/junco-core/src/kernel.rs:1065`: `impl PartialOrdSpecImpl for $id`
+- `crates/junco-core/src/kernel.rs:1153`: `impl PartialEqSpecImpl for super::Term`
+- `crates/junco-core/src/kernel.rs:1157`: `impl PartialEqSpecImpl for super::Primitive`
+- `crates/junco-core/src/kernel.rs:1161`: `impl PartialEqSpecImpl for TestView<'_>`
+- `crates/junco-core/src/kernel.rs:1165`: `impl PartialEqSpecImpl for RegexKindView<'_>`
+- `crates/junco-core/src/kernel.rs:1169`: `impl PartialEqSpecImpl for RegexView<'_>`
+- `crates/junco-core/src/kernel.rs:1173`: `impl PartialEqSpecImpl for TransitionView<'_>`
+- `crates/junco-core/src/kernel.rs:1203`: `impl PartialEqSpecImpl for Bindings`
 
 ## Helper crates (pinned git dependencies of `history-store`)
 

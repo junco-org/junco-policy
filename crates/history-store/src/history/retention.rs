@@ -50,7 +50,7 @@ fn range_bytes(rows: &[Record], mut start: usize, end: usize) -> usize
 
 // vstd has no Vec::drain specification; dropping its iterator removes exactly this prefix.
 #[verifier::external_body]
-fn drain_prefix<T>(rows: &mut Vec<T>, count: usize)
+pub(super) fn drain_prefix<T>(rows: &mut Vec<T>, count: usize)
     requires count <= old(rows)@.len(),
     ensures final(rows)@ == old(rows)@.skip(count as int),
 {
@@ -104,6 +104,7 @@ impl History {
                 self.monotonic_timestamps = true;
             }
             drain_prefix(&mut self.numeric.events, count);
+            super::index::index_evict(&mut self.links, &mut self.heads, count, Ghost(before.numeric.events@));
             self.numeric.evicted += count;
             self.numeric.revision += 1;
             proof {
@@ -157,6 +158,7 @@ impl History {
             final(self).global_registration@ == old(self).global_registration@,
             final(self).timestamps@ == old(self).timestamps@,
             final(self).monotonic_timestamps == old(self).monotonic_timestamps,
+            final(self).links@ == old(self).links@, final(self).heads@ == old(self).heads@,
     {
         let freed = if len == 0 { self.bytes } else { range_bytes(&self.events, len, self.events.len()) };
         self.store.limits.history.sub(freed);

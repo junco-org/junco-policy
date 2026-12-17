@@ -17,7 +17,11 @@ use history_store::cache::SUCCESSOR_CAPACITY;
 use history_store::cache::verify::*;
 use history_store::cache::{EventClass, GraphCaches, Guard};
 use history_store::graph::{CanonicalStore, RuntimeKernel, allocation, sequence_bytes};
+use history_store::history::History;
+#[cfg(verus_keep_ghost)]
+use history_store::history::{index, verify as raw};
 use history_store::store::Event;
+use history_syntax::MAX_ARITY;
 use junco_core::bits::checked_shl;
 #[cfg(verus_keep_ghost)]
 use junco_core::kernel::verify as model;
@@ -372,6 +376,273 @@ impl CompiledPair {
         }
         if let Some(error) = failure {
             return Err(error);
+        }
+        Ok(residual)
+    }
+    }
+    verus! {
+    /// A coordinate whose value every self-loop of `residual` must avoid: each event with a
+    /// different value there falsifies a masked equality atom of the residual's guard.
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
+    fn skip_key<L: Limits>(
+        &mut self,
+        residual: RegexId,
+        bindings: &Bindings,
+        prefer: Option<(usize, u64)>,
+        limits: &mut L,
+        world: &mut ObservationWorld,
+    ) -> (result: KernelResult<Option<(usize, u64)>>)
+        requires pair_wf(*old(self)), residual@ < old(self).store.graph().regexes.len(),
+        ensures pair_wf(*final(self)), pair_frame(*old(self), *final(self)),
+            result != Err(HistoryError::WrongHistoryOwner),
+            language::no_invariant_failure(result),
+            !(result matches Err(HistoryError::InvalidPolicy { .. })),
+            result matches Err(error) ==> resource_error(error),
+            result matches Ok(Some((field, value))) ==> field < MAX_ARITY
+                && skip_sound(*final(self), bindings@, residual, field, value),
+    {
+        let ghost entry = *self;
+        proof {
+            self.store.lemma_node_count_bounds();
+            assert(residual@ < usize::MAX);
+        }
+        let derived = {
+            let mut kernel = RuntimeKernel { store: &mut self.store, limits, world };
+            RegexId::derivative(residual, &mut kernel, &mut self.caches.derivatives)
+        };
+        proof { lemma_pair_symbolic_frame(entry, *self); }
+        let transition = derived?;
+        proof { symbolic::verify::derivative_cached_bound(self.store.graph(), self.caches.derivatives@, residual, transition); }
+        let ghost before_guard = *self;
+        self.ensure_guard(residual, transition, limits, world)?;
+        proof {
+            symbolic::verify::derivative_correct_stable(before_guard.store.graph(), self.store.graph(), residual@, transition);
+            norm::transition_lemma_extends_transitive(entry.store.graph(), before_guard.store.graph(), self.store.graph());
+        }
+        let guard = match self.caches.guards.get(residual.index()?) {
+            Some(Some(guard)) => *guard,
+            _ => return Err(HistoryError::invariant("missing progress guard")),
+        };
+        if guard.transition != transition || guard.mask == 0 {
+            return Ok(None);
+        }
+        let ghost certified = *self;
+        proof { assert(guard_wf(self.store.graph(), self.caches.atoms@, residual@ as int, guard)); }
+        let atoms = Self::cached_atoms(self.caches.atoms.as_slice(), transition)?;
+        let masks = [guard.mask];
+        proof { assert(masks@ =~= seq![guard.mask]); }
+        let mut chosen: Option<(usize, u64)> = None;
+        let mut chosen_variable = false;
+        let mut preferred = false;
+        let mut index = 0_usize;
+        while index < atoms.ids().len()
+            invariant pair_wf(*self), pair_frame(entry, *self),
+                self.store.graph() == certified.store.graph(),
+                self.caches.atoms@ == certified.caches.atoms@, self.caches.guards@ == certified.caches.guards@,
+                index <= atoms@.len(), has_atoms(*self, transition), atoms@ == self.caches.atoms@[transition@ as int].unwrap()@,
+                atoms_wf(self.store.graph(), transition@, atoms@),
+                has_guard(*self, residual), self.caches.guards@[residual@ as int] == Some(guard),
+                guard.transition == transition, guard.mask != 0, masks@ == seq![guard.mask],
+                symbolic::verify::derivative_correct(self.store.graph(), residual@, transition),
+                pair_wf(certified), has_guard(certified, residual), certified.caches.guards@[residual@ as int] == Some(guard),
+                certified.caches.atoms@ == self.caches.atoms@, certified.store.graph() == self.store.graph(),
+                chosen matches Some((f, v)) ==> f < MAX_ARITY && skip_sound(certified, bindings@, residual, f, v),
+            decreases atoms@.len() - index,
+        {
+            let masked = match AtomSet::truth(masks.as_slice(), index) {
+                Ok(masked) => masked,
+                Err(_) => false,
+            };
+            if masked {
+                let id = atoms.ids()[index];
+                proof {
+                    assert(id == atoms@[index as int]);
+                    assert(self.store.graph().tests[id@ as int] matches model::TestNode::Atom(_, true));
+                }
+                let primitive = {
+                    let kernel = RuntimeKernel { store: &mut self.store, limits, world };
+                    match kernel.test(id) {
+                        Ok(TestView::Atom { primitive, positive: true }) => Ok(primitive),
+                        Ok(_) => Err(HistoryError::invalid_atom_set()),
+                        Err(error) => Err(error),
+                    }
+                };
+                let primitive = primitive?;
+                let candidate: Option<((usize, u64), bool)> = match primitive {
+                    Primitive::Eq { field, term } => {
+                        let f = field.index();
+                        if f >= MAX_ARITY {
+                            None
+                        } else {
+                            match term {
+                                Term::Constant(c) => Some(((f, c), false)),
+                                Term::Absent => Some(((f, 0), false)),
+                                Term::Variable(x) => {
+                                    let at = x.index();
+                                    if at < bindings.arity() { Some(((f, bindings.get(at)), true)) } else { None }
+                                }
+                            }
+                        }
+                    }
+                    Primitive::Gt { .. } => None,
+                };
+                if let Some(((f, v), variable)) = candidate {
+                    proof {
+                        let g = self.store.graph();
+                        assert(g.tests[id@ as int] == model::TestNode::Atom(primitive@, true));
+                        assert(model::lift_test(g, atoms@[index as int]@) == model::Test::Atom(primitive@, true));
+                        assert(symbolic::verify::truth_word_bit(seq![guard.mask], index as nat));
+                        assert(certified.caches.atoms@[guard.transition@ as int].unwrap()@ == atoms@);
+                        assert forall|event: EventView| index::coord(event, f as int) != v as nat
+                            implies #[trigger] residual_folds(certified, bindings@, residual, seq![event], residual) by {
+                            assert(!model::primitive_holds(bindings@, primitive@, event));
+                            assert(!model::test_holds(bindings@, model::lift_test(g, atoms@[index as int]@), event));
+                            let i = index as int;
+                            assert(i as nat == index as nat);
+                            assert(0 <= i < atoms@.len() && symbolic::verify::truth_word_bit(seq![guard.mask], i as nat)
+                                && !model::test_holds(bindings@, model::lift_test(g, atoms@[i]@), event));
+                            assert(guard_blocks(g, certified.caches.atoms@[guard.transition@ as int].unwrap()@,
+                                guard.mask, bindings@, event));
+                            lemma_skip_step(certified, bindings@, residual, guard, event);
+                        }
+                    }
+                    let is_prefer = match prefer { Some((pf, pv)) => pf == f && pv == v, None => false };
+                    if !preferred && (is_prefer || chosen.is_none() || (variable && !chosen_variable)) {
+                        chosen = Some((f, v));
+                        chosen_variable = variable;
+                        preferred = is_prefer;
+                    }
+                }
+            }
+            index = index + 1;
+        }
+        proof {
+            if let Some((f, v)) = chosen { lemma_skip_sound_graph(certified, *self, bindings@, residual, f, v); }
+        }
+        Ok(chosen)
+    }
+
+    /// Folds the retained events from `start` on, newest first. A run of events the residual's
+    /// guard certifies as self-loops is skipped through the history's event index.
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
+    pub(crate) fn fold_window<const METER: bool, L: Limits>(
+        &mut self,
+        history: &History,
+        start: usize,
+        bindings: &Bindings,
+        rlimit: Option<u64>,
+        limits: &mut L,
+        world: &mut ObservationWorld,
+    ) -> (result: KernelResult<RegexId>)
+        requires pair_wf(*old(self)), raw::history_wf(*history),
+            start <= raw::stored_events(history.spec_numeric()).len(),
+        ensures pair_wf(*final(self)), pair_frame(*old(self), *final(self)),
+            result != Err(HistoryError::WrongHistoryOwner),
+            language::no_invariant_failure(result),
+            !(result matches Err(HistoryError::InvalidPolicy { .. })),
+            result matches Err(error) ==> resource_error(error),
+            result matches Ok(out) ==> residual_folds(*final(self), bindings@, old(self).root,
+                history_store::store::verify::events_view(raw::stored_events(history.spec_numeric())).skip(start as int), out),
+    {
+        hide(language::numeric_lang);
+        hide(model::regex_lang);
+        hide(model::lift_regex);
+        hide(model::lift_transition);
+        hide(model::test_holds);
+        hide(symbolic::verify::derivative_cache_wf);
+        hide(atom_cache_wf);
+        hide(guard_cache_wf);
+        hide(successor_entries_wf);
+        let ghost entry = *self;
+        let events = history.numeric().as_slice();
+        let ghost view = history_store::store::verify::events_view(events@);
+        let mut residual = self.root;
+        let mut pos = events.len();
+        let mut key: Option<(usize, u64)> = None;
+        let mut next: Option<usize> = None;
+        let mut unkeyed: Option<RegexId> = None;
+        proof {
+            lemma_fold_start(*self, bindings@, residual);
+            assert(view.skip(pos as int) =~= Seq::<EventView>::empty());
+        }
+        while pos > start
+            invariant
+                start <= pos <= events@.len(), events@ == raw::stored_events(history.spec_numeric()),
+                view == history_store::store::verify::events_view(events@),
+                raw::history_wf(*history), pair_wf(*self), pair_frame(entry, *self), entry == *old(self),
+                residual_folds(*self, bindings@, entry.root, view.skip(pos as int), residual),
+                key matches Some((f, v)) ==> f < MAX_ARITY
+                    && index::found(next) == index::last_match(events@, f as int, v as nat, pos as int),
+            ensures pair_wf(*self), pair_frame(entry, *self),
+                residual_folds(*self, bindings@, entry.root, view.skip(start as int), residual),
+            decreases pos,
+        {
+            let constants = self.store.constants();
+            if residual == constants.all || residual == constants.empty {
+                proof {
+                    lemma_fold_absorbing(*self, bindings@, entry.root, view.skip(pos as int),
+                        view.subrange(start as int, pos as int), residual);
+                    assert(view.subrange(start as int, pos as int) + view.skip(pos as int) =~= view.skip(start as int));
+                }
+                break;
+            }
+            let try_key = match unkeyed { Some(r) => r != residual, None => true };
+            let ghost before_key = *self;
+            let found = if try_key { self.skip_key(residual, bindings, key, limits, world) } else { Ok(None) };
+            proof {
+                lemma_fold_frame(before_key, *self, bindings@, entry.root, view.skip(pos as int), residual);
+                norm::transition_lemma_extends_transitive(entry.store.graph(), before_key.store.graph(), self.store.graph());
+            }
+            let found = found?;
+            match found {
+                None => {
+                    unkeyed = Some(residual);
+                    key = None;
+                }
+                Some((f, v)) => {
+                    let p = match key {
+                        Some((kf, kv)) => if kf == f && kv == v { next } else {
+                            // shortcut: a key change walks the links down from the newest match, add next-links if rules alternate between unselective keys
+                            history.last_match(f, v, pos)
+                        },
+                        None => history.last_match(f, v, pos),
+                    };
+                    proof { index::lemma_last_match(events@, f as int, v as nat, pos as int); }
+                    let stop = match p {
+                        Some(q) => if q >= start { q + 1 } else { start },
+                        None => start,
+                    };
+                    proof {
+                        assert forall|j: int| stop <= j < pos implies
+                            #[trigger] index::coord(events@[j]@, f as int) != v as nat by {}
+                        lemma_fold_skip(*self, bindings@, entry.root, events@, stop as int, pos as int, residual, f, v);
+                    }
+                    pos = stop;
+                    key = None;
+                    if pos > start {
+                        proof { assert(index::coord(events@[pos - 1]@, f as int) == v as nat); }
+                        next = history.prev_match(f, pos - 1);
+                        key = Some((f, v));
+                    }
+                }
+            }
+            if pos > start {
+                let one = vstd::slice::slice_subrange(events, pos - 1, pos);
+                let ghost before_fold = *self;
+                let folded = self.fold::<METER, L>(residual, one, bindings, rlimit, limits, world);
+                proof {
+                    lemma_fold_frame(before_fold, *self, bindings@, entry.root, view.skip(pos as int), residual);
+                    norm::transition_lemma_extends_transitive(entry.store.graph(), before_fold.store.graph(), self.store.graph());
+                }
+                let out = folded?;
+                proof {
+                    let piece = history_store::store::verify::events_view(one@);
+                    lemma_fold_append(*self, bindings@, entry.root, view.skip(pos as int), residual, piece, out);
+                    assert(piece + view.skip(pos as int) =~= view.skip(pos - 1));
+                }
+                residual = out;
+                pos -= 1;
+            }
         }
         Ok(residual)
     }
@@ -2993,6 +3264,74 @@ pub(crate) mod verify {
             assert(model::regex_lang(pair.store.graph(), bindings, residual@, word + rest)
                 == model::regex_lang(pair.store.graph(), bindings, from@, (word + rest) + events));
             vstd::seq_lib::lemma_concat_associative(word, rest, events);
+        }
+    }
+
+    /// Every event whose coordinate `field` differs from `value` leaves `residual` unchanged.
+    pub open(crate) spec fn skip_sound(pair: CompiledPair, theta: Subst, residual: RegexId, field: usize, value: u64) -> bool {
+        residual@ < pair.store.graph().regexes.len()
+        && forall|event: EventView| index::coord(event, field as int) != value as nat
+            ==> #[trigger] residual_folds(pair, theta, residual, seq![event], residual)
+    }
+
+    pub(super) proof fn lemma_skip_sound_graph(a: CompiledPair, b: CompiledPair, theta: Subst, residual: RegexId, field: usize, value: u64)
+        requires a.store.graph() == b.store.graph(), skip_sound(a, theta, residual, field, value),
+        ensures skip_sound(b, theta, residual, field, value),
+    {
+        assert forall|event: EventView| index::coord(event, field as int) != value as nat
+            implies #[trigger] residual_folds(b, theta, residual, seq![event], residual) by {
+            assert(residual_folds(a, theta, residual, seq![event], residual));
+        }
+    }
+
+    pub(super) proof fn lemma_skip_step(pair: CompiledPair, theta: Subst, residual: RegexId, guard: Guard, event: EventView)
+        requires pair_wf(pair), has_guard(pair, residual), pair.caches.guards@[residual@ as int] == Some(guard), guard.mask != 0,
+            language::event_wf(theta, theta.len()),
+            symbolic::verify::derivative_correct(pair.store.graph(), residual@, guard.transition),
+            guard_blocks(pair.store.graph(), pair.caches.atoms@[guard.transition@ as int].unwrap()@, guard.mask, theta, event),
+        ensures residual_folds(pair, theta, residual, seq![event], residual),
+    {
+        assert(guard_wf(pair.store.graph(), pair.caches.atoms@, residual@ as int, guard));
+        assert forall|word: Seq<EventView>| model::regex_lang(pair.store.graph(), theta, residual@, word)
+            == model::regex_lang(pair.store.graph(), theta, residual@, word + seq![event]) by {
+            assert(word + seq![event] =~= word.push(event));
+            assert(model::regex_lang(pair.store.graph(), theta, residual@, word)
+                == norm::transition_lang(pair.store.graph(), theta, guard.transition, event, word));
+            assert(norm::transition_lang(pair.store.graph(), theta, guard.transition, event, word)
+                == model::regex_lang(pair.store.graph(), theta, residual@, word.push(event)));
+        }
+    }
+
+    pub(crate) proof fn lemma_fold_append(pair: CompiledPair, theta: Subst, from: RegexId, done: Seq<EventView>,
+        mid: RegexId, more: Seq<EventView>, to: RegexId)
+        requires residual_folds(pair, theta, from, done, mid), residual_folds(pair, theta, mid, more, to),
+        ensures residual_folds(pair, theta, from, more + done, to),
+    {
+        assert forall|word: Seq<EventView>| model::regex_lang(pair.store.graph(), theta, to@, word)
+            == model::regex_lang(pair.store.graph(), theta, from@, word + (more + done)) by {
+            assert(model::regex_lang(pair.store.graph(), theta, mid@, word + more)
+                == model::regex_lang(pair.store.graph(), theta, from@, (word + more) + done));
+            vstd::seq_lib::lemma_concat_associative(word, more, done);
+        }
+    }
+
+    pub(crate) proof fn lemma_fold_skip(pair: CompiledPair, theta: Subst, from: RegexId, events: Seq<Event>,
+        lo: int, hi: int, residual: RegexId, field: usize, value: u64)
+        requires 0 <= lo <= hi <= events.len(),
+            residual_folds(pair, theta, from, history_store::store::verify::events_view(events).skip(hi), residual),
+            skip_sound(pair, theta, residual, field, value),
+            forall|j: int| lo <= j < hi ==> #[trigger] index::coord(events[j]@, field as int) != value as nat,
+        ensures residual_folds(pair, theta, from, history_store::store::verify::events_view(events).skip(lo), residual),
+        decreases hi - lo,
+    {
+        if lo < hi {
+            let view = history_store::store::verify::events_view(events);
+            let e = events[hi - 1]@;
+            assert(index::coord(events[hi - 1]@, field as int) != value as nat);
+            assert(residual_folds(pair, theta, residual, seq![e], residual));
+            lemma_fold_append(pair, theta, from, view.skip(hi), residual, seq![e], residual);
+            assert(seq![e] + view.skip(hi) =~= view.skip(hi - 1));
+            lemma_fold_skip(pair, theta, from, events, lo, hi - 1, residual, field, value);
         }
     }
 

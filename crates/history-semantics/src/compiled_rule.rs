@@ -834,7 +834,7 @@ impl CompiledRule {
             Some(start) => self.runtime.accepts_window(
                 &self.template,
                 request,
-                history.numeric(),
+                history,
                 start,
                 limits,
                 world,
@@ -889,7 +889,7 @@ impl CompiledRule {
                     Some(start) => replacement.accepts_window(
                         &self.template,
                         request,
-                        history.numeric(),
+                        history,
                         start,
                         limits,
                         world,

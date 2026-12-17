@@ -23,7 +23,7 @@ use history_store::cache::HISTORY_CACHE_CAPACITY;
 #[cfg(verus_keep_ghost)]
 use history_store::cache::verify::{cursor_key_eq, longer_cached_suffix};
 use history_store::cache::{CursorCache, HistoryCursor};
-use history_store::history::StoredHistory;
+use history_store::history::{History, StoredHistory};
 #[cfg(verus_keep_ghost)]
 use history_store::history::verify as raw;
 use history_store::limits::GraphReservation;
@@ -793,7 +793,8 @@ impl RuleRuntime {
     #[verus_spec(result =>
         requires decision::runtime_represents(*template, *old(self)),
             junco_core::flat::verify::structural_wf(*template),
-            start <= raw::stored_events(&stored).len(),
+            raw::history_wf(*history),
+            start <= raw::stored_events(history.spec_numeric()).len(),
         ensures decision::runtime_represents(*template, *final(self)),
             runtime_wf(*final(self)),
             progress::pair_frame(old(self).pair, final(self).pair),
@@ -803,13 +804,13 @@ impl RuleRuntime {
             result matches Err(error) ==> resource_error(error),
             final(self).cursors@ == old(self).cursors@,
             final(self).snapshots@ == old(self).snapshots@,
-            numeric_window_result(*template, *request, *stored, start as nat, result),
+            numeric_window_result(*template, *request, *history.spec_numeric(), start as nat, result),
     )]
     pub(crate) fn accepts_window<L: Limits>(
         &mut self,
         template: &FlatPair<u64>,
         request: &Event,
-        stored: &StoredHistory,
+        history: &History,
         start: usize,
         limits: &mut L,
         world: &mut ObservationWorld,
@@ -821,89 +822,52 @@ impl RuleRuntime {
         };
         proof! {
             crate::compile::verify::lemma_bindings_match(*template, *request, bindings);
-            history_store::history::lemma_stored_history_view(*stored);
+            history_store::history::lemma_stored_history_view(*history.spec_numeric());
             reveal(runtime_wf);
-        }
-        let events = match stored.as_slice().get(start..stored.len()) {
-            Some(events) => events,
-            None => {
-                proof! { assert(false); }
-                return Err(HistoryError::invariant("invalid history batch slice"));
-            }
-        };
-        let target_len = events.len();
-        let mut cursor = BatchCursor {
-            target_len,
-            ..self.root_cursor()
-        };
-        proof! {
-            lemma_root_suffix(
-                self.pair,
-                history_store::store::verify::events_view(events@),
-                bindings@,
-                target_len as nat,
-            );
         }
         let rlimit = match self.match_budget {
             MatchBudget::Fixed(limit) => limit,
             MatchBudget::PerCall { cost } => match_rlimit(cost, limits.rlimit()),
         };
-        let result = if rlimit.is_some() {
-            cursor.advance::<true, L>(
-                &mut self.pair,
-                events,
-                &bindings,
-                target_len,
-                usize::MAX,
-                None,
-                rlimit,
-                limits,
-                world,
-            )
+        let folded = if rlimit.is_some() {
+            self.pair.fold_window::<true, L>(history, start, &bindings, rlimit, limits, world)
         } else {
-            cursor.advance::<false, L>(
-                &mut self.pair,
-                events,
-                &bindings,
-                target_len,
-                usize::MAX,
-                None,
-                None,
-                limits,
-                world,
-            )
+            self.pair.fold_window::<false, L>(history, start, &bindings, None, limits, world)
         };
         proof! {
             lemma_cursor_cache_frame(entry.pair, self.pair, self.cursors@, self.snapshots@);
             decision::lemma_runtime_frame(*template, entry, *self);
-            let slice_view = history_store::store::verify::events_view(events@);
-            let full_view = history_store::store::verify::events_view(raw::stored_events(&stored));
-            assert(slice_view =~= full_view.skip(start as int));
-            assert(slice_view.take(target_len as int) =~= slice_view);
-            language::lemma_selected_end(0, target_len as nat, usize::MAX as nat);
         }
-        match result {
-            Err(error) => Err(error),
-            Ok(Some(answer)) => {
-                proof! {
-                    assert(exists|witness: Bindings|
-                        crate::compile::verify::bindings_match(*template, *request, witness)
-                            && language::event_wf(witness@, witness@.len())
-                            && answer == crate::compile::verify::source_regex(*template,
-                                template.root as nat, witness@,
-                                history_store::store::verify::events_view(raw::stored_events(&stored)).skip(start as int))) by {
-                        assert(crate::compile::verify::bindings_match(*template, *request, bindings));
-                    }
-                }
-                Ok(Some(answer))
-            }
-            Ok(None) => {
-                proof! { assert(false); }
-                Err(HistoryError::invariant(
-                    "complete history batch returned no answer",
-                ))
+        let residual = folded?;
+        proof_decl! { let ghost folded_pair = self.pair; }
+        let answered = self.pair.answer(residual, limits, world);
+        proof! {
+            lemma_cursor_cache_frame(folded_pair, self.pair, self.cursors@, self.snapshots@);
+            lemma_cursor_cache_frame(entry.pair, self.pair, self.cursors@, self.snapshots@);
+            decision::lemma_runtime_frame(*template, entry, *self);
+        }
+        let answer = answered?;
+        limits.publication_checkpoint()?;
+        proof! {
+            let window = history_store::store::verify::events_view(raw::stored_events(history.spec_numeric())).skip(start as int);
+            let g = self.pair.store.graph();
+            crate::progress::verify::lemma_fold_frame(folded_pair, self.pair, bindings@, entry.pair.root, window, residual);
+            language::lemma_nullable_iff_nil(model::gsem(bindings@), model::lift_regex(g, residual@));
+            assert(Seq::<language::EventView>::empty() + window =~= window);
+            assert(model::regex_lang(g, bindings@, residual@, Seq::empty())
+                == model::regex_lang(g, bindings@, entry.pair.root@, window));
+            model::lemma_graph_wf_elim(entry.pair.store.graph());
+            model::lemma_lift_regex_stable(entry.pair.store.graph(), g, entry.pair.root@);
+            assert(answer == model::regex_lang(entry.pair.store.graph(), bindings@, entry.pair.root@, window));
+            assert(exists|witness: Bindings|
+                crate::compile::verify::bindings_match(*template, *request, witness)
+                    && language::event_wf(witness@, witness@.len())
+                    && answer == crate::compile::verify::source_regex(*template,
+                        template.root as nat, witness@, window)) by {
+                assert(crate::compile::verify::bindings_match(*template, *request, bindings));
             }
         }
+        Ok(Some(answer))
     }
 
     /// Public so hosts can drive bounded batches (Regorus HistoryStep).

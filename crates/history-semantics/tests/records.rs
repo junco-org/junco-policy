@@ -317,3 +317,67 @@ fn a_last_rule_sees_only_recent_events() {
         Decision::Denied(_)
     ));
 }
+
+fn refund_rule(tail: R) -> Rule {
+    Rule::new(
+        RuleMode::Require,
+        Head::new([
+            ("action", Pattern::constant("refund")),
+            ("claim", Pattern::variable("c")),
+        ]),
+        tail,
+    )
+    .within(3600)
+}
+
+fn approved() -> T {
+    T::and([
+        atom("action", Comparison::Eq, Pattern::constant("approve")),
+        atom("claim", Comparison::Eq, Pattern::variable("c")),
+    ])
+}
+
+fn claim_event(action: &str, claim: &str, ts: i64) -> Record {
+    Record::new([
+        ("action", Value::str(action)),
+        ("claim", Value::str(claim)),
+        ("_timestamp", Value::int(ts)),
+    ])
+}
+
+fn claim_validator(rule: Rule, history: impl IntoIterator<Item = Record>) -> Validator {
+    let fields = [("action", Ty::Str), ("claim", Ty::Str)];
+    let mut builder = Validator::builder(Arc::new(Store::new(&fields).unwrap()));
+    builder.add_rule(rule).unwrap();
+    let mut v = builder.finish().unwrap();
+    for r in history {
+        assert!(v.check(Request::new(r, ())).unwrap().is_grant());
+    }
+    v
+}
+
+#[cfg(feature = "test-util")]
+#[test]
+fn a_last_rule_folds_only_the_events_of_its_claim() {
+    let mut v = claim_validator(
+        refund_rule(prior(approved())),
+        (0..10_000).map(|i| claim_event("approve", &format!("c{i}"), 100)),
+    );
+    v.reset_work_events();
+    assert_eq!(v.permits(&claim_event("refund", "c0", 200)), Ok(true));
+    assert!(v.work_events() <= 4, "folded {} events", v.work_events());
+    v.reset_work_events();
+    assert_eq!(v.permits(&claim_event("refund", "missing", 200)), Ok(false));
+    assert!(v.work_events() <= 2, "folded {} events", v.work_events());
+}
+
+#[test]
+fn adjacency_is_not_skipped() {
+    let rule = refund_rule(R::concat([R::all(), R::test(approved())]));
+    let mut v = claim_validator(
+        rule,
+        [claim_event("approve", "c0", 100), claim_event("approve", "c1", 100)],
+    );
+    assert_eq!(v.permits(&claim_event("refund", "c0", 200)), Ok(false));
+    assert_eq!(v.permits(&claim_event("refund", "c1", 200)), Ok(true));
+}
