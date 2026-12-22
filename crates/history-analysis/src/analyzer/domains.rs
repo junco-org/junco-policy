@@ -294,10 +294,12 @@ mod tests {
             DomainError::Mixed
         );
         let analyzer = PolicyAnalyzer::new(
+            &[("a", Ty::Int), ("b", Ty::Int)],
             domains
                 .with_domain("a", &[3.into(), 2.into(), 3.into()])
                 .unwrap(),
-        );
+        )
+        .unwrap();
         assert_eq!(
             analyzer.constants.values,
             [

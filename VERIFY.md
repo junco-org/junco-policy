@@ -46,8 +46,10 @@ The type guarantees use the store's declared record type $T$. Every committed re
 it ($\mathrm{type}(r) <: T$: all declared fields present with their types, extra fields
 allowed), and every retained rule's field types are below $T$ (`lemma_validator_typed`).
 
-**Analyzer.** `PolicyAnalyzer` holds rules and optional finite domains for named fields. Its
-four queries answer, for every candidate and history inside the declared domains:
+**Analyzer.** `PolicyAnalyzer` holds rules over a declared record type (the store's, one to eight
+typed fields) and optional finite domains for its fields. Every candidate and history record is
+assumed to carry every declared field. Its four queries answer, for every such candidate and
+history inside the declared domains:
 
 | Query | Question |
 |---|---|
@@ -59,18 +61,20 @@ four queries answer, for every candidate and history inside the declared domains
 Each query terminates and returns `Holds`, a counterexample, `Exhausted`, or an error.
 
 - `Holds` implies the property, with no further assumption.
-- A counterexample contains named records; omitted fields are absent. A present field holds a
-  constant or a fresh identifier. Every admissible assignment to the fresh identifiers refutes
-  the property. A declared field is present and never fresh. An instance exists when each
-  undeclared field has enough distinct values of its type outside the known constants
-  (`theorem_counterexample_has_instance`).
+- A counterexample contains named records that name every declared field
+  (`theorem_counterexample_total`). A field holds a constant or a fresh identifier. Every
+  admissible assignment to the fresh identifiers refutes the property. A field with a finite
+  domain is never fresh. An instance exists when each field without a finite domain has enough
+  distinct values of its type outside the known constants (`theorem_counterexample_has_instance`).
+  Records of the declared type within the domains are inputs of every verdict
+  (`theorem_typed_trace`).
 - A counterexample has a shortest history: among all counterexamples for `tail_included`; among
-  the counterexamples whose candidate agrees on presence and equality to each known constant
+  the counterexamples whose candidate agrees on equality to each known constant
   for the other queries; for `at_least_as_strict`, among those the same rule of `q` denies.
 - The contracts make no claim about `Exhausted` (the implementation returns it when a search or
   compilation exceeds the graph budget). For owned identifiers, well-scoped rules with
-  compatible types, and enough registry capacity, errors are resource failures. Invalid rule
-  IDs, conflicting constants, and exhausted field capacity have distinct input errors.
+  compatible types, and fields of the record type, errors are resource failures. Invalid rule
+  IDs, conflicting constants, and undeclared fields have distinct input errors.
 
 Rule vacuity (a rule that denies nothing, or denies every request its head matches) is decided
 with `at_least_as_strict` (`theorem_vacuity_corollaries`). If `at_least_as_strict(p, q)` returns
@@ -93,10 +97,11 @@ history fold (`residual_folds`) of the monitor, and the analyzer's search (`Sear
   `hash_respects_eq` is proved for every built-in key type, so no hashing law is assumed for them.
   The successor cache's trusted contract separately assumes that the derived hashing of its key
   type agrees with its equality.
-- **Declared domains.** A declaration requires the field to be present in every candidate and
-  history record, with a value from the nonempty, single-type domain. The monitor does not
-  check analyzer domain assumptions.
-- **Capacity.** Analyzer constants have 32-bit IDs. Zero is reserved for absence.
+- **Declared record type.** The analyzer assumes every candidate and history record carries
+  every declared field; the store enforces it (`HistoryError::MissingField`). A finite domain
+  further requires a value from the nonempty, single-type domain. The monitor does not check
+  analyzer domain assumptions.
+- **Capacity.** Analyzer constants have 32-bit IDs, starting at one.
 - **Toolchain.** Verus, Z3 and Rust at the versions below.
 
 ## What is trusted

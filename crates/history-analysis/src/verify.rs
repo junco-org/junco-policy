@@ -212,8 +212,7 @@ pub(crate) open spec fn register_entails(a: implementation::RegisterView,
 pub(crate) open spec fn head_register(head: junco_core::flat::FlatHead<u64>) -> implementation::RegisterView {
     match head {
         junco_core::flat::FlatHead::Constant(v) => implementation::RegisterView::Equals(v as nat),
-        junco_core::flat::FlatHead::Bind => implementation::RegisterView::Differs(set![0nat]),
-        junco_core::flat::FlatHead::Any => implementation::RegisterView::Differs(Set::empty()),
+        junco_core::flat::FlatHead::Any | junco_core::flat::FlatHead::Bind => implementation::RegisterView::Differs(Set::empty()),
     }
 }
 

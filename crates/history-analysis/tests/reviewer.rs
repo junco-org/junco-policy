@@ -6,6 +6,7 @@ use history_analysis::{Domains, Inclusion, PolicyAnalyzer, RuleId};
 use history_semantics::spec::monitor::{ValidatorView, check_step};
 use history_semantics::validator::Decision;
 use history_semantics::verify::refinement::inclusion::theorem_vacuity_via_refinement;
+use history_store::record::fields::declared_view;
 use history_store::record::verify::Transaction;
 use history_syntax::{Head, MAX_ARITY, RegexExpr, Rule, Ty, spec::records::*};
 use junco_core::spec::{
@@ -20,7 +21,7 @@ use junco_core::verify::{
 };
 use junco_core::{
     CompileError, HistoryError, Request,
-    compile::{registry_names, registry_ty},
+    compile::{record_typed, registry_names, registry_ty},
 };
 use vstd::prelude::*;
 
@@ -221,13 +222,47 @@ pub proof fn theorem_capacity_int(d: DomainsView,known: KnownView,field: FieldVi
     ensures fresh_capacity(d,known,field,k),
 { lemma_fresh_capacity_int(d,known,field,k); }
 
+/// Records of the declared type, within the finite domains, are inputs of every verdict.
+pub proof fn theorem_typed_trace(a: &PolicyAnalyzer, c: RecordView, h: Seq<RecordView>)
+    requires a.wf(), record_typed(a.registry_view(), c),
+        forall|i: int| 0 <= i < h.len() ==> record_typed(a.registry_view(), #[trigger] h[i]),
+        forall|k: FieldView| #[trigger] domain_at(a@.domains, k) matches Some(vs) ==> vs.contains(c[k])
+            && forall|i: int| 0 <= i < h.len() ==> vs.contains(#[trigger] h[i][k]),
+    ensures in_domains(a@.domains, c, h),
+{
+    a.lemma_declared();
+    let d = a@.domains;
+    assert forall|k: FieldView| #[trigger] d.contains_key(k) implies c.contains_key(k) && in_domain(domain_at(d, k), c[k]) by {
+        if let Some(vs) = domain_at(d, k) { assert(vs.contains(c[k])); }
+    }
+    assert forall|i: int| 0 <= i < h.len() implies #[trigger] event_in(d, h[i]) by {
+        assert(record_typed(a.registry_view(), h[i]));
+        assert forall|k: FieldView| #[trigger] d.contains_key(k) implies h[i].contains_key(k) && in_domain(domain_at(d, k), h[i][k]) by {
+            if let Some(vs) = domain_at(d, k) { assert(vs.contains(h[i][k])); }
+        }
+    }
+}
+
+/// A counterexample names every declared field in every record.
+pub proof fn theorem_counterexample_total(a: AnalyzerView, cex: CexView, fails: Question, k: FieldView)
+    requires counterexample_spec(a, cex, fails), a.domains.contains_key(k),
+    ensures symbol_at(cex.candidate, k) is Some,
+        forall|i: int| 0 <= i < cex.history.len() ==> symbol_at(#[trigger] cex.history[i], k) is Some,
+{
+    assert(symbolic_row_wf(a.domains, a.known, cex.candidate));
+    assert forall|i: int| 0 <= i < cex.history.len() implies symbol_at(#[trigger] cex.history[i], k) is Some by {
+        assert(symbolic_row_wf(a.domains, a.known, cex.history[i]));
+    }
+}
+
 /// All query preconditions are discharged from the concrete constructor and registration.
-fn analyzer_client(rule: &Rule,head: &Head,l: &RegexExpr,r: &RegexExpr)
+fn analyzer_client(fields: &[(&str, Ty)],rule: &Rule,head: &Head,l: &RegexExpr,r: &RegexExpr)
     -> (result: Result<(PolicyAnalyzer,Result<Inclusion,HistoryError>,Result<Inclusion,HistoryError>,Result<Inclusion,HistoryError>,Result<Inclusion,CompileError>),CompileError>)
     requires MAX_ARITY + regex_cost(rule.tail@) <= u32::MAX,
         known_count(rule_known(rule@)) + 2 * MAX_ARITY + regex_cost(l@) + regex_cost(r@) <= u32::MAX,
     ensures result matches Ok((a,covered,redundant,strict,tails)) ==> {
-        let v = AnalyzerView { domains: Map::empty(), known: rule_known(rule@), rules: seq![rule@] };
+        let that = typed_domains(declared_view(fields@), Map::empty());
+        let v = AnalyzerView { domains: that, known: known_with(declared_sets(that), rule_known(rule@)), rules: seq![rule@] };
         &&& a.wf() && sem::rule_wf(rule@) && a@.domains == v.domains && a@.rules == v.rules
         &&& covered matches Ok(c) ==> covered_spec(v,0,seq![0nat],c@)
         &&& redundant matches Ok(c) ==> redundant_spec(v,0,seq![0nat],c@)
@@ -245,18 +280,11 @@ fn analyzer_client(rule: &Rule,head: &Head,l: &RegexExpr,r: &RegexExpr)
         assert(members(declared_sets(domains@)) =~= Set::empty());
         assert(declared_sets(domains@) =~= Map::empty());
     }
-    let mut a = PolicyAnalyzer::new(domains);
+    let mut a = match PolicyAnalyzer::new(fields, domains) { Ok(a) => a, Err(e) => return Err(CompileError::Runtime(e)) };
     let id = a.add_rule(rule)?;
     let ids = [id];
     proof {
         id.lemma_view_is_index();
-        let added = rule_known(rule@);
-        let merged = known_with(Map::empty(), added);
-        assert(merged.dom() =~= added.dom());
-        assert forall|k: FieldView| #[trigger] merged.contains_key(k) implies merged[k] == added[k] by {
-            assert(merged[k] =~= added[k]);
-        }
-        assert(known_with(Map::empty(),rule_known(rule@)) =~= rule_known(rule@));
         assert(a@.rules =~= seq![rule@]);
         assert(ids@ =~= seq![id]);
         assert((seq![id]+seq![id])[0]==id && (seq![id]+seq![id])[1]==id);
@@ -271,14 +299,14 @@ fn analyzer_client(rule: &Rule,head: &Head,l: &RegexExpr,r: &RegexExpr)
 
 fn resource_checked_registration(a: &mut PolicyAnalyzer,r: &Rule) -> (result: Result<RuleId,CompileError>)
     requires old(a).wf(),r@.last is None,add_rule_capacity(old(a)@,r@),sem::rule_wf(r@),compatible(registry_ty(old(a).registry_view()),sem::rule_ty(r@)),
-        (registry_names(old(a).registry_view())+sem::rule_fields(r@)).len()<=MAX_ARITY,
+        (registry_names(old(a).registry_view())+sem::rule_fields(r@)).len()<=old(a).registry_view().len(),
     ensures final(a).wf(), result is Ok || (result matches Err(CompileError::Runtime(e)) && sem::resource_error(e)),
 { a.add_rule(r) }
 
 fn resource_checked_tail_inclusion(a: &mut PolicyAnalyzer,head: &Head,l:&RegexExpr,r:&RegexExpr) -> (result: Result<Inclusion,CompileError>)
     requires old(a).wf(),query_capacity(old(a)@,l@,r@),sem::head_tails_wf(head@,l@,r@),
         compatible(registry_ty(old(a).registry_view()),sem::rule_ty(tail_rule(head@,l@,r@))),
-        (registry_names(old(a).registry_view())+sem::rule_fields(tail_rule(head@,l@,r@))).len()<=MAX_ARITY,
+        (registry_names(old(a).registry_view())+sem::rule_fields(tail_rule(head@,l@,r@))).len()<=old(a).registry_view().len(),
     ensures final(a).wf(), result is Ok || (result matches Err(CompileError::Runtime(e)) && sem::resource_error(e)),
 { a.tail_included(head,l,r) }
 } // verus!

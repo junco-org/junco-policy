@@ -116,7 +116,7 @@ fn policy_queries_agree_with_brute_force() {
                 Rule::new(mode, source.head.clone(), source.regex(&mut rng, 2))
             })
             .collect::<Vec<_>>();
-        let mut analyzer = PolicyAnalyzer::new(setup.domains.clone());
+        let mut analyzer = PolicyAnalyzer::new(&LOCK, setup.domains.clone()).unwrap();
         let ids = rules
             .iter()
             .map(|rule| analyzer.add_rule(rule).unwrap())
@@ -220,7 +220,7 @@ fn complementary_modes_and_disjoint_heads_cover() {
         Pattern::variable("r"),
     );
     rules.push(Rule::new(RuleMode::Require, impossible, RegexExpr::Empty));
-    let mut analyzer = PolicyAnalyzer::new(setup.domains.clone());
+    let mut analyzer = PolicyAnalyzer::new(&LOCK, setup.domains.clone()).unwrap();
     let ids = rules
         .iter()
         .map(|rule| analyzer.add_rule(rule).unwrap())
@@ -301,7 +301,7 @@ fn alice_bob_coverage_regression() {
                     if history_in_r2 { r } else { RegexExpr::Empty },
                 ),
             ];
-            let mut analyzer = PolicyAnalyzer::new(setup.domains.clone());
+            let mut analyzer = PolicyAnalyzer::new(&LOCK, setup.domains.clone()).unwrap();
             let ids = rules
                 .iter()
                 .map(|rule| analyzer.add_rule(rule).unwrap())
@@ -397,9 +397,7 @@ fn runtime_denies(
     history: &[Record],
     candidate: &Record,
 ) -> Option<bool> {
-    if !typed(fields, history, candidate) {
-        return None;
-    }
+    assert!(typed(fields, history, candidate), "a record lacks a declared field");
     let store = Arc::new(Store::new(fields).unwrap());
     let rules = policy
         .iter()
@@ -593,7 +591,7 @@ fn check(setup: &Setup, left: &RegexExpr, right: &RegexExpr) -> [bool; 2] {
 
     [0, 1].map(|direction| {
         let (smaller, larger) = (tails[direction], tails[1 - direction]);
-        let mut analyzer = PolicyAnalyzer::new(setup.domains.clone());
+        let mut analyzer = PolicyAnalyzer::new(&LOCK, setup.domains.clone()).unwrap();
         let verdict = analyzer
             .tail_included(&setup.head, smaller, larger)
             .unwrap();
@@ -778,32 +776,22 @@ impl Setup {
         }
     }
 
-    /// One representative per observable value, including absence on open fields other than
-    /// the `ordered` ones, which hold an integer below, at and above each compared value.
+    /// One representative per observable value of each field; the `ordered` ones hold an integer
+    /// below, at and above each compared value. Every record carries every field.
     fn events(&self, ordered: [bool; 2]) -> Vec<Record> {
-        fn options(domain: Option<&[i64]>, open: &[i64], ordered: bool) -> Vec<Option<i64>> {
-            domain
-                .unwrap_or(open)
-                .iter()
-                .copied()
-                .map(Some)
-                .chain((domain.is_none() && !ordered).then_some(None))
-                .collect()
+        fn options(domain: Option<&[i64]>, open: &[i64]) -> Vec<Option<i64>> {
+            domain.unwrap_or(open).iter().copied().map(Some).collect()
         }
         let [principal_ordered, resource_ordered] = ordered;
         let principals = if principal_ordered {
-            options(self.principal_domain.as_deref(), &[0, 1, 2], true)
+            options(self.principal_domain.as_deref(), &[0, 1, 2])
         } else {
-            options(self.principal_domain.as_deref(), &[1, 2], false)
+            options(self.principal_domain.as_deref(), &[1, 2])
         };
         let resources = if resource_ordered {
-            options(
-                self.resource_domain.as_deref(),
-                &[9, MENTIONED, 11, 12],
-                true,
-            )
+            options(self.resource_domain.as_deref(), &[9, MENTIONED, 11, 12])
         } else {
-            options(self.resource_domain.as_deref(), &[MENTIONED, 11, 12], false)
+            options(self.resource_domain.as_deref(), &[MENTIONED, 11, 12])
         };
         let mut events = Vec::new();
         for principal in principals {
@@ -986,8 +974,8 @@ impl Setup {
         result
     }
 
-    /// Whether the runtime denies `candidate` after `history` by the rule forbidding `tail`;
-    /// `None` when a record lacks a field of `fields`.
+    /// Whether the runtime denies `candidate` after `history` by the rule forbidding `tail`.
+    /// Every record carries every field of `fields`.
     fn denied(
         &self,
         fields: &[(&str, Ty)],
@@ -995,9 +983,7 @@ impl Setup {
         history: &[Record],
         candidate: &Record,
     ) -> Option<bool> {
-        if !typed(fields, history, candidate) {
-            return None;
-        }
+        assert!(typed(fields, history, candidate), "a record lacks a declared field");
         let store = Arc::new(Store::new(fields).unwrap());
         let rule = Rule::new(RuleMode::Forbid, self.head.clone(), tail.clone());
         let rules = [TraceRule::new(rule, |_| (String::new(), Vec::new()))];
@@ -1387,28 +1373,11 @@ fn pair_domains(open: bool) -> Domains {
     }
 }
 
-/// The events a verdict ranges over. An open `x` may be absent unless some rule compares it
-/// with `>`, which restricts the verdict to inputs holding an integer there.
-fn pair_events(open: bool, ordered: bool) -> Vec<Record> {
-    let xs: Vec<Option<i64>> = if open {
-        PAIR_OPEN
-            .map(Some)
-            .into_iter()
-            .chain((!ordered).then_some(None))
-            .collect()
-    } else {
-        PAIR_D0.map(Some).to_vec()
-    };
-    xs.into_iter()
-        .flat_map(|x| {
-            PAIR_D1.map(|y| {
-                Record::new(
-                    x.map(|x| ("x", Value::int(x)))
-                        .into_iter()
-                        .chain([("y", Value::int(y))]),
-                )
-            })
-        })
+/// The events a verdict ranges over: every record carries `x` and `y`.
+fn pair_events(open: bool) -> Vec<Record> {
+    let xs: &[i64] = if open { &PAIR_OPEN } else { &PAIR_D0 };
+    xs.iter()
+        .flat_map(|&x| PAIR_D1.map(|y| Record::new([("x", Value::int(x)), ("y", Value::int(y))])))
         .collect()
 }
 
@@ -1616,7 +1585,7 @@ fn pair_instance(witness: &Counterexample, open: bool, ordered: bool) -> (Record
         assert!(
             match event.get("x") {
                 Some(Value::Int(x)) => open || PAIR_D0.contains(x),
-                None => open && !ordered,
+                None => false,
                 Some(_) => false,
             },
             "{record:?}"
@@ -1641,7 +1610,7 @@ fn pair_check(
     fails: impl Fn(&Record, &[Record]) -> bool,
     context: &dyn Fn() -> String,
 ) {
-    let events = pair_events(open, ordered);
+    let events = pair_events(open);
     let bound = PAIR_BOUND[usize::from(open)];
     let histories = pair_histories(&events, bound);
     let brute = events.iter().find_map(|candidate| {
@@ -1680,7 +1649,7 @@ fn pair_ordered(rules: &[Rule]) -> bool {
 
 fn pair_setup(rng: &mut Rng, count: usize, open: bool) -> (PolicyAnalyzer, Vec<Rule>, Vec<RuleId>) {
     let rules = (0..count).map(|_| pair_rule(rng)).collect::<Vec<_>>();
-    let mut analyzer = PolicyAnalyzer::new(pair_domains(open));
+    let mut analyzer = PolicyAnalyzer::new(&PAIR_FIELDS.map(|f| (f, Ty::Int)), pair_domains(open)).unwrap();
     let ids = rules
         .iter()
         .map(|rule| analyzer.add_rule(rule).unwrap())
@@ -1751,7 +1720,7 @@ fn pair_tail_included_agrees_with_brute_force() {
             let left = pair_regex(&mut rng, &head, 2);
             let right = pair_regex(&mut rng, &head, 2);
             let ordered = gt_field(&left, "x") || gt_field(&right, "x");
-            let mut analyzer = PolicyAnalyzer::new(pair_domains(open));
+            let mut analyzer = PolicyAnalyzer::new(&PAIR_FIELDS.map(|f| (f, Ty::Int)), pair_domains(open)).unwrap();
             let verdict = analyzer.tail_included(&head, &left, &right).unwrap();
             let fails = |c: &Record, h: &[Record]| {
                 head_matches(&head, c)
@@ -1761,7 +1730,7 @@ fn pair_tail_included_agrees_with_brute_force() {
             if let Inclusion::Counterexample(witness) = &verdict {
                 // Tail counterexamples have globally minimum length (`shortest`).
                 let (_, history) = pair_instance(witness, open, ordered);
-                let events = pair_events(open, ordered);
+                let events = pair_events(open);
                 let bound = PAIR_BOUND[usize::from(open)];
                 let shortest = pair_histories(&events, bound)
                     .iter()

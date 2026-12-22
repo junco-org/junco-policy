@@ -1,6 +1,7 @@
 use history_analysis::{Domains, Inclusion, PolicyAnalyzer};
 use junco_core::CompileError;
-use junco_policy::{JuncoParser, LockEvent};
+use history_syntax::{TIMESTAMP, Ty};
+use junco_policy::{Junco, JuncoParser, LockEvent};
 
 #[test]
 fn analyzer_refuses_raw_window_and_orders_timed_windows() {
@@ -15,7 +16,12 @@ fn analyzer_refuses_raw_window_and_orders_timed_windows() {
     .unwrap()
     .remove(0);
 
-    let mut analyzer = PolicyAnalyzer::new(Domains::infinite());
+    let fields: Vec<_> = LockEvent::<String, String>::FIELDS
+        .iter()
+        .copied()
+        .chain([(TIMESTAMP, Ty::Int)])
+        .collect();
+    let mut analyzer = PolicyAnalyzer::new(&fields, Domains::infinite()).unwrap();
     assert_eq!(analyzer.add_rule(&narrow), Err(CompileError::Windowed));
 
     let n = analyzer.add_rule(&narrow.timed()).unwrap();

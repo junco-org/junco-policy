@@ -49,13 +49,13 @@ pub(crate) proof fn lemma_refutation_entails_start(d: encoding::NDomains,
 /// Transfer the initial case's numeric length bound to every real instance, keeping all
 /// same-profile candidates and declared finite domains (`minimal_in_case`).
 pub(crate) proof fn lemma_policy_shortest_in_case(a: PolicyAnalyzer, left: Rule,
-    left_template: FlatPair<u64>, left_n: encoding::NRule,
-    by: Seq<Rule>, by_templates: Seq<FlatPair<u64>>,
+    left_lowered: FlatPair<u64>, left_template: FlatPair<u64>, left_n: encoding::NRule,
+    by: Seq<Rule>, by_lowered: Seq<FlatPair<u64>>, by_templates: Seq<FlatPair<u64>>,
     by_n: Seq<encoding::NRule>, g0: Constraint, g_ref: Constraint, letters: Seq<Letter>,
     alphabets: Seq<Set<model::Primitive>>, result: Counterexample)
     requires analyzer_state_wf(a),
-        bridge::rule_bridge_wf(a.constants, left, left_template, left_n),
-        bridge::policy_bridge_wf(a.constants, by, by_templates, by_n),
+        bridge::rule_bridge_wf(a.constants, left, left_lowered, left_template, left_n),
+        bridge::policy_bridge_wf(a.constants, by, by_lowered, by_templates, by_n),
         verdict::constraint_codes_wf(a.constants, g0@),
         slots::reconstructed(a.constants, a.universes, g_ref, letters, alphabets, result),
         inclusion::entails(views::ndomains(a.universes), implementation::constraint_of(g_ref@),
@@ -84,8 +84,8 @@ pub(crate) proof fn lemma_policy_shortest_in_case(a: PolicyAnalyzer, left: Rule,
             let coding = bridge::lemma_pair_in_domains_with_padding(a, c2, h2, first_coding.theta);
             profile::lemma_same_profile_case(a, g0, c, h, c2, h2, first_coding, coding);
             bridge::lemma_policy_order_ready(a, left_template, by_templates, c2, h2);
-            bridge::lemma_rule_violated(a.constants, left, left_template, left_n, coding, c2, h2);
-            bridge::lemma_policy_denies(a.constants, by, by_templates, by_n, coding, c2, h2);
+            bridge::lemma_rule_violated(a.constants, left, left_lowered, left_template, left_n, coding, c2, h2);
+            bridge::lemma_policy_denies(a.constants, by, by_lowered, by_templates, by_n, coding, c2, h2);
             assert(result@.history.len() == letters.len());
         }
     }
@@ -131,8 +131,8 @@ pub(crate) proof fn lemma_covered_decision_minimal(a: PolicyAnalyzer, rule: Rule
         lemma_refutation_entails_start(d, implementation::constraint_of(g0@), implementation::constraint_of(g_ref@),
             input, exec::chain_assignments(letters, alphabets));
         queries::lemma_templates_ordered(a, ids, exclude);
-        lemma_policy_shortest_in_case(a, left.original@, left.numeric, queries::stored_numeric(left),
-            queries::originals(a, ids, exclude), queries::templates(a, ids, exclude), by,
+        lemma_policy_shortest_in_case(a, left.original@, left.lowered@, left.numeric, queries::stored_numeric(left),
+            queries::originals(a, ids, exclude), queries::lowered_templates(a, ids, exclude), queries::templates(a, ids, exclude), by,
             g0, g_ref, letters, alphabets, c);
         let p = rules_of(a@, queries::selected_rule_ids(ids, exclude));
         assert(p == bridge::rule_views(queries::originals(a, ids, exclude)));

@@ -7,7 +7,7 @@ use crate::analyzer::{Domains, PolicyAnalyzer, RuleId, StoredRule};
 use crate::spec::analyzer::{AnalyzerView, declared_sets};
 use history_syntax::spec::records::*;
 use history_syntax::{Rule, Ty};
-use junco_core::flat::{FlatHead, FlatPair, FlatRule, FlatTest};
+use junco_core::flat::{FlatHead, FlatPair, FlatRule, FlatTerm, FlatTest};
 use junco_core::spec::questions::*;
 use junco_core::verify::{encoding as enc, flatten as fl, record_language as rl};
 use junco_core::{
@@ -183,14 +183,43 @@ pub(crate) proof fn lemma_constants_extend(a:Constants,b:Constants)
     }
 }
 
-pub(crate) proof fn lemma_field_registration(a:Constants,b:Constants)
-    requires constants_wf(a), constants_frame(a,b), a.values==b.values, a.ids==b.ids,
-        b.registry.capacity_spec()==MAX_ARITY, registry_wf(b.registry.fields(),MAX_ARITY as nat),
-    ensures constants_wf(b),
+pub(crate) proof fn lemma_registry_from_self(x:RegistryView,r:RuleView)
+    ensures fl::registry_from(x,x,r),
+{ assert(registry_names(x).subset_of(registry_names(x)+junco_core::spec::semantics::rule_fields(r))); }
+
+/// A typed registry extended to the same length is unchanged.
+pub(crate) proof fn lemma_frozen(a:RegistryView,b:RegistryView)
+    requires registry_extends(a,b), b.len()==a.len(), forall|i:int| 0<=i<a.len() ==> (#[trigger] a[i]).1 is Some,
+    ensures b==a,
 {
-    assert forall|j:int| 0<=j<b.values@.len() implies tagged(b,(#[trigger] b.values@[j]).0,b.values@[j].1) by {
-        assert(tagged(a,a.values@[j].0,a.values@[j].1));
+    assert forall|i:int| 0<=i<a.len() implies b[i]==a[i] by { assert(a[i].1 is Some); }
+    assert(b=~=a);
+}
+
+/// A registration past the declared fields names a field of the rule that is not declared.
+pub(crate) proof fn lemma_undeclared(a:RegistryView,b:RegistryView,r:RuleView)
+    requires registry_wf(b,MAX_ARITY as nat), fl::registry_from(a,b,r), a.len()<b.len(),
+    ensures ({ let f=b[a.len() as int].0;
+        junco_core::spec::semantics::rule_fields(r).contains(f) && !registry_names(a).contains(f)
+            && (registry_names(a)+junco_core::spec::semantics::rule_fields(r)).len()>a.len() }),
+{
+    let n=a.len() as int; let f=b[n].0; let rf=junco_core::spec::semantics::rule_fields(r);
+    lemma_registry_named(a,f); lemma_registry_named(b,f);
+    assert(!registry_names(a).contains(f)) by {
+        if registry_names(a).contains(f) { let k=choose|k:int| 0<=k<a.len() && (#[trigger] a[k]).0==f; assert(b[k].0==a[k].0); }
     }
+    assert(registry_names(b).contains(f));
+    let ns=a.map_values(|p:(FieldView,Option<Ty>)| p.0);
+    assert(ns.no_duplicates()) by {
+        assert forall|i:int,j:int| 0<=i<ns.len() && 0<=j<ns.len() && i!=j implies ns[i]!=ns[j] by {
+            assert(b[i].0==a[i].0); assert(b[j].0==a[j].0);
+            if i<j { assert(b[i].0!=b[j].0); } else { assert(b[j].0!=b[i].0); }
+        }
+    }
+    ns.unique_seq_to_set();
+    let all=registry_names(a)+rf;
+    assert(registry_names(a).insert(f).subset_of(all));
+    vstd::set_lib::lemma_len_subset(registry_names(a).insert(f),all);
 }
 
 pub(crate) proof fn lemma_lookup_miss(c:Constants,f:Component,v:Value)
@@ -385,10 +414,29 @@ pub(crate) open spec fn universes_wf(c:Constants,us:Universes) -> bool {
             ==> 0<(#[trigger] (*ids)@[j])<=c.values@.len() && c.values@[(*ids)@[j] as int-1].0==enc::field_at(i),
     }
 }
+/// On a record that carries the field, an absence test is a constant.
+pub(crate) open spec fn total_test(t:FlatTest<u64>) -> FlatTest<u64> {
+    match t { FlatTest::Atom { term: FlatTerm::Absent, positive, .. } => FlatTest::Bool(!positive), _ => t }
+}
+/// `p` is the lowered rule `p0` with every absence test replaced by its value on declared fields.
+pub(crate) open spec fn total_of(p0:FlatPair<u64>,p:FlatPair<u64>) -> bool {
+    &&& p.head@ == p0.head@ && p.regexes@ == p0.regexes@ && p.root == p0.root
+    &&& p.tests@.len() == p0.tests@.len() && forall|i:int| 0<=i<p0.tests@.len() ==>
+        #[trigger] p.tests@[i] == total_test(p0.tests@[i])
+}
+pub(crate) proof fn lemma_total_structural(p0:FlatPair<u64>,p:FlatPair<u64>)
+    requires junco_core::flat::verify::structural_wf(p0), total_of(p0,p),
+    ensures junco_core::flat::verify::structural_wf(p),
+{
+    assert forall|i:int| 0<=i<p.tests@.len() implies junco_core::flat::verify::test_wf(p.head@,#[trigger] p.tests@[i],i as nat) by {
+        assert(junco_core::flat::verify::test_wf(p0.head@,p0.tests@[i],i as nat));
+    }
+}
 pub(crate) open spec fn stored_rule_wf(c:Constants,us:Universes,r:StoredRule) -> bool {
     &&& fl::flattened(r.original@,r.flat@,c.registry.fields())
-    &&& enc::lowering(r.flat@.source,r.numeric,constant_book(c),rl::value_equality())
-    &&& rl::compiled(r.original@,r.numeric,c.registry.fields(),constant_book(c))
+    &&& enc::lowering(r.flat@.source,r.lowered@,constant_book(c),rl::value_equality())
+    &&& rl::compiled(r.original@,r.lowered@,c.registry.fields(),constant_book(c))
+    &&& total_of(r.lowered@,r.numeric)
     &&& r.mode==r.original@.mode && junco_core::flat::verify::structural_wf(r.numeric)
     &&& r.numeric.head@.len()==MAX_ARITY && numeric_head_wf(r.numeric.head@)
     &&& super::verdict::source_codes_wf(c,r.numeric) && super::verdict::head_codes_wf(c,r.numeric.head@)
@@ -415,15 +463,23 @@ pub(crate) open spec fn domains_linked(a:PolicyAnalyzer) -> bool {
 pub(crate) open spec fn view_links(a:PolicyAnalyzer)->bool {
     domains_linked(a) && encoding::domains_encoded(a@.domains,ndomains(a.universes),a.constants.registry.fields(),constant_book(a.constants))
 }
+/// The registry is the declared record type: typed, frozen, and exactly the searched fields.
+pub(crate) open spec fn declared_wf(a:PolicyAnalyzer)->bool {
+    let fs=a.constants.registry.fields();
+    1<=fs.len() && (forall|i:int| 0<=i<fs.len() ==> (#[trigger] fs[i]).1 is Some)
+        && a@.domains.dom()==registry_names(fs)
+}
 pub(crate) open spec fn analyzer_books_wf(a:PolicyAnalyzer)->bool {
-    constants_wf(a.constants) && universes_wf(a.constants,a.universes) && view_links(a)
+    constants_wf(a.constants) && universes_wf(a.constants,a.universes) && view_links(a) && declared_wf(a)
         && forall|i:int| 0<=i<a.rules@.len() ==> stored_rule_wf(a.constants,a.universes,#[trigger] a.rules@[i])
 }
 /// Every stored rule and finite domain agrees with its numeric representation.
 pub open(crate) spec fn analyzer_state_wf(a:PolicyAnalyzer)->bool { analyzer_books_wf(a) }
-/// Construction starts with no rules and exactly the declared present values.
-pub open spec fn constructed_from(a:PolicyAnalyzer,d:Domains)->bool {
-    a@.rules.len()==0 && a@.domains==d@ && a@.known==declared_sets(d@)
+/// Construction starts with no rules, the declared record type, and its declared values.
+pub open spec fn constructed_from(a:PolicyAnalyzer,fields:Seq<(&str,Ty)>,d:Domains)->bool {
+    a@.rules.len()==0 && a.registry_view()==history_store::record::fields::declared_view(fields)
+        && a@.domains==crate::spec::analyzer::typed_domains(history_store::record::fields::declared_view(fields),d@)
+        && a@.known==declared_sets(a@.domains)
 }
 
 pub(crate) proof fn lemma_domains_correspond(a:PolicyAnalyzer)
@@ -474,6 +530,7 @@ pub(crate) proof fn lemma_lowered_frame(a:Constants,b:Constants,r:Rule,flat:Flat
 pub(crate) proof fn lemma_state_frame(a:PolicyAnalyzer,b:PolicyAnalyzer)
     requires analyzer_state_wf(a),constants_wf(b.constants),constants_frame(a.constants,b.constants),
         b.universes==a.universes,b.rules==a.rules,b.declared==a.declared,
+        b.constants.registry.fields()==a.constants.registry.fields(),
     ensures analyzer_state_wf(b),
 {
     let c=a.constants; let e=b.constants; let fs=c.registry.fields(); let gs=e.registry.fields();
@@ -491,8 +548,8 @@ pub(crate) proof fn lemma_state_frame(a:PolicyAnalyzer,b:PolicyAnalyzer)
     assert(universes_wf(e,b.universes)); lemma_domains_correspond(b);
     assert forall|i:int| 0<=i<b.rules@.len() implies stored_rule_wf(e,b.universes,#[trigger] b.rules@[i]) by {
         let r=b.rules@[i]; assert(stored_rule_wf(c,a.universes,r));
-        lemma_lowered_frame(c,e,r.original@,r.flat@,r.numeric);
-        super::verdict::lemma_lowered_payload(e,r.flat@.source,r.numeric);
+        lemma_lowered_frame(c,e,r.original@,r.flat@,r.lowered@);
+        super::verdict::lemma_lowered_payload(e,r.flat@.source,r.lowered@,r.numeric);
         if let Some(g)=r.constraint {
             assert forall|j:int| 0<=j<r.numeric.head@.len() implies g.0[j]@==head_register(r.numeric.head@[j]) by {
                 assert(g@[j]==head_register(r.numeric.head@[j]));

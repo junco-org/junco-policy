@@ -11,7 +11,7 @@ use criterion::{BenchmarkId, Criterion, SamplingMode, criterion_group, criterion
 use history_analysis::{Domains, Inclusion, PolicyAnalyzer, Symbolic, SymbolicRecord};
 use history_semantics::CompiledRule;
 use history_store::{History, Store};
-use history_syntax::{Head, Pattern, Record, Rule, RuleMode, Value};
+use history_syntax::{Head, Pattern, Record, Rule, RuleMode, Ty, Value};
 
 mod regexlib_subset;
 
@@ -45,10 +45,12 @@ fn benchmark_regexlib_subset(criterion: &mut Criterion) {
     for instance in &INSTANCES {
         let (left, right) = ((instance.left)(), (instance.right)());
         let mut analyzer = PolicyAnalyzer::new(
+            &[("c", Ty::Int)],
             Domains::infinite()
                 .with_domain("c", &ALPHABET.map(|byte| Value::int(i64::from(byte))))
                 .expect("character domain"),
-        );
+        )
+        .expect("record type");
         let verdict = analyzer
             .tail_included(&head, &left, &right)
             .expect("benchmark regexes are valid");

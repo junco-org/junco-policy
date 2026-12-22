@@ -28,31 +28,34 @@ use vstd::prelude::*;
 verus! {
 broadcast use {vstd::seq::group_seq_lemmas, vstd::map::group_map_lemmas, vstd::set::group_set_lemmas};
 
-pub(crate) open spec fn rule_bridge_wf(c: Constants, rule: Rule, p: FlatPair<u64>, n: encoding::NRule) -> bool {
-    rec::compiled(rule,p,c.registry.fields(),views::constant_book(c)) && p.head@.len() == MAX_ARITY && encoding::represents(n,rule.mode,p)
+/// `p` is the total form of the compiled `p0` (`total_of`), and `n` searches it.
+pub(crate) open spec fn rule_bridge_wf(c: Constants, rule: Rule, p0: FlatPair<u64>, p: FlatPair<u64>, n: encoding::NRule) -> bool {
+    rec::compiled(rule,p0,c.registry.fields(),views::constant_book(c)) && total_of(p0,p)
+        && p.head@.len() == MAX_ARITY && encoding::represents(n,rule.mode,p)
 }
 
-pub(crate) open spec fn policy_bridge_wf(c: Constants, rules: Seq<Rule>, templates: Seq<FlatPair<u64>>, ns: Seq<encoding::NRule>) -> bool {
-    rules.len() == templates.len() && rules.len() == ns.len() && forall|i:int| 0 <= i < rules.len() ==>
-        rule_bridge_wf(c,#[trigger] rules[i],templates[i],ns[i])
+pub(crate) open spec fn policy_bridge_wf(c: Constants, rules: Seq<Rule>, templates0: Seq<FlatPair<u64>>,
+    templates: Seq<FlatPair<u64>>, ns: Seq<encoding::NRule>) -> bool {
+    rules.len() == templates0.len() && rules.len() == templates.len() && rules.len() == ns.len() && forall|i:int| 0 <= i < rules.len() ==>
+        rule_bridge_wf(c,#[trigger] rules[i],templates0[i],templates[i],ns[i])
 }
 
 pub(crate) open spec fn rule_views(rules: Seq<Rule>) -> Seq<RuleView> { rules.map_values(|rule:Rule| rule@) }
 
-pub(crate) proof fn lemma_rule_violated(c: Constants, rule: Rule, p: FlatPair<u64>, n: encoding::NRule,
+pub(crate) proof fn lemma_rule_violated(c: Constants, rule: Rule, p0: FlatPair<u64>, p: FlatPair<u64>, n: encoding::NRule,
     codes: coding::NatCoding, q: RecordView, h: Seq<RecordView>)
-    requires constants_wf(c), rule_bridge_wf(c,rule,p,n), pair_covered(c,codes,q,h), coding::pair_order_ready(c,p,q,h),
+    requires constants_wf(c), rule_bridge_wf(c,rule,p0,p,n), pair_covered(c,codes,q,h), coding::pair_order_ready(c,p,q,h),
     ensures rule_violated_view(rule@,q,h) == encoding::n_rule_denies(n,codes.theta,codes.w),
-{ coding::lemma_source_language(rule,p,c,codes,q,h); }
+{ coding::lemma_source_language(rule,p0,p,c,codes,q,h); }
 
-pub(crate) proof fn lemma_policy_denies(c: Constants, rules: Seq<Rule>, ps: Seq<FlatPair<u64>>, ns: Seq<encoding::NRule>,
-    codes: coding::NatCoding, q: RecordView, h: Seq<RecordView>)
-    requires constants_wf(c), policy_bridge_wf(c,rules,ps,ns), pair_covered(c,codes,q,h),
+pub(crate) proof fn lemma_policy_denies(c: Constants, rules: Seq<Rule>, ps0: Seq<FlatPair<u64>>, ps: Seq<FlatPair<u64>>,
+    ns: Seq<encoding::NRule>, codes: coding::NatCoding, q: RecordView, h: Seq<RecordView>)
+    requires constants_wf(c), policy_bridge_wf(c,rules,ps0,ps,ns), pair_covered(c,codes,q,h),
         forall|i:int| 0 <= i < ps.len() ==> coding::pair_order_ready(c,#[trigger] ps[i],q,h),
     ensures denies_view(rule_views(rules),q,h) == encoding::n_policy_denies(ns,codes.theta,codes.w),
 {
     assert forall|i:int| 0 <= i < rules.len() implies rule_violated_view(rule_views(rules)[i],q,h) ==
-        encoding::n_rule_denies(ns[i],codes.theta,codes.w) by { lemma_rule_violated(c,rules[i],ps[i],ns[i],codes,q,h); }
+        encoding::n_rule_denies(ns[i],codes.theta,codes.w) by { lemma_rule_violated(c,rules[i],ps0[i],ps[i],ns[i],codes,q,h); }
 }
 
 /// The padding parameter lets case-local minimality reuse the witness's unused candidate
@@ -79,6 +82,7 @@ pub(crate) proof fn lemma_pair_in_domains_with_padding(a: PolicyAnalyzer, q: Rec
         encoding::n_theta_ok(views::ndomains(a.universes),codes.theta), encoding::n_history_in(views::ndomains(a.universes),codes.w),
         forall|k:int| a.constants.registry.fields().len() <= k < MAX_ARITY ==> #[trigger] codes.theta[k] == pad[k],
 {
+    coding::lemma_in_domains_total(a,q,h);
     let codes = coding::lemma_pair_embedding(a.constants,q,h,pad);
     coding::lemma_domain_event(a,q,codes.theta);
     assert forall|i:int| 0 <= i < h.len() implies encoding::n_event_in(views::ndomains(a.universes),#[trigger] codes.w[i]) by {
@@ -96,9 +100,9 @@ pub(crate) proof fn lemma_pair_in_domains(a: PolicyAnalyzer, q: RecordView, h: S
     lemma_pair_in_domains_with_padding(a,q,h,Seq::new(MAX_ARITY as nat,|_:int| 0nat))
 }
 
-pub(crate) proof fn lemma_policy_covers(a: PolicyAnalyzer, left: Rule, lp: FlatPair<u64>, ln: encoding::NRule,
-    by: Seq<Rule>, ps: Seq<FlatPair<u64>>, ns: Seq<encoding::NRule>)
-    requires analyzer_state_wf(a), rule_bridge_wf(a.constants,left,lp,ln), policy_bridge_wf(a.constants,by,ps,ns),
+pub(crate) proof fn lemma_policy_covers(a: PolicyAnalyzer, left: Rule, lp0: FlatPair<u64>, lp: FlatPair<u64>, ln: encoding::NRule,
+    by: Seq<Rule>, ps0: Seq<FlatPair<u64>>, ps: Seq<FlatPair<u64>>, ns: Seq<encoding::NRule>)
+    requires analyzer_state_wf(a), rule_bridge_wf(a.constants,left,lp0,lp,ln), policy_bridge_wf(a.constants,by,ps0,ps,ns),
         inclusion::n_covers(views::ndomains(a.universes),ns,ln), pair_ordered(a,lp), policy_ordered(a,ps),
     ensures covers(Set::empty(), a@.domains,rule_views(by),left@),
 {
@@ -106,8 +110,8 @@ pub(crate) proof fn lemma_policy_covers(a: PolicyAnalyzer, left: Rule, lp: FlatP
         denies_view(rule_views(by),q,h) by {
         let codes = lemma_pair_in_domains(a,q,h);
         lemma_policy_order_ready(a,lp,ps,q,h);
-        lemma_rule_violated(a.constants,left,lp,ln,codes,q,h);
-        lemma_policy_denies(a.constants,by,ps,ns,codes,q,h);
+        lemma_rule_violated(a.constants,left,lp0,lp,ln,codes,q,h);
+        lemma_policy_denies(a.constants,by,ps0,ps,ns,codes,q,h);
     }
 }
 
@@ -165,12 +169,13 @@ proof fn lemma_symbolic_row(a: PolicyAnalyzer, s: Seq<imp::SlotView>)
     }
     assert forall|k:FieldView| match #[trigger] symbol_at(row,k) {
         Some(SymbolicView::Constant(v)) => a@.known[k].contains(v@) && in_domain(domain_at(a@.domains,k),v@),
-        _ => domain_at(a@.domains,k) is None,
+        Some(SymbolicView::Fresh(_)) => domain_at(a@.domains,k) is None,
+        None => !a@.domains.contains_key(k),
     } by {
         lemma_registry_named(fields,k);
         if registry_names(fields).contains(k) {
             let i = choose|i:int| 0 <= i < fields.len() && (#[trigger] fields[i]).0 == k;
-            assert(symbol_at(row,k) == slots::slot_symbol(c,s[i]));
+            assert(symbol_at(row,k) == Some(slots::slot_symbol(c,s[i])));
             assert(slots::slot_domain(s[i],views::domain_view(a.universes[i])));
             match s[i] {
                 imp::SlotView::Code(id) => {
@@ -237,9 +242,9 @@ pub(crate) proof fn lemma_not_covers(a: AnalyzerView, by: Seq<RuleView>, left: R
     assert(uncovered(by,left)(q,h));
 }
 
-pub(crate) proof fn lemma_policy_counterexample(a: PolicyAnalyzer, left: Rule, lp: FlatPair<u64>, ln: encoding::NRule,
-    by: Seq<Rule>, ps: Seq<FlatPair<u64>>, ns: Seq<encoding::NRule>, g: Constraint, letters: Seq<Letter>, alphabets: Seq<Set<model::Primitive>>, result: Counterexample)
-    requires analyzer_state_wf(a), rule_bridge_wf(a.constants,left,lp,ln), policy_bridge_wf(a.constants,by,ps,ns),
+pub(crate) proof fn lemma_policy_counterexample(a: PolicyAnalyzer, left: Rule, lp0: FlatPair<u64>, lp: FlatPair<u64>, ln: encoding::NRule,
+    by: Seq<Rule>, ps0: Seq<FlatPair<u64>>, ps: Seq<FlatPair<u64>>, ns: Seq<encoding::NRule>, g: Constraint, letters: Seq<Letter>, alphabets: Seq<Set<model::Primitive>>, result: Counterexample)
+    requires analyzer_state_wf(a), rule_bridge_wf(a.constants,left,lp0,lp,ln), policy_bridge_wf(a.constants,by,ps0,ps,ns),
         slots::reconstructed(a.constants,a.universes,g,letters,alphabets,result),
         realized_uncovered(views::ndomains(a.universes),ns,ln,imp::constraint_of(g@),exec::chain_assignments(letters,alphabets)),
         pair_ordered(a,lp), policy_ordered(a,ps),
@@ -254,8 +259,8 @@ pub(crate) proof fn lemma_policy_counterexample(a: PolicyAnalyzer, left: Rule, l
         implies in_domains(a@.domains,q,h) && fails(q,h) by {
         let codes = lemma_instance_embedding(a,g,letters,alphabets,result,cand,hist,f,q,h);
         lemma_policy_order_ready(a,lp,ps,q,h);
-        lemma_rule_violated(a.constants,left,lp,ln,codes,q,h);
-        lemma_policy_denies(a.constants,by,ps,ns,codes,q,h);
+        lemma_rule_violated(a.constants,left,lp0,lp,ln,codes,q,h);
+        lemma_policy_denies(a.constants,by,ps0,ps,ns,codes,q,h);
     }
     lemma_reconstructed_has_instance(a,g,letters,alphabets,result);
     if cex_has_instance(a@.domains,a@.known,result@) { lemma_not_covers(a@,rule_views(by),left@,result@); }

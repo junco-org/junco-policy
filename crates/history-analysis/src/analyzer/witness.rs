@@ -144,7 +144,7 @@ impl PolicyAnalyzer {
         }
         let arity = self.universes.len();
         let mut fresh: usize = 0;
-        let mut candidate = [Slot::Constant(0); MAX_ARITY];
+        let mut candidate = [Slot::Fresh(0); MAX_ARITY];
         let mut component: usize = 0;
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant
             arity == self.universes@.len(), arity == MAX_ARITY,
@@ -239,7 +239,7 @@ impl PolicyAnalyzer {
                 assert(letter_codes_ok(self.constants, crate::verify::ndomains(self.universes),
                     letter@, alphabets@[index as int]));
             }
-            let mut slots = [Slot::Constant(0); MAX_ARITY];
+            let mut slots = [Slot::Fresh(0); MAX_ARITY];
             let mut component: usize = 0;
             #[cfg_attr(verus_keep_ghost, verus_spec(invariant
             arity == self.universes@.len(), arity == MAX_ARITY,
@@ -339,8 +339,8 @@ impl PolicyAnalyzer {
         {
             let ghost before = values@;
             match slots[i] {
-                Slot::Constant(0) => {},
                 Slot::Constant(code) => {
+                    assert(view[i as int] == slots@[i as int]@);
                     assert(reconstruction::code_field(self.constants, views::component_at(i), code as nat));
                     values.push((fields[i].0.clone(), Symbolic::Constant(self.constants.values[code as usize - 1].1.clone())));
                 },

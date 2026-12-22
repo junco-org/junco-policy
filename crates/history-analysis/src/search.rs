@@ -904,7 +904,7 @@ fn validate_atom(primitive: Primitive) -> Result<(), HistoryError> {
                 ));
             }
         }
-        // The graph compiler canonicalizes the absence atom to Constant(0).
+        // Rules reaching the search carry no absence test.
         Term::Absent => return Err(HistoryError::invariant("noncanonical absence atom")),
     }
     Ok(())
@@ -923,7 +923,8 @@ fn atom(primitive: Primitive) -> Atom {
     let operand = match term {
         Term::Constant(code) => Operand::Constant(code as ConstId),
         Term::Variable(_) => Operand::Register,
-        Term::Absent => Operand::Constant(0),
+        // validate_atom rejects the absence term
+        Term::Absent => { proof! { assert(false); } Operand::Register },
     };
     Atom {
         component: field.index(),

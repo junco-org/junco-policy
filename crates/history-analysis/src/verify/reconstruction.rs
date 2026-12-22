@@ -26,7 +26,7 @@ broadcast use {vstd::seq::group_seq_lemmas, vstd::std_specs::vec::group_vec_axio
 pub(crate) open spec fn code_field(constants: Constants, field: Component,
     code: nat) -> bool
 {
-    code == 0 || (code <= constants.values@.len() && constants.values@[code as int - 1].0 == field)
+    0 < code && code <= constants.values@.len() && constants.values@[code as int - 1].0 == field
 }
 
 pub(crate) open spec fn slot_wf(constants: Constants,
@@ -159,11 +159,10 @@ pub(crate) open spec fn slot_views(slots: Seq<Slot>) -> Seq<implementation::Slot
     slots.map(|i: int, slot: Slot| slot@)
 }
 
-pub(crate) open spec fn slot_symbol(c: Constants, slot: implementation::SlotView) -> Option<analyzer::SymbolicView> {
+pub(crate) open spec fn slot_symbol(c: Constants, slot: implementation::SlotView) -> analyzer::SymbolicView {
     match slot {
-        implementation::SlotView::Fresh(n) => Some(analyzer::SymbolicView::Fresh(n)),
-        implementation::SlotView::Code(v) => if v == 0 { None }
-            else { Some(analyzer::SymbolicView::Constant(c.values@[v as int - 1].1)) },
+        implementation::SlotView::Fresh(n) => analyzer::SymbolicView::Fresh(n),
+        implementation::SlotView::Code(v) => analyzer::SymbolicView::Constant(c.values@[v as int - 1].1),
     }
 }
 
@@ -172,9 +171,7 @@ pub(crate) open spec fn project_prefix(c: Constants, slots: Seq<implementation::
     decreases n,
 {
     if n == 0 { Seq::empty() } else {
-        let prev = project_prefix(c, slots, (n-1) as nat);
-        match slot_symbol(c, slots[n-1]) { None => prev,
-            Some(s) => prev.push((c.registry.rows()[n-1].0, s)) }
+        project_prefix(c, slots, (n-1) as nat).push((c.registry.rows()[n-1].0, slot_symbol(c, slots[n-1])))
     }
 }
 
@@ -208,7 +205,7 @@ pub(crate) open spec fn register_codes_ok(constants: Constants, field: Component
     match register {
         implementation::RegisterView::Equals(v) => code_field(constants, field, v),
         implementation::RegisterView::Differs(values) => forall|v: nat|
-            #[trigger] values.contains(v) ==> v == 0 || code_field(constants, field, v),
+            #[trigger] values.contains(v) ==> code_field(constants, field, v),
     }
 }
 
@@ -477,9 +474,9 @@ pub(crate) proof fn lemma_reconstruction(constants: Constants, universes: Univer
 proof fn lemma_projection_prefix(c: Constants, slots: Seq<implementation::SlotView>, n: nat)
     requires constants_wf(c), slot_wf(c, slots), n <= c.registry.fields().len(),
     ensures ({ let row = project_prefix(c, slots, n); let fs = c.registry.fields();
-        &&& row.len() <= n && field_names(row).no_duplicates()
+        &&& row.len() == n && field_names(row).no_duplicates()
         &&& forall|f: FieldView| #[trigger] field_names(row).contains(f) ==> exists|j: int| 0 <= j < n && fs[j].0 == f
-        &&& forall|i: int| 0 <= i < n ==> analyzer::symbol_at(row, fs[i].0) == slot_symbol(c, slots[i]) }),
+        &&& forall|i: int| 0 <= i < n ==> analyzer::symbol_at(row, fs[i].0) == Some(slot_symbol(c, slots[i])) }),
     decreases n,
 {
     c.registry.lemma_fields();
@@ -495,43 +492,32 @@ proof fn lemma_projection_prefix(c: Constants, slots: Seq<implementation::SlotVi
             let i = choose|i: int| 0 <= i < j && fs[i].0 == key;
             assert(fs[i].0 != fs[j].0);
         }
-        if slot_symbol(c, slots[j]) is Some {
-            let next = field_names(row);
-            assert(row == prev.push((c.registry.rows()[j].0, slot_symbol(c, slots[j]).unwrap())));
-            assert(next =~= names.push(key));
-            assert(next.no_duplicates());
-            assert forall|f: FieldView| next.contains(f) implies exists|k: int| 0 <= k < n && fs[k].0 == f by {
-                if f == key { assert(fs[j].0 == f); } else {
-                    assert(names.contains(f));
-                    let k = choose|k: int| 0 <= k < j && fs[k].0 == f;
-                }
+        let next = field_names(row);
+        assert(row == prev.push((c.registry.rows()[j].0, slot_symbol(c, slots[j]))));
+        assert(next =~= names.push(key));
+        assert(next.no_duplicates());
+        assert forall|f: FieldView| next.contains(f) implies exists|k: int| 0 <= k < n && fs[k].0 == f by {
+            if f == key { assert(fs[j].0 == f); } else {
+                assert(names.contains(f));
+                let k = choose|k: int| 0 <= k < j && fs[k].0 == f;
             }
-            assert forall|i: int| 0 <= i < n implies analyzer::symbol_at(row, fs[i].0) == slot_symbol(c, slots[i]) by {
-                let f = fs[i].0;
-                if i < j { assert(analyzer::symbol_at(prev, f) == slot_symbol(c, slots[i])); }
-                if next.contains(f) {
-                    let k = next.index_of(f);
-                    assert(analyzer::symbol_at(row, f) == Some(row[k].1));
-                    assert(next[k] == f);
-                    if i < j {
-                        assert(f != key); assert(k < names.len()); assert(names[k] == f);
-                        assert(names.contains(f));
-                        assert(names.index_of(f) == k);
-                        assert(row[k] == prev[k]);
-                        assert(analyzer::symbol_at(prev, f) == Some(row[k].1));
-                    } else { assert(k == names.len()); assert(row[k].1 == slot_symbol(c, slots[j]).unwrap()); }
-                } else {
-                    assert(next[names.len() as int] == key); assert(next.contains(key));
-                    assert(i < j);
-                    if names.contains(f) { let k = names.index_of(f); assert(next[k] == f); }
-                    assert(analyzer::symbol_at(prev, f) is None);
-                }
-            }
-        } else {
-            assert(row == prev);
-            assert forall|i: int| 0 <= i < n implies analyzer::symbol_at(row, fs[i].0) == slot_symbol(c, slots[i]) by {
-                if i < j { assert(analyzer::symbol_at(prev, fs[i].0) == slot_symbol(c, slots[i])); }
-            }
+        }
+        assert forall|i: int| 0 <= i < n implies analyzer::symbol_at(row, fs[i].0) == Some(slot_symbol(c, slots[i])) by {
+            let f = fs[i].0;
+            if i < j { assert(analyzer::symbol_at(prev, f) == Some(slot_symbol(c, slots[i]))); }
+            assert(next[names.len() as int] == key); assert(next.contains(key));
+            if i < j { assert(names[names.index_of(f)] == f); assert(next[names.index_of(f)] == f); }
+            assert(next.contains(f));
+            let k = next.index_of(f);
+            assert(analyzer::symbol_at(row, f) == Some(row[k].1));
+            assert(next[k] == f);
+            if i < j {
+                assert(f != key); assert(k < names.len()); assert(names[k] == f);
+                assert(names.contains(f));
+                assert(names.index_of(f) == k);
+                assert(row[k] == prev[k]);
+                assert(analyzer::symbol_at(prev, f) == Some(row[k].1));
+            } else { assert(k == names.len()); assert(row[k].1 == slot_symbol(c, slots[j])); }
         }
     }
 }
@@ -539,9 +525,9 @@ proof fn lemma_projection_prefix(c: Constants, slots: Seq<implementation::SlotVi
 pub(crate) proof fn lemma_components_of_slots(c: Constants, slots: Seq<implementation::SlotView>)
     requires constants_wf(c), slot_wf(c, slots),
     ensures ({ let row = components_of_slots(c, slots); let fs = c.registry.fields();
-        &&& row.len() <= fs.len() && field_names(row).no_duplicates()
+        &&& row.len() == fs.len() && field_names(row).no_duplicates()
         &&& forall|f: FieldView| #[trigger] field_names(row).contains(f) ==> exists|j: int| 0 <= j < fs.len() && fs[j].0 == f
-        &&& forall|i: int| 0 <= i < fs.len() ==> analyzer::symbol_at(row, fs[i].0) == slot_symbol(c, slots[i]) }),
+        &&& forall|i: int| 0 <= i < fs.len() ==> analyzer::symbol_at(row, fs[i].0) == Some(slot_symbol(c, slots[i])) }),
 { lemma_projection_prefix(c, slots, c.registry.fields().len()); }
 
 pub(crate) proof fn lemma_register_known(constants: Constants, field: Component,

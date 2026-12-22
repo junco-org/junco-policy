@@ -45,6 +45,10 @@ pub(crate) open spec fn templates(a: PolicyAnalyzer, ids: Seq<RuleId>, exclude: 
     records(a, ids, exclude).map_values(|r: StoredRule| r.numeric)
 }
 
+pub(crate) open spec fn lowered_templates(a: PolicyAnalyzer, ids: Seq<RuleId>, exclude: Option<RuleId>) -> Seq<FlatPair<u64>> {
+    records(a, ids, exclude).map_values(|r: StoredRule| r.lowered@)
+}
+
 pub(crate) open spec fn numeric_policy(a: PolicyAnalyzer, ids: Seq<RuleId>, exclude: Option<RuleId>) -> Seq<encoding::NRule> {
     records(a, ids, exclude).map_values(|r: StoredRule| stored_numeric(r))
 }
@@ -132,7 +136,7 @@ pub(crate) proof fn lemma_selected_ids(a: PolicyAnalyzer, ids: Seq<RuleId>, excl
 pub(crate) proof fn lemma_stored_rule(a: PolicyAnalyzer, id: RuleId)
     requires analyzer_state_wf(a), id.0 < a.rules@.len(),
     ensures bridge::rule_bridge_wf(a.constants, a.rules@[id.0 as int].original@,
-        a.rules@[id.0 as int].numeric,
+        a.rules@[id.0 as int].lowered@, a.rules@[id.0 as int].numeric,
         stored_numeric(a.rules@[id.0 as int])),
         stored_numeric(a.rules@[id.0 as int]).head.len() == views::ndomains(a.universes).len(),
 {
@@ -145,7 +149,7 @@ pub(crate) proof fn lemma_stored_rule(a: PolicyAnalyzer, id: RuleId)
 pub(crate) proof fn lemma_stored_policy(a: PolicyAnalyzer, ids: Seq<RuleId>, exclude: Option<RuleId>)
     requires analyzer_state_wf(a), valid_ids(a, ids),
     ensures bridge::policy_bridge_wf(a.constants, originals(a, ids, exclude),
-            templates(a, ids, exclude), numeric_policy(a, ids, exclude)),
+            lowered_templates(a, ids, exclude), templates(a, ids, exclude), numeric_policy(a, ids, exclude)),
         bridge::rule_views(originals(a, ids, exclude))
             == rules_of(a@, selected_rule_ids(ids, exclude)),
         forall|i: int| 0 <= i < numeric_policy(a, ids, exclude).len()
@@ -154,7 +158,7 @@ pub(crate) proof fn lemma_stored_policy(a: PolicyAnalyzer, ids: Seq<RuleId>, exc
     lemma_selected_ids(a, ids, exclude);
     assert forall|i: int| 0 <= i < originals(a, ids, exclude).len()
         implies bridge::rule_bridge_wf(a.constants, originals(a, ids, exclude)[i],
-            templates(a, ids, exclude)[i], numeric_policy(a, ids, exclude)[i]) by {
+            lowered_templates(a, ids, exclude)[i], templates(a, ids, exclude)[i], numeric_policy(a, ids, exclude)[i]) by {
         lemma_stored_rule(a, selected_ids(ids, exclude)[i]);
     }
     assert forall|i: int| 0 <= i < numeric_policy(a, ids, exclude).len()
@@ -176,8 +180,8 @@ pub(crate) proof fn lemma_covered_holds(a: PolicyAnalyzer, rule: RuleId,
     lemma_stored_policy(a, ids, exclude);
     let left = a.rules@[rule.0 as int];
     lemma_templates_ordered(a, ids, exclude);
-    bridge::lemma_policy_covers(a, left.original@, left.numeric, stored_numeric(left),
-        originals(a, ids, exclude), templates(a, ids, exclude), numeric_policy(a, ids, exclude));
+    bridge::lemma_policy_covers(a, left.original@, left.lowered@, left.numeric, stored_numeric(left),
+        originals(a, ids, exclude), lowered_templates(a, ids, exclude), templates(a, ids, exclude), numeric_policy(a, ids, exclude));
 }
 
 /// A held case proves inclusion under its constraint. A reconstructed witness has a
@@ -250,8 +254,8 @@ pub(crate) proof fn lemma_covered_decision_full(a: PolicyAnalyzer, rule: RuleId,
                 exec::chain_assignments(letters, alphabets))
             && slots::reconstructed(a.constants, a.universes, refutation, letters, alphabets, c);
         lemma_templates_ordered(a, ids, exclude);
-        bridge::lemma_policy_counterexample(a, left.original@, left.numeric, stored_numeric(left),
-            originals(a, ids, exclude), templates(a, ids, exclude), by,
+        bridge::lemma_policy_counterexample(a, left.original@, left.lowered@, left.numeric, stored_numeric(left),
+            originals(a, ids, exclude), lowered_templates(a, ids, exclude), templates(a, ids, exclude), by,
             refutation, letters, alphabets, c);
     }
 }

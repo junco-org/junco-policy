@@ -1,5 +1,5 @@
-//! Policy inclusion over sparse named records. Finite declarations require presence; all
-//! other fields may be absent. Queries use constrained search on the compiled numeric rules.
+//! Policy inclusion over records of a declared type: every record carries every declared
+//! field. Queries use constrained search on the compiled numeric rules.
 
 use alloc::{rc::Rc, string::String, vec::Vec};
 use history_store::record::FieldRegistry;
@@ -84,6 +84,9 @@ pub(crate) struct StoredRule {
     pub(crate) original: Ghost<Rule>,
     #[cfg(verus_keep_ghost)]
     pub(crate) flat: Ghost<FlatRule<Value>>,
+    /// The lowered rule before `make_total`.
+    #[cfg(verus_keep_ghost)]
+    pub(crate) lowered: Ghost<FlatPair<u64>>,
     pub(crate) numeric: FlatPair<u64>,
     pub(crate) constraint: Option<Constraint>,
     pub(crate) mode: RuleMode,
@@ -104,7 +107,7 @@ pub enum Symbolic {
     /// A present value unequal to all known constants at this field.
     Fresh(u64),
 }
-/// Named present fields; omission denotes absence.
+/// A symbolic record: one entry per declared field.
 #[verus_verify]
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SymbolicRecord(pub Vec<(String, Symbolic)>);
@@ -135,17 +138,18 @@ verus! {
 pub(crate) enum Slot { Constant(ConstId), Fresh(usize) }
 
 /// Global positive ids index `values`; lookup is per coordinate so equal values in
-/// different fields never share a code. Zero is reserved for absence.
+/// different fields never share a code. Zero is the record codebook's missing-field code and names
+/// nothing here.
 pub(crate) struct Constants {
     pub(crate) registry: FieldRegistry,
     pub(crate) ids: Vec<NativeMap<Value,ConstId>>,
     pub(crate) values: Vec<(Component,Value)>,
 }
 impl Constants {
-    fn empty() -> (out:Self)
-        ensures constants_wf(out), out.values@.len()==0, out.registry.fields().len()==0,
+    pub(crate) fn with_registry(registry:FieldRegistry) -> (out:Self)
+        requires registry.capacity_spec()==MAX_ARITY, registry_wf(registry.fields(),MAX_ARITY as nat),
+        ensures constants_wf(out), out.values@.len()==0, out.registry==registry,
     {
-        let registry=FieldRegistry::new(MAX_ARITY);
         let mut ids: Vec<NativeMap<Value,ConstId>>=Vec::with_capacity(MAX_ARITY);
         while ids.len()<MAX_ARITY
             invariant ids.len()<=MAX_ARITY, forall|i:int| 0<=i<ids.len() ==> (#[trigger] ids@[i])@.len()==0,
@@ -186,6 +190,27 @@ impl Constants {
         self.ids[n].insert_fresh(value.clone(),id);
         proof { lemma_insert(before,*self,field,*value,id); }
         Ok(id)
+    }
+}
+
+/// Rewrites a lowered rule for records that carry every declared field: an absence test is constant.
+fn make_total(p: &mut FlatPair<u64>)
+    ensures total_of(*old(p), *final(p)),
+{
+    let mut i = 0;
+    while i < p.tests.len()
+        invariant i <= p.tests@.len(), p.head@ == old(p).head@, p.regexes@ == old(p).regexes@, p.root == old(p).root,
+            p.tests@.len() == old(p).tests@.len(),
+            forall|j: int| 0 <= j < i ==> #[trigger] p.tests@[j] == total_test(old(p).tests@[j]),
+            forall|j: int| i <= j < p.tests@.len() ==> #[trigger] p.tests@[j] == old(p).tests@[j],
+        decreases p.tests@.len() - i,
+    {
+        let constant = match &p.tests[i] {
+            junco_core::flat::FlatTest::Atom { term: junco_core::flat::FlatTerm::Absent, positive, .. } => Some(!*positive),
+            _ => None,
+        };
+        if let Some(b) = constant { p.tests.set(i, junco_core::flat::FlatTest::Bool(b)); }
+        i += 1;
     }
 }
 
@@ -258,6 +283,13 @@ impl PolicyAnalyzer {
     /// Stable coordinates and first-use types, including partially resolved inputs.
     pub closed spec fn registry_view(&self)->RegistryView{self.constants.registry.fields()}
 
+    /// The registry is the declared record type, and every declared field is searched.
+    pub proof fn lemma_declared(&self)
+        requires self.wf(),
+        ensures self@.domains.dom()==registry_names(self.registry_view()),
+            forall|i:int| 0<=i<self.registry_view().len() ==> (#[trigger] self.registry_view()[i]).1 is Some,
+    {}
+
     /// Even a failed registration cannot add an untyped or conflicting known value.
     pub proof fn lemma_known_registry(&self)
         requires self.wf(),
@@ -275,43 +307,51 @@ impl PolicyAnalyzer {
         }
     }
 
-    fn lower_parts(&mut self,mode:RuleMode,head:&Head,tail:&RegexExpr) -> (result:Result<(FlatPair<u64>,FlatRule<Value>),CompileError>)
+    fn lower_parts(&mut self,mode:RuleMode,head:&Head,tail:&RegexExpr) -> (result:Result<(FlatPair<u64>,FlatRule<Value>,Ghost<FlatPair<u64>>),CompileError>)
         requires old(self).wf(),
         ensures ({ let r=Rule{mode,head:*head,tail:*tail,last:None}; let a=*old(self); let b=*final(self);
             &&& b.wf() && b.rules==a.rules && b.flats==a.flats && b.universes==a.universes && b.declared==a.declared && b.owner==a.owner
             &&& b@.rules==a@.rules && b@.domains==a@.domains && b.owner()==a.owner()
-            &&& constants_frame(a.constants,b.constants) && fl::registry_from(a.registry_view(),b.registry_view(),r@)
+            &&& constants_frame(a.constants,b.constants) && b.constants.registry==a.constants.registry
+            &&& fl::registry_from(a.registry_view(),b.registry_view(),r@)
             &&& spec::known_le(a@.known,b@.known) && spec::known_le(b@.known,spec::known_with(a@.known,spec::rule_known(r@)))
             &&& b.constants.values@.len()<=a.constants.values@.len()+MAX_ARITY+fl::regex_cost(tail@)
             &&& junco_core::verify::history_specs::no_invariant_compile_failure(result)
             &&& match result {
-                Ok((p,flat))=>b@.known==spec::known_with(a@.known,spec::rule_known(r@)) && sem::rule_wf(r@)
+                Ok((p,flat,p0))=>b@.known==spec::known_with(a@.known,spec::rule_known(r@)) && sem::rule_wf(r@)
                     && fl::flattened(r,flat,b.registry_view()) && flat.source.head@.len()==MAX_ARITY
-                    && enc::lowering(flat.source,p,views::constant_book(b.constants),rl::value_equality())
-                    && rl::compiled(r,p,b.registry_view(),views::constant_book(b.constants))
+                    && enc::lowering(flat.source,p0@,views::constant_book(b.constants),rl::value_equality())
+                    && rl::compiled(r,p0@,b.registry_view(),views::constant_book(b.constants)) && total_of(p0@,p)
                     && junco_core::flat::verify::structural_wf(p) && numeric_head_wf(p.head@) && p.head@.len()==MAX_ARITY
                     && source_codes_wf(b.constants,p) && head_codes_wf(b.constants,p.head@),
-                Err(e)=>fl::compile_error(e,r@,a.registry_view(),MAX_ARITY as nat),
+                Err(e)=>fl::compile_error(e,r@,a.registry_view(),a.registry_view().len()),
             }
         }),
     {
         let ghost r=Rule{mode,head:*head,tail:*tail,last:None}; let ghost before=*self;
-        let flat_result=flatten_rule_parts(mode,head,tail,&mut self.constants.registry,&mut Unmetered,&mut ObservationWorld);
-        proof { lemma_field_registration(before.constants,self.constants); }
-        let flat=match flat_result { Ok(flat)=>flat, Err(e)=>{
-            proof { lemma_state_frame(before,*self); lemma_registry_growth(before.constants,self.constants,r); }
-            return Err(e);
-        } };
-        proof { lemma_state_frame(before,*self); }
+        // Rules typecheck against the frozen record type: flatten against a copy, reject growth.
+        let mut probe=self.constants.registry.copy();
+        let declared=self.constants.registry.entries().len();
+        proof { lemma_registry_from_self(self.registry_view(),r@); lemma_registry_growth(before.constants,self.constants,r); }
+        let flat=match flatten_rule_parts(mode,head,tail,&mut probe,&mut Unmetered,&mut ObservationWorld) {
+            Ok(flat)=>flat,
+            Err(CompileError::FieldCapacity{field,..})=>return Err(CompileError::FieldCapacity{field,capacity:declared}),
+            Err(e)=>return Err(e),
+        };
+        if probe.entries().len()>declared {
+            proof { lemma_undeclared(self.registry_view(),probe.fields(),r@); }
+            return Err(CompileError::FieldCapacity{field:probe.entries()[declared].0.clone(),capacity:declared});
+        }
+        proof { lemma_frozen(self.registry_view(),probe.fields()); }
         let lowered=self.lower_stage(&flat,Ghost(r));
         proof { lemma_growth_bound(before.constants,self.constants,r,flat); }
-        let numeric=lowered?;
-        proof { lemma_rule_evidence(before.constants,self.constants,r,flat,numeric); }
-        Ok((numeric,flat))
+        let (numeric,lowered0)=lowered?;
+        proof { lemma_rule_evidence(before.constants,self.constants,r,flat,lowered0@); }
+        Ok((numeric,flat,lowered0))
     }
 
     /// Lowers a rule flattened against the current registry, interning its constants.
-    pub(crate) fn lower_stage(&mut self,flat:&FlatRule<Value>,Ghost(r):Ghost<Rule>) -> (result:Result<FlatPair<u64>,HistoryError>)
+    pub(crate) fn lower_stage(&mut self,flat:&FlatRule<Value>,Ghost(r):Ghost<Rule>) -> (result:Result<(FlatPair<u64>,Ghost<FlatPair<u64>>),HistoryError>)
         requires analyzer_state_wf(*old(self)), fl::flattened(r,*flat,old(self).registry_view()), flat.source.head@.len()==MAX_ARITY,
         ensures ({ let a=*old(self); let b=*final(self);
             &&& analyzer_state_wf(b) && b.rules==a.rules && b.flats==a.flats && b.universes==a.universes
@@ -321,8 +361,8 @@ impl PolicyAnalyzer {
             &&& b.constants.values@.len()<=a.constants.values@.len()+flat.source.head@.len()+flat.source.tests@.len()
             &&& junco_core::verify::history_specs::no_invariant_failure(result)
             &&& match result {
-                Ok(p)=>enc::lowering(flat.source,p,views::constant_book(b.constants),rl::value_equality())
-                    && rl::compiled(r,p,b.registry_view(),views::constant_book(b.constants))
+                Ok((p,p0))=>enc::lowering(flat.source,p0@,views::constant_book(b.constants),rl::value_equality())
+                    && rl::compiled(r,p0@,b.registry_view(),views::constant_book(b.constants)) && total_of(p0@,p)
                     && junco_core::flat::verify::structural_wf(p) && numeric_head_wf(p.head@) && p.head@.len()==MAX_ARITY
                     && source_codes_wf(b.constants,p) && head_codes_wf(b.constants,p.head@),
                 Err(e)=>sem::resource_error(e),
@@ -344,14 +384,17 @@ impl PolicyAnalyzer {
             lemma_typed_growth(stage,self.constants,r,*flat);
             lemma_state_frame(before,*self);
         }
-        let numeric=lowered?;
+        let mut numeric=lowered?;
+        let ghost lowered0=numeric;
+        make_total(&mut numeric);
         proof {
-            lemma_lowered_payload(self.constants,flat.source,numeric);
+            lemma_total_structural(lowered0,numeric);
+            lemma_lowered_payload(self.constants,flat.source,lowered0,numeric);
             assert forall|i:int| 0<=i<numeric.head@.len() implies ((#[trigger] numeric.head@[i]) matches FlatHead::Constant(id) ==> id<=u32::MAX) by {
                 if let FlatHead::Constant(id)=numeric.head@[i] { assert(crate::verify::reconstruction::code_field(self.constants,enc::field_at(i),id as nat)); }
             }
         }
-        Ok(numeric)
+        Ok((numeric,Ghost(lowered0)))
     }
 
     /// Adds a well-scoped rule without renumbering existing ids. Type or capacity
@@ -359,7 +402,7 @@ impl PolicyAnalyzer {
     pub fn add_rule(&mut self,rule:&Rule)->(result:Result<RuleId,CompileError>)
         requires old(self).wf(),
         ensures final(self).wf(), final(self).owner()==old(self).owner(), final(self)@.domains==old(self)@.domains,
-            fl::registry_from(old(self).registry_view(),final(self).registry_view(),rule@),
+            final(self).registry_view()==old(self).registry_view(),
             spec::known_le(old(self)@.known,final(self)@.known),
             spec::known_le(final(self)@.known,spec::known_with(old(self)@.known,spec::rule_known(rule@))),
             spec::known_count(final(self)@.known)<=spec::known_count(old(self)@.known)+MAX_ARITY+fl::regex_cost(rule@.tail),
@@ -369,16 +412,17 @@ impl PolicyAnalyzer {
                 && rule@.last is None
                 && id.index()==old(self)@.rules.len() && id.owner()==final(self).owner() && id.owner()!=0,
             result matches Err(e) ==> final(self)@.rules==old(self)@.rules
-                && ((e is Windowed && rule@.last is Some) || fl::compile_error(e,rule@,old(self).registry_view(),MAX_ARITY as nat)),
+                && ((e is Windowed && rule@.last is Some) || fl::compile_error(e,rule@,old(self).registry_view(),old(self).registry_view().len())),
             rule@.last is None && sem::rule_wf(rule@) && compatible(registry_ty(old(self).registry_view()),sem::rule_ty(rule@))
-                && (registry_names(old(self).registry_view())+sem::rule_fields(rule@)).len()<=MAX_ARITY
+                && (registry_names(old(self).registry_view())+sem::rule_fields(rule@)).len()<=old(self).registry_view().len()
                 ==> (result is Ok || (result matches Err(CompileError::Runtime(e)) && sem::resource_error(e))),
     {
         if rule.last.is_some() { return Err(CompileError::Windowed); }
         let ghost before=*self;
         let lowered=self.lower_parts(rule.mode,&rule.head,&rule.tail);
         proof { lemma_known_count(before.constants); lemma_known_count(self.constants); }
-        let (numeric,flat)=lowered?;
+        #[allow(unused_variables, reason = "read only by proofs")]
+        let (numeric,flat,lowered0)=lowered?;
         if self.owner==0 { return Err(CompileError::Runtime(HistoryError::IdExhausted{domain:"analyzer"})); }
         let constraint=Constraint::head(&numeric.head,&self.universes);
         proof { if let Some(g)=&constraint { lemma_head_payload(self.constants,numeric.head@,*g); } }
@@ -387,6 +431,7 @@ impl PolicyAnalyzer {
         self.rules.push(StoredRule{
             #[cfg(verus_keep_ghost)] original:Ghost(*rule),
             #[cfg(verus_keep_ghost)] flat:Ghost(flat),
+            #[cfg(verus_keep_ghost)] lowered:lowered0,
             numeric,constraint,mode:rule.mode,
         });
         self.flats.push(flat);

@@ -297,7 +297,7 @@ impl PolicyAnalyzer {
                         && views::codes(operands.constants[pair.0.0 as int].view()).contains(pair.1),
                 forall|k: int, v: nat| 0 <= k < (history_syntax::MAX_ARITY as nat)
                     && views::codes(operands.constants[k].view()).contains(v)
-                    ==> v == 0 || views::reconstruction::code_field(self.constants, Component(k as u8), v),
+                    ==> views::reconstruction::code_field(self.constants, Component(k as u8), v),
                 views::constraint_views(cases@) == views::split_views(*constraint, operands, self.universes),
                 inclusion::split_ok(views::ndomains(self.universes), inclusion::head_constraint(left.head),
                     inclusion::head_pairs(policy), family),
@@ -358,7 +358,7 @@ impl PolicyAnalyzer {
                             && atoms@.contains(Atom { component: k as usize, operand: Operand::Register, greater: false }), None => true,
                     },
                 forall|j: int| 0 <= j < atoms@.len() ==> !atoms@[j].greater && match #[trigger] atoms@[j].operand {
-                    Operand::Constant(v) => v == 0 || views::reconstruction::code_field(self.constants, Component(atoms@[j].component as u8), v as nat),
+                    Operand::Constant(v) => views::reconstruction::code_field(self.constants, Component(atoms@[j].component as u8), v as nat),
                     _ => true,
                 },
             decreases self.universes@.len() - component,
@@ -377,7 +377,7 @@ impl PolicyAnalyzer {
                                 && atoms@.contains(Atom { component: k as usize, operand: Operand::Register, greater: false }), None => true,
                         },
                     forall|j: int| 0 <= j < atoms@.len() ==> !atoms@[j].greater && match #[trigger] atoms@[j].operand {
-                        Operand::Constant(v) => v == 0 || views::reconstruction::code_field(self.constants, Component(atoms@[j].component as u8), v as nat),
+                        Operand::Constant(v) => views::reconstruction::code_field(self.constants, Component(atoms@[j].component as u8), v as nat),
                         _ => true,
                     },
                 decreases by@.len() - index,
@@ -391,7 +391,7 @@ impl PolicyAnalyzer {
                     }
                     let value = match other.numeric.head[component] {
                         FlatHead::Constant(value) => Some(value as ConstId),
-                        FlatHead::Bind => Some(0), FlatHead::Any => None,
+                        FlatHead::Bind | FlatHead::Any => None,
                     };
                     if let Some(value) = value {
                         if !registered {
@@ -437,7 +437,7 @@ impl PolicyAnalyzer {
                     && views::codes(operands.constants@[pair.0.0 as int].view()).contains(pair.1),
             forall|k: int, v: nat| 0 <= k < operands.constants@.len()
                 && views::codes(operands.constants@[k].view()).contains(v)
-                ==> v == 0 || views::reconstruction::code_field(self.constants, Component(k as u8), v),
+                ==> views::reconstruction::code_field(self.constants, Component(k as u8), v),
         ensures junco_core::verify::history_specs::no_invariant_failure(result),
             result matches Err(error) ==> sem::resource_error(error),
             result matches Ok(difference) ==> decision_ready(*self, NumericInput {
@@ -593,21 +593,21 @@ impl PolicyAnalyzer {
     }
 
     /// Checks both tails under the same head. A counterexample has minimum history length.
-    /// A failed lowering can retain field registrations and constants accepted before the error.
+    /// A failed lowering can retain constants accepted before the error.
     #[allow(clippy::vec_init_then_push, reason = "`verus!` erases `Ghost(..)` arguments only outside macros like `vec!`")]
     pub fn tail_included(&mut self, head: &Head, left: &RegexExpr, right: &RegexExpr)
         -> (result: Result<Inclusion, CompileError>)
         requires old(self).wf(),
         ensures final(self).wf(), final(self).owner() == old(self).owner(),
             final(self)@.domains == old(self)@.domains, final(self)@.rules == old(self)@.rules,
-            fl::registry_from(old(self).registry_view(),final(self).registry_view(),tail_rule(head@,left@,right@)),
+            final(self).registry_view() == old(self).registry_view(),
             known_le(old(self)@.known, final(self)@.known),
             known_le(final(self)@.known, known_with(old(self)@.known,tail_constants(head@,left@,right@))),
             junco_core::verify::history_specs::no_invariant_compile_failure(result),
-            result matches Err(e) ==> fl::compile_error(e,tail_rule(head@,left@,right@),old(self).registry_view(),MAX_ARITY as nat),
+            result matches Err(e) ==> fl::compile_error(e,tail_rule(head@,left@,right@),old(self).registry_view(),old(self).registry_view().len()),
             sem::head_tails_wf(head@,left@,right@)
                 && compatible(registry_ty(old(self).registry_view()), sem::rule_ty(tail_rule(head@,left@,right@)))
-                && (registry_names(old(self).registry_view()) + sem::rule_fields(tail_rule(head@,left@,right@))).len() <= MAX_ARITY
+                && (registry_names(old(self).registry_view()) + sem::rule_fields(tail_rule(head@,left@,right@))).len() <= old(self).registry_view().len()
                 ==> (result is Ok || (result matches Err(CompileError::Runtime(e)) && sem::resource_error(e))),
             result matches Ok(v) ==> sem::head_tails_wf(head@,left@,right@)
                 && final(self)@.known == known_with(old(self)@.known,tail_constants(head@,left@,right@))
@@ -617,12 +617,11 @@ impl PolicyAnalyzer {
         let ghost left_rule = Rule { mode: RuleMode::Forbid, head: *head, tail: *left, last: None };
         let ghost right_rule = Rule { mode: RuleMode::Forbid, head: *head, tail: *right, last: None };
         let left_result = self.lower_parts(RuleMode::Forbid, head, left);
-        let (left_numeric, left_flat) = match left_result {
+        let (left_numeric, left_flat, left_lowered) = match left_result {
             Ok(pair) => pair,
             Err(e) => {
                 proof {
-                    tail_proof::registry_growth(head@,left@,right@,before.registry_view(),self.registry_view(),self.registry_view());
-                    tail_proof::query_error(head@,left@,right@,before.registry_view(),before.registry_view(),false,e);
+                    tail_proof::query_error(head@,left@,right@,before.registry_view(),before.registry_view().len(),false,e);
                     tail_proof::known_growth(before@.known,self@.known,self@.known,rule_known(left_rule@),rule_known(right_rule@));
                 }
                 return Err(e);
@@ -631,23 +630,22 @@ impl PolicyAnalyzer {
         let ghost first = *self;
         let right_result = self.lower_parts(RuleMode::Forbid, head, right);
         proof {
-            tail_proof::registry_growth(head@,left@,right@,before.registry_view(),first.registry_view(),self.registry_view());
             tail_proof::known_growth(before@.known,first@.known,self@.known,rule_known(left_rule@),rule_known(right_rule@));
         }
-        let (right_numeric, right_flat) = match right_result {
+        let (right_numeric, right_flat, right_lowered) = match right_result {
             Ok(pair) => pair,
             Err(e) => {
-                proof { tail_proof::query_error(head@,left@,right@,before.registry_view(),first.registry_view(),true,e); }
+                proof { tail_proof::query_error(head@,left@,right@,before.registry_view(),before.registry_view().len(),true,e); }
                 return Err(e);
             },
         };
         proof {
-            lemma_lowered_frame(first.constants,self.constants,left_rule,left_flat,left_numeric);
+            lemma_lowered_frame(first.constants,self.constants,left_rule,left_flat,left_lowered@);
             tail_proof::well_formed(left_rule,right_rule,left_flat,right_flat,self.registry_view());
         }
         let mut tails: Vec<StoredRule> = Vec::new();
-        tails.push(self.stored_tail(&left_flat, left_numeric, Ghost(left_rule)));
-        tails.push(self.stored_tail(&right_flat, right_numeric, Ghost(right_rule)));
+        tails.push(self.stored_tail(&left_flat, left_numeric, left_lowered, Ghost(left_rule)));
+        tails.push(self.stored_tail(&right_flat, right_numeric, right_lowered, Ghost(right_rule)));
         let flats = vec![left_flat, right_flat];
         let result = match self.tails_verdict(tails, flats) {
             Ok(v) => v,
@@ -658,21 +656,23 @@ impl PolicyAnalyzer {
     }
 
     /// A lowered tail in stored-rule form.
-    fn stored_tail(&self, #[allow(unused_variables, reason = "read only by proofs")] flat: &FlatRule<Value>, numeric: FlatPair<u64>, Ghost(r): Ghost<Rule>) -> (out: StoredRule)
+    fn stored_tail(&self, #[allow(unused_variables, reason = "read only by proofs")] flat: &FlatRule<Value>, numeric: FlatPair<u64>,
+        #[allow(unused_variables, reason = "read only by proofs")] lowered: Ghost<FlatPair<u64>>, Ghost(r): Ghost<Rule>) -> (out: StoredRule)
         requires analyzer_state_wf(*self), r.mode == RuleMode::Forbid,
             fl::flattened(r, *flat, self.registry_view()), flat.source.head@.len() == MAX_ARITY,
-            enc::lowering(flat.source, numeric, views::constant_book(self.constants), rl::value_equality()),
-            rl::compiled(r, numeric, self.registry_view(), views::constant_book(self.constants)),
+            enc::lowering(flat.source, lowered@, views::constant_book(self.constants), rl::value_equality()),
+            rl::compiled(r, lowered@, self.registry_view(), views::constant_book(self.constants)), total_of(lowered@, numeric),
             junco_core::flat::verify::structural_wf(numeric), numeric_head_wf(numeric.head@),
             numeric.head@.len() == MAX_ARITY,
         ensures stored_rule_wf(self.constants, self.universes, out), out.original@ == r, out.flat@ == *flat,
     {
-        proof { lemma_lowered_payload(self.constants, flat.source, numeric); }
+        proof { lemma_lowered_payload(self.constants, flat.source, lowered@, numeric); }
         let constraint = Constraint::head(&numeric.head, &self.universes);
         proof { if let Some(g) = &constraint { lemma_head_payload(self.constants, numeric.head@, *g); } }
         StoredRule {
             #[cfg(verus_keep_ghost)] original: Ghost(r),
             #[cfg(verus_keep_ghost)] flat: Ghost(*flat),
+            #[cfg(verus_keep_ghost)] lowered,
             numeric, constraint, mode: RuleMode::Forbid,
         }
     }
@@ -756,9 +756,10 @@ impl PolicyAnalyzer {
         let left_numeric = &left.numeric;
         let right_numeric = &right.numeric;
         let ghost input = TailInput { left: left.original@, right: right.original@,
+            left_lowered: left.lowered@, right_lowered: right.lowered@,
             left_numeric: *left_numeric, right_numeric: *right_numeric };
         proof {
-            lemma_lowered_payload(self.constants, left.flat@.source, *left_numeric);
+            lemma_lowered_payload(self.constants, left.flat@.source, left.lowered@, *left_numeric);
             assert(tail_input_wf(self.constants, input));
         }
         proof {
@@ -961,41 +962,20 @@ mod tail_proof {
         dsl::lemma_types_sub(right, joint);
     }
 
-    /// Join the field provenance of both increments, including a partial second lowering.
-    pub(super) proof fn registry_growth(h:HeadView, l:RegexView, r:RegexView, entry:RegistryView, mid:RegistryView, end:RegistryView)
-        requires registry_wf(entry,MAX_ARITY as nat), registry_wf(mid,MAX_ARITY as nat), registry_wf(end,MAX_ARITY as nat),
-            fl::registry_from(entry,mid, RuleView{mode:RuleMode::Forbid,head:h,tail:l,last:None}),
-            fl::registry_from(mid,end, RuleView{mode:RuleMode::Forbid,head:h,tail:r,last:None}),
-        ensures fl::registry_from(entry,end,tail_rule(h,l,r)),
-    {
-        let joint = tail_rule(h,l,r); let rows = sem::rule_occurrences(joint);
-        let left = RuleView{mode:RuleMode::Forbid,head:h,tail:l,last:None}; let right = RuleView{mode:RuleMode::Forbid,head:h,tail:r,last:None};
-        query_parts(h,l,r);
-        lemma_registry_transitive(entry,mid,end); lemma_registry_monotone(mid,end,MAX_ARITY as nat);
-        assert forall|k: FieldView| #[trigger] registry_ty(end).contains_key(k) && !registry_ty(entry).contains_key(k)
-            implies fl::occurrence_has_type(joint,k,registry_ty(end)[k]) by {
-            if registry_ty(mid).contains_key(k) { assert(fl::occurrence_has_type(left,k,registry_ty(end)[k])); }
-            else { assert(fl::occurrence_has_type(right,k,registry_ty(end)[k])); }
-        }
-    }
-
-    /// A right-tail type conflict may refer to a name first typed by the left tail.
-    pub(super) proof fn query_error(h:HeadView, l:RegexView, r:RegexView, entry:RegistryView, mid:RegistryView,
+    /// An error of either tail, against the frozen registry, is an error of the joint query.
+    pub(super) proof fn query_error(h:HeadView, l:RegexView, r:RegexView, entry:RegistryView, cap:nat,
         second:bool, err:CompileError)
-        requires registry_wf(entry,MAX_ARITY as nat), registry_wf(mid,MAX_ARITY as nat),
-            second ==> fl::registry_from(entry,mid, RuleView{mode:RuleMode::Forbid,head:h,tail:l,last:None}),
-            !second ==> entry == mid,
-            fl::compile_error(err,RuleView{mode:RuleMode::Forbid,head:h,tail:if second {r} else {l},last:None},mid,MAX_ARITY as nat),
-        ensures fl::compile_error(err,tail_rule(h,l,r),entry,MAX_ARITY as nat),
+        requires
+            fl::compile_error(err,RuleView{mode:RuleMode::Forbid,head:h,tail:if second {r} else {l},last:None},entry,cap),
+        ensures fl::compile_error(err,tail_rule(h,l,r),entry,cap),
     {
         let joint = tail_rule(h,l,r); let rows = sem::rule_occurrences(joint);
         let left = RuleView{mode:RuleMode::Forbid,head:h,tail:l,last:None}; let right = RuleView{mode:RuleMode::Forbid,head:h,tail:r,last:None};
         let part = if second {right} else {left};
         query_parts(h,l,r);
-        lemma_registry_monotone(entry,mid,MAX_ARITY as nat);
         match err {
             CompileError::FieldCapacity {..} => {
-                let a = registry_names(mid) + sem::rule_fields(part); let b = registry_names(entry) + sem::rule_fields(joint);
+                let a = registry_names(entry) + sem::rule_fields(part); let b = registry_names(entry) + sem::rule_fields(joint);
                 assert(a.subset_of(b)); vstd::set_lib::lemma_len_subset(a,b);
             },
             CompileError::FieldType {field,expected,found} => {

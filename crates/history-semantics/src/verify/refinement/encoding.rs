@@ -31,7 +31,7 @@ pub open spec fn n_lang(theta: Subst, r: Regex<model::Test>, w: Seq<EventView>) 
     language::numeric_lang(model::gsem(theta), r, w)
 }
 
-/// A numeric head keeps presence checks distinct from unconstrained coordinates.
+/// A numeric head. A binder matches every value: the analysed records carry every field.
 pub type NHead = language::Head;
 
 /// A numeric rule. Tail atoms compare component `i` with a code or with `Variable(i)`, which reads
@@ -39,7 +39,7 @@ pub type NHead = language::Head;
 pub struct NRule { pub mode: RuleMode, pub head: NHead, pub tail: Regex<model::Test> }
 
 pub open spec fn head_operand(h: language::HeadField) -> Option<nat> {
-    match h { language::HeadField::Any => None, language::HeadField::Bind => Some(0),
+    match h { language::HeadField::Any | language::HeadField::Bind => None,
         language::HeadField::Constant(v) => Some(v) }
 }
 
@@ -49,8 +49,8 @@ pub open spec fn n_head_field(h: NHead, c: Component) -> Option<nat> {
 
 pub open spec fn n_head_matches(h: NHead, theta: Subst) -> bool {
     h.len() == theta.len() && forall|i: int| 0 <= i < h.len() ==>
-        match #[trigger] h[i] { language::HeadField::Any => true,
-            language::HeadField::Bind => theta[i] != 0, language::HeadField::Constant(v) => theta[i] == v }
+        match #[trigger] h[i] { language::HeadField::Any | language::HeadField::Bind => true,
+            language::HeadField::Constant(v) => theta[i] == v }
 }
 
 pub open spec fn n_rule_denies(rule: NRule, theta: Subst, w: Seq<EventView>) -> bool {
@@ -103,7 +103,8 @@ pub proof fn lemma_domains_encoded(domains: DomainsView, d: NDomains, fields: Re
     row: RecordView, slots: Seq<u64>, e: EventView)
     requires registry_wf(fields,book.len()), domains_encoded(domains,d,fields,book),
         record::record_encoded(fields,book,row,slots), enc::event_representation(slots,e),
-    ensures event_in(domains,row) == n_event_in(d,e),
+    ensures event_in(domains,row) ==> n_event_in(d,e),
+        n_event_in(d,e) && domains.dom().subset_of(row.dom()) ==> event_in(domains,row),
 {
     if event_in(domains,row) {
         assert forall|i:int| 0 <= i < d.len() implies (#[trigger] d[i] matches Some(codes) ==> codes.contains(e[i])) by {
@@ -112,13 +113,15 @@ pub proof fn lemma_domains_encoded(domains: DomainsView, d: NDomains, fields: Re
             if d[i] is Some { assert(domain_at(domains,fields[i].0) is Some); }
         }
     }
-    if n_event_in(d,e) {
-        assert forall|k:FieldView| #[trigger] domain_at(domains,k) is Some implies row.contains_key(k)
+    if n_event_in(d,e) && domains.dom().subset_of(row.dom()) {
+        assert forall|k:FieldView| #[trigger] domains.contains_key(k) implies row.contains_key(k)
             && junco_core::spec::questions::in_domain(domain_at(domains,k),row[k]) by {
-            let i = choose|i:int| 0 <= i < fields.len() && (#[trigger] fields[i]).0 == k;
-            assert(record::sparse_slot(fields,book,row,i,slots[i]));
-            assert(e[i] == slots[i] as nat);
-            assert(d[i] is Some);
+            if domain_at(domains,k) is Some {
+                let i = choose|i:int| 0 <= i < fields.len() && (#[trigger] fields[i]).0 == k;
+                assert(record::sparse_slot(fields,book,row,i,slots[i]));
+                assert(e[i] == slots[i] as nat);
+                assert(d[i] is Some);
+            }
         }
     }
 }
@@ -157,7 +160,8 @@ pub open spec fn stmt_source_regex_local() -> bool {
 }
 
 /// A stored compiled rule and a sparse record/word encoded in any later compatible book
-/// give the same denial in the record semantics and the numeric search.
+/// give the same denial in the record semantics and the numeric search, for a candidate that
+/// carries every field the head binds.
 pub open spec fn stmt_front_end_denies() -> bool {
     forall|rule: Rule, template: FlatPair<u64>, old_fields: RegistryView, maps: enc::Codebook<Value>,
         fields: RegistryView, later: enc::Codebook<Value>, n: NRule, candidate: RecordView,
@@ -170,7 +174,9 @@ pub open spec fn stmt_front_end_denies() -> bool {
         && registry_wf(fields, template.head@.len()) && later.len() == template.head@.len()
         && enc::extends(maps, later, record::value_equality()) && enc::maps_wf(later, record::value_equality(), record::value_domain()) && record::int_ordered(fields, later)
         && record::record_encoded(fields, later, candidate, request) && record::word_encoded(fields, later, history, word)
-        && enc::event_representation(request, theta) && enc::word_representation(word, w) ==> (rule_violated_view(rule@, candidate, history) == n_rule_denies(n, theta, w))
+        && enc::event_representation(request, theta) && enc::word_representation(word, w)
+        && (forall|i: int| 0 <= i < template.head@.len() && #[trigger] template.head@[i] is Bind ==> request[i] != 0)
+        ==> (rule_violated_view(rule@, candidate, history) == n_rule_denies(n, theta, w))
 }
 
 // ----- fresh values -----
@@ -429,7 +435,8 @@ pub proof fn lemma_front_end_denies(rule: Rule, template: FlatPair<u64>, old_fie
         && registry_wf(fields, template.head@.len()) && later.len() == template.head@.len()
         && enc::extends(maps, later, record::value_equality()) && enc::maps_wf(later, record::value_equality(), record::value_domain()) && record::int_ordered(fields, later)
         && record::record_encoded(fields, later, candidate, request) && record::word_encoded(fields, later, history, word)
-        && enc::event_representation(request, theta) && enc::word_representation(word, w),
+        && enc::event_representation(request, theta) && enc::word_representation(word, w)
+        && (forall|i: int| 0 <= i < template.head@.len() && #[trigger] template.head@[i] is Bind ==> request[i] != 0),
     ensures (rule_violated_view(rule@, candidate, history) == n_rule_denies(n, theta, w)),
 {
     record::flattening_preserves_semantics(rule, template, old_fields, maps, fields, later, candidate, request, history, word);
@@ -442,7 +449,7 @@ pub proof fn lemma_front_end_denies(rule: Rule, template: FlatPair<u64>, old_fie
             FlatHead::Bind => request[i] != 0,
             FlatHead::Any => true,
         }) == (match n.head[i] { language::HeadField::Constant(v) => theta[i] == v,
-            language::HeadField::Bind => theta[i] != 0, language::HeadField::Any => true }) by {
+            language::HeadField::Bind | language::HeadField::Any => true }) by {
         assert(n.head[i] == head_code(template.head@[i]));
         assert(theta[i] == request[i] as nat);
     }
@@ -485,7 +492,9 @@ pub proof fn theorem_front_end_denies()
         && registry_wf(fields, template.head@.len()) && later.len() == template.head@.len()
         && enc::extends(maps, later, record::value_equality()) && enc::maps_wf(later, record::value_equality(), record::value_domain()) && record::int_ordered(fields, later)
         && record::record_encoded(fields, later, candidate, request) && record::word_encoded(fields, later, history, word)
-        && enc::event_representation(request, theta) && enc::word_representation(word, w) implies (rule_violated_view(rule@, candidate, history) == n_rule_denies(n, theta, w)) by {
+        && enc::event_representation(request, theta) && enc::word_representation(word, w)
+        && (forall|i: int| 0 <= i < template.head@.len() && #[trigger] template.head@[i] is Bind ==> request[i] != 0)
+        implies (rule_violated_view(rule@, candidate, history) == n_rule_denies(n, theta, w)) by {
         lemma_front_end_denies(rule, template, old_fields, maps, fields, later, n, candidate, history, request, word, theta, w);
     }
 }
@@ -708,8 +717,7 @@ pub proof fn lemma_numeric_genericity(rule: NRule, theta: Subst, w: Seq<EventVie
     lemma_lang_rename(rule.tail, theta, f, fixed, values, w, fw);
     if rule.head.len() == theta.len() {
         assert forall|i: int| 0 <= i < rule.head.len() implies match #[trigger] rule.head[i] {
-            language::HeadField::Any => true,
-            language::HeadField::Bind => (theta[i] != 0) == (ftheta[i] != 0),
+            language::HeadField::Any | language::HeadField::Bind => true,
             language::HeadField::Constant(k) => (theta[i] == k) == (ftheta[i] == k),
         } by {
             if let Some(k) = head_operand(rule.head[i]) {

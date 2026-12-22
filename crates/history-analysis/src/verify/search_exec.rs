@@ -730,16 +730,15 @@ pub(crate) proof fn lemma_emitted_literals(g: crate::constraint::Constraint,atom
     }
 }
 
-/// A binder can exclude zero even when no typed atom names it. Such an exclusion
-/// does not make zero an available value for typed witness reconstruction.
+/// The codes a register constraint names.
 pub(crate) open spec fn register_names(g: implementation::RegisterView) -> Set<nat> {
     match g { implementation::RegisterView::Equals(v) => set![v],
-        implementation::RegisterView::Differs(ds) => ds.remove(0) }
+        implementation::RegisterView::Differs(ds) => ds }
 }
 
 pub(crate) open spec fn register_in_vocabulary(g: implementation::RegisterView,values: Set<nat>) -> bool {
     match g { implementation::RegisterView::Equals(v) => values.contains(v),
-        implementation::RegisterView::Differs(ds) => ds.subset_of(values.insert(0)) }
+        implementation::RegisterView::Differs(ds) => ds.subset_of(values) }
 }
 
 pub(crate) open spec fn constraint_in_vocabulary(g: implementation::ConstraintView,v: Seq<Set<nat>>) -> bool {

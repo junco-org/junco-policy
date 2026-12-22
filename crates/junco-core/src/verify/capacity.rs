@@ -185,10 +185,10 @@ proof fn lemma_row_instance(d: DomainsView, known: KnownView, cex: CexView, f: F
     assert(fields_view(buf@.take(len as int)) == event_of(row, f));
     assert(realizable(event_of(row, f)));
     let e = event_of(row, f);
-    assert forall|k: FieldView| #[trigger] domain_at(d, k) is Some implies
+    assert forall|k: FieldView| #[trigger] d.contains_key(k) implies
         e.contains_key(k) && in_domain(domain_at(d, k), e[k]) by {
         lemma_event_of_at(row, f, k);
-        assert(symbol_at(row, k) matches Some(SymbolicView::Constant(_)));
+        assert(symbol_at(row, k) is Some);
     }
     let env = instance_env(d, known, cex, f);
     names.to_set_ensures();

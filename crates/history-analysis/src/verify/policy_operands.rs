@@ -19,7 +19,7 @@ pub(crate) proof fn lemma_policy_operands(a: PolicyAnalyzer, ids: Seq<RuleId>,
                 && codes(operands.constants[p.0.0 as int].view()).contains(p.1),
         forall|i: int, v: nat| 0 <= i < (history_syntax::MAX_ARITY as nat)
             && #[trigger] codes(operands.constants[i].view()).contains(v)
-            ==> v == 0 || reconstruction::code_field(a.constants, Component(i as u8), v),
+            ==> reconstruction::code_field(a.constants, Component(i as u8), v),
         atoms_eq_closed(atoms),
 {
     assert forall|j: int| 0 <= j < atoms.len() && #[trigger] atoms[j].greater implies atoms.contains(equality_atom(atoms[j])) by {
@@ -30,7 +30,7 @@ pub(crate) proof fn lemma_policy_operands(a: PolicyAnalyzer, ids: Seq<RuleId>,
     inclusion::lemma_head_pairs(policy);
     assert forall|i: int, v: nat| 0 <= i < (history_syntax::MAX_ARITY as nat)
         && #[trigger] codes(operands.constants[i].view()).contains(v)
-        implies v == 0 || reconstruction::code_field(a.constants, Component(i as u8), v) by {
+        implies reconstruction::code_field(a.constants, Component(i as u8), v) by {
         lemma_codes(operands.constants[i].view());
         let x = choose|x: u32| operands.constants[i].view().contains(x) && x as nat == v;
         let j = choose|j: int| 0 <= j < atoms.len() && atoms[j].component == i
@@ -68,7 +68,7 @@ pub(crate) proof fn lemma_known_split_case_codes(a: PolicyAnalyzer, g: Constrain
         split_views(g, operands, a.universes).contains(case),
         forall|i: int, v: nat| 0 <= i < (history_syntax::MAX_ARITY as nat)
             && #[trigger] codes(operands.constants[i].view()).contains(v)
-            ==> v == 0 || reconstruction::code_field(a.constants, Component(i as u8), v),
+            ==> reconstruction::code_field(a.constants, Component(i as u8), v),
     ensures verdict::constraint_codes_wf(a.constants, case),
 {
     policy_firing::lemma_split_case_codes(g, operands, a.universes, case);
@@ -79,25 +79,24 @@ pub(crate) proof fn lemma_known_split_case_codes(a: PolicyAnalyzer, g: Constrain
         assert(implementation::register_of(case, field) == case[i]);
         assert(implementation::register_of(g@, field) == g@[i]);
         assert(field == Component(i as u8));
-        if v != 0 {
-            assert(register_codes(case[i]).contains(v)) by { match case[i] {
-                implementation::RegisterView::Equals(_) => {}, implementation::RegisterView::Differs(_) => {},
-            } }
-            assert(register_codes(g@[i]).contains(v)
-                || codes(operands.constants[i].view()).contains(v)
-                || match domain_view(a.universes[i]) { Some(values) => values.contains(v), None => false });
-            if register_codes(g@[i]).contains(v) {
-                assert(verdict::constraint_codes_wf(a.constants, g@));
-                assert(search_exec::register_names(implementation::register_of(g@, field)).contains(v)) by {
-                    match g@[i] { implementation::RegisterView::Equals(_) => {}, implementation::RegisterView::Differs(_) => {} }
-                }
-            } else if codes(operands.constants[i].view()).contains(v) {
-            } else {
-                let ids = a.universes[i]->Some_0;
-                lemma_codes((*ids)@);
-                let j = choose|j: int| 0 <= j < (*ids)@.len() && (*ids)@[j] as nat == v;
-                assert(a.constants.values@[v as int - 1].0 == field);
+        assert(register_codes(case[i]).contains(v)) by { match case[i] {
+            implementation::RegisterView::Equals(_) => {}, implementation::RegisterView::Differs(_) => {},
+        } }
+        assert(register_codes(g@[i]).contains(v)
+            || codes(operands.constants[i].view()).contains(v)
+            || match domain_view(a.universes[i]) { Some(values) => values.contains(v), None => false });
+        if register_codes(g@[i]).contains(v) {
+            assert(verdict::constraint_codes_wf(a.constants, g@));
+            assert(search_exec::register_names(implementation::register_of(g@, field)).contains(v)) by {
+                match g@[i] { implementation::RegisterView::Equals(_) => {}, implementation::RegisterView::Differs(_) => {} }
             }
+        } else if codes(operands.constants[i].view()).contains(v) {
+        } else {
+            let ids = a.universes[i]->Some_0;
+            assert(universes_wf(a.constants, a.universes));
+            lemma_codes((*ids)@);
+            let j = choose|j: int| 0 <= j < (*ids)@.len() && (*ids)@[j] as nat == v;
+            assert(a.constants.values@[v as int - 1].0 == field);
         }
     }
 }

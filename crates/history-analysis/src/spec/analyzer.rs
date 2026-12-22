@@ -1,7 +1,7 @@
-//! Public meaning of an analyzer verdict. A declared domain requires presence; other
-//! registered fields distinguish absence, known constants, and fresh values. Successful
-//! registration adds exactly the fields and constants of its input. A failed operation
-//! can retain a registered prefix, never constants of a conflicting type.
+//! Public meaning of an analyzer verdict. Every input record carries every field of the
+//! declared record type; a field without a finite domain distinguishes known constants and
+//! fresh values. Successful registration adds exactly the constants of its input. A failed
+//! operation can retain constants, never ones of a conflicting type.
 //!
 //! `Exhausted` means search reached its graph budget. Policy queries stop at the first
 //! non-`Holds` case; tail queries return a shortest counterexample across head matches.
@@ -38,7 +38,7 @@ pub open spec fn known_le(a: KnownView, b: KnownView) -> bool {
     a.dom().subset_of(b.dom()) && forall|k: FieldView| #[trigger] a.contains_key(k) ==> a[k].subset_of(b[k])
 }
 
-/// All registered field/constant pairs, excluding absence.
+/// All registered field/constant pairs.
 pub open spec fn members(known: KnownView) -> Set<(FieldView,ValueView)> {
     known.dom().map(|k: FieldView| known[k].map(|v: ValueView| (k,v))).flatten()
 }
@@ -84,6 +84,10 @@ pub open spec fn tail_constants(head: HeadView, left: RegexView, right: RegexVie
         rule_known(RuleView { mode: RuleMode::Forbid, head, tail: right, last: None }))
 }
 
+/// The declaration searched for a record type: every declared field, with its finite domain if given.
+pub open spec fn typed_domains(fields: junco_core::compile::RegistryView, d: DomainsView) -> DomainsView {
+    Map::new(junco_core::compile::registry_names(fields), |k: FieldView| domain_at(d, k))
+}
 /// Known map induced solely by domain declarations.
 pub open spec fn declared_sets(d: DomainsView) -> KnownView {
     Map::new(d.dom(), |k: FieldView| match d[k] { Some(vs) => vs, None => Set::empty() })

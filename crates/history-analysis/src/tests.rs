@@ -3,13 +3,12 @@
 
 use alloc::string::String;
 use alloc::sync::Arc;
-use alloc::vec;
 use alloc::vec::Vec;
 
 use history_semantics::{PolicyDecision, TracePolicy, TraceRule};
 use history_store::{History, Store};
 use history_syntax::{
-    AtomPattern, Comparison, Component, Head, Pattern, Record, RegexExpr, Rule, RuleMode, TestExpr,
+    AtomPattern, Comparison, Head, Pattern, Record, RegexExpr, Rule, RuleMode, TestExpr,
     Ty, Value,
 };
 use junco_core::{CompileError, HistoryError};
@@ -77,7 +76,7 @@ fn symbolic<'a>(record: &'a SymbolicRecord, field: &str) -> Option<&'a Symbolic>
         .map(|(_, value)| value)
 }
 
-/// The action domain is declared. Open integer fields may be absent or fresh.
+/// The action domain is declared. Open integer fields are constants or fresh.
 fn concrete(record: &SymbolicRecord) -> Record {
     assert!(
         matches!(symbolic(record, "action"), Some(Symbolic::Constant(Value::Str(s))) if ACTIONS.contains(&s.as_str()))
@@ -121,7 +120,7 @@ fn denied(
 /// Decides `left ⊑ right` under `head()` with declared actions, replays a counterexample through
 /// the runtime, and returns whether the inclusion holds.
 fn included(left: &RegexExpr, right: &RegexExpr) -> bool {
-    let mut analyzer = PolicyAnalyzer::new(finite_actions());
+    let mut analyzer = PolicyAnalyzer::new(&LOCK, finite_actions()).unwrap();
     match analyzer.tail_included(&head(), left, right).unwrap() {
         Inclusion::Holds => true,
         Inclusion::Counterexample(counterexample) => {
@@ -161,7 +160,7 @@ fn since_is_included_in_once_without_a_step() {
         RegexExpr::star(RegexExpr::test(principal_is_p())),
     ]);
     let once = ever(action_is(Comparison::Eq, "read"));
-    let mut analyzer = PolicyAnalyzer::new(finite_actions());
+    let mut analyzer = PolicyAnalyzer::new(&LOCK, finite_actions()).unwrap();
     assert_eq!(
         analyzer.tail_included(&head(), &since, &once).unwrap(),
         Inclusion::Holds
@@ -185,7 +184,7 @@ fn simulation_compares_counting_tails_factor_by_factor() {
     };
     let left = reads_then(8, action_is(Comparison::Eq, "read"));
     let right = reads_then(8, TestExpr::True);
-    let mut analyzer = PolicyAnalyzer::new(finite_actions());
+    let mut analyzer = PolicyAnalyzer::new(&LOCK, finite_actions()).unwrap();
     assert_eq!(
         analyzer.tail_included(&head(), &left, &right).unwrap(),
         Inclusion::Holds
@@ -216,7 +215,7 @@ fn simulation_compares_nested_tests() {
         resource_is(Comparison::Neq, None),
         action_is(Comparison::Neq, "read"),
     ]));
-    let mut analyzer = PolicyAnalyzer::new(finite_actions());
+    let mut analyzer = PolicyAnalyzer::new(&LOCK, finite_actions()).unwrap();
     assert_eq!(
         analyzer.tail_included(&head(), &narrow, &broad).unwrap(),
         Inclusion::Holds
@@ -314,7 +313,7 @@ fn counterexamples_are_shortest() {
         RegexExpr::test(TestExpr::true_test()),
         RegexExpr::all(),
     ]);
-    let mut analyzer = PolicyAnalyzer::new(finite_actions());
+    let mut analyzer = PolicyAnalyzer::new(&LOCK, finite_actions()).unwrap();
     let verdict = analyzer
         .tail_included(&head(), &ends_in_read, &at_least_two)
         .unwrap();
@@ -329,7 +328,7 @@ fn counterexample_replays_read_then_edit_in_chronological_order() {
     let left =
         RegexExpr::concat(["read", "edit"].map(|a| RegexExpr::test(action_is(Comparison::Eq, a))));
     let right = RegexExpr::empty();
-    let verdict = PolicyAnalyzer::new(finite_actions())
+    let verdict = PolicyAnalyzer::new(&LOCK, finite_actions()).unwrap()
         .tail_included(&head(), &left, &right)
         .unwrap();
     let Inclusion::Counterexample(witness) = verdict else {
@@ -354,7 +353,7 @@ fn counterexample_replays_read_then_edit_in_chronological_order() {
 fn integer_thresholds_order_inclusion() {
     let read = || Head::new([("action", Pattern::constant("read"))]);
     let above = |n| ever(resource_is(Comparison::Gt, Some(n)));
-    let mut analyzer = PolicyAnalyzer::new(finite_actions());
+    let mut analyzer = PolicyAnalyzer::new(&LOCK, finite_actions()).unwrap();
     assert_eq!(
         analyzer
             .tail_included(&read(), &above(100), &above(50))
@@ -386,13 +385,11 @@ fn integer_thresholds_order_inclusion() {
     assert_ne!(analyzer.covered(wide, &[narrow]).unwrap(), Inclusion::Holds);
 }
 
-/// A `>` on a field in any rule of the analyzer restricts every policy verdict to inputs holding
-/// an integer there, so an absent value stops being a counterexample.
+/// Every analysed record carries `resource`, so `!(resource == 7)` and `resource != 7` agree.
 #[test]
-fn comparing_a_field_with_gt_anywhere_rules_out_its_absence() {
+fn negated_equality_and_inequality_agree_on_declared_fields() {
     let read = || Head::new([("action", Pattern::constant("read"))]);
-    let mut analyzer = PolicyAnalyzer::new(finite_actions());
-    // `!(resource == 7)` holds on an absent resource; `resource != 7` does not.
+    let mut analyzer = PolicyAnalyzer::new(&LOCK, finite_actions()).unwrap();
     let negated = forbid(
         read(),
         ever(TestExpr::not(resource_is(Comparison::Eq, Some(7)))),
@@ -400,38 +397,12 @@ fn comparing_a_field_with_gt_anywhere_rules_out_its_absence() {
     let differs = forbid(read(), ever(resource_is(Comparison::Neq, Some(7))));
     let negated_id = analyzer.add_rule(&negated).unwrap();
     let differs_id = analyzer.add_rule(&differs).unwrap();
-    let Inclusion::Counterexample(witness) = analyzer.covered(negated_id, &[differs_id]).unwrap()
-    else {
-        panic!("an event without a resource violates only the negated rule");
-    };
-    assert!(
-        witness
-            .history
-            .iter()
-            .any(|event| symbolic(event, "resource").is_none()),
-        "{witness:?}"
-    );
-    // Without the negated rule an absent resource is permitted.
-    assert_ne!(
-        analyzer
-            .redundant(negated_id, &[negated_id, differs_id])
-            .unwrap(),
-        Inclusion::Holds
-    );
-    assert_ne!(
-        analyzer
-            .at_least_as_strict(&[differs_id], &[negated_id])
-            .unwrap(),
-        Inclusion::Holds
-    );
-    analyzer
-        .add_rule(&forbid(
-            read(),
-            ever(resource_is(Comparison::Gt, Some(100))),
-        ))
-        .unwrap();
     assert_eq!(
         analyzer.covered(negated_id, &[differs_id]).unwrap(),
+        Inclusion::Holds
+    );
+    assert_eq!(
+        analyzer.covered(differs_id, &[negated_id]).unwrap(),
         Inclusion::Holds
     );
     assert_eq!(
@@ -459,7 +430,7 @@ fn a_register_and_a_constant_give_five_letters() {
         },
         Atom {
             component: 2,
-            operand: Operand::Constant(0),
+            operand: Operand::Constant(1),
             greater: false,
         },
     ];
@@ -476,61 +447,37 @@ fn a_register_and_a_constant_give_five_letters() {
 }
 
 #[test]
-fn bind_excludes_absence_from_candidate_but_not_history() {
-    use junco_core::flat::FlatHead;
-    let domains = vec![None];
-    let g = Constraint::head(&[FlatHead::Bind], &domains).unwrap();
-    let atoms = [
-        Atom {
-            component: 0,
-            operand: Operand::Register,
-            greater: false,
-        },
-        Atom {
-            component: 0,
-            operand: Operand::Constant(0),
-            greater: false,
-        },
-    ];
-    let rows = steps(&g, &atoms, &domains).unwrap();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].1.len(), 3); // absent, candidate value, another present value
-    let only_absent = vec![Some(alloc::rc::Rc::new(vec![0]))];
-    assert!(Constraint::head(&[FlatHead::Bind], &only_absent).is_none());
-    assert!(Constraint::head(&[FlatHead::Any], &only_absent).is_some());
-}
-
-#[test]
-fn absent_atom_yields_a_zero_letter_only_in_an_open_coordinate() {
-    use crate::constraint::Class;
-    use crate::search::{SearchOutcome, search};
-    use history_semantics::SymbolicLanguage;
-    use junco_core::flat::{FlatHead, FlatPair, FlatRegex, FlatTerm, FlatTest};
-
-    let tail = FlatPair {
-        head: vec![FlatHead::Bind],
-        tests: vec![FlatTest::Atom {
-            field: Component(0),
-            term: FlatTerm::Absent,
-            positive: true,
-        }],
-        regexes: vec![FlatRegex::Test(0)],
-        root: 0,
+fn counterexamples_carry_every_declared_field() {
+    let edit = || ("action", Pattern::constant("edit"));
+    let a = forbid(Head::new([edit()]), RegexExpr::all());
+    let b = forbid(
+        Head::new([edit(), ("principal", Pattern::constant(1))]),
+        RegexExpr::all(),
+    );
+    let v = forbid(
+        Head::new([edit(), ("principal", Pattern::variable("p"))]),
+        RegexExpr::all(),
+    );
+    let mut analyzer = PolicyAnalyzer::new(&LOCK, Domains::infinite()).unwrap();
+    let [a_id, b_id, v_id] = [&a, &b, &v].map(|rule| analyzer.add_rule(rule).unwrap());
+    let Inclusion::Counterexample(witness) = analyzer.covered(a_id, &[b_id]).unwrap() else {
+        panic!("a principal other than 1 escapes the narrower rule");
     };
-    let decide = |domains: Universes| {
-        let constraint = Constraint::head(&tail.head, &domains).unwrap();
-        let mut language = SymbolicLanguage::compile(&tail, 1024 * 1024).unwrap();
-        search(&mut language, &domains, constraint).unwrap()
+    assert_eq!(witness.candidate.0.len(), 3, "{witness:?}");
+    let replay = |record: &SymbolicRecord| {
+        Record::new(record.0.iter().map(|(field, symbolic)| {
+            let value = match symbolic {
+                Symbolic::Constant(v) => v.clone(),
+                Symbolic::Fresh(n) if field == "action" => Value::str(alloc::format!("fresh{n}")),
+                Symbolic::Fresh(n) => Value::int(1_000 + i64::try_from(*n).unwrap()),
+            };
+            (field.as_str(), value)
+        }))
     };
-    let SearchOutcome::Refuted(witness) = decide(vec![None]) else {
-        panic!("missing absent letter");
-    };
-    assert_eq!(witness.letters.len(), 1);
-    assert_eq!(witness.letters[0].class(0), Some(Class::Constant(0)));
-    assert!(matches!(
-        decide(vec![Some(alloc::rc::Rc::new(vec![1]))]),
-        SearchOutcome::Holds
-    ));
+    assert_eq!(denied(&LOCK, &[a], &witness, replay), Some(true));
+    assert_eq!(denied(&LOCK, &[b], &witness, replay), Some(false));
+    // A binder matches every candidate: every record carries `principal`.
+    assert_eq!(analyzer.covered(a_id, &[v_id]).unwrap(), Inclusion::Holds);
 }
 
 #[test]
@@ -541,7 +488,7 @@ fn declared_actions_leave_no_other_action() {
     ));
     assert!(included(&undeclared, &RegexExpr::empty()));
 
-    let mut analyzer = PolicyAnalyzer::new(Domains::infinite());
+    let mut analyzer = PolicyAnalyzer::new(&LOCK, Domains::infinite()).unwrap();
     let verdict = analyzer
         .tail_included(&head(), &undeclared, &RegexExpr::empty())
         .unwrap();
@@ -568,13 +515,13 @@ fn a_declared_register_takes_each_declared_value() {
     ));
     let by_case = RegexExpr::union(ACTIONS.map(|action| ever(action_is(Comparison::Eq, action))));
 
-    let mut analyzer = PolicyAnalyzer::new(finite_actions());
+    let mut analyzer = PolicyAnalyzer::new(&LOCK, finite_actions()).unwrap();
     let verdict = analyzer
         .tail_included(&head, &own_action, &by_case)
         .unwrap();
     assert_eq!(verdict, Inclusion::Holds);
 
-    let mut analyzer = PolicyAnalyzer::new(Domains::infinite());
+    let mut analyzer = PolicyAnalyzer::new(&LOCK, Domains::infinite()).unwrap();
     let verdict = analyzer
         .tail_included(&head, &own_action, &by_case)
         .unwrap();
@@ -623,7 +570,8 @@ fn check_field_count(n: usize) {
             Comparison::Neq,
             AtomPattern::new(different, Pattern::variable(different)),
         ));
-        let mut analyzer = PolicyAnalyzer::new(domains);
+        let ty: Vec<_> = fields.iter().map(|&f| (f, Ty::Int)).collect();
+        let mut analyzer = PolicyAnalyzer::new(&ty, domains).unwrap();
         assert_eq!(
             analyzer
                 .tail_included(&head, &same, &RegexExpr::test(TestExpr::True))
@@ -651,7 +599,6 @@ fn check_field_count(n: usize) {
             decode(&counterexample.history[0]).get(different),
             decode(&counterexample.candidate).get(different)
         );
-        let ty: Vec<_> = fields.iter().map(|&f| (f, Ty::Int)).collect();
         assert_eq!(
             denied(
                 &ty,
@@ -705,7 +652,7 @@ fn overflowing_eight_coordinate_register_product_is_an_index_error() {
             AtomPattern::new(field, Pattern::variable(field)),
         )
     })));
-    let mut analyzer = PolicyAnalyzer::new(domains);
+    let mut analyzer = PolicyAnalyzer::new(&FIELDS.map(|f| (f, Ty::Int)), domains).unwrap();
     assert_eq!(
         analyzer.tail_included(&head, &tail, &RegexExpr::empty()),
         Err(CompileError::Runtime(HistoryError::GraphIndex)),
@@ -725,7 +672,8 @@ fn equal_constants_on_distinct_fields_reconstruct_at_both_names() {
     let tail = RegexExpr::test(TestExpr::and(fields.map(|f| {
         TestExpr::atom(Comparison::Eq, AtomPattern::new(f, Pattern::constant(9)))
     })));
-    let mut analyzer = PolicyAnalyzer::new(domains);
+    let ty = fields.map(|f| (f, Ty::Int));
+    let mut analyzer = PolicyAnalyzer::new(&ty, domains).unwrap();
     let Inclusion::Counterexample(counterexample) = analyzer
         .tail_included(&head, &tail, &RegexExpr::empty())
         .unwrap()
@@ -747,7 +695,6 @@ fn equal_constants_on_distinct_fields_reconstruct_at_both_names() {
         decode(&counterexample.history[0]),
         Record::new(fields.map(|f| (f, Value::int(9))))
     );
-    let ty = fields.map(|f| (f, Ty::Int));
     assert_eq!(
         denied(&ty, &[forbid(head.clone(), tail)], &counterexample, decode),
         Some(true)
@@ -790,8 +737,8 @@ fn declared_domains_reject_empty_mixed_and_excess_fields() {
 #[test]
 fn rule_ids_belong_to_their_analyzer() {
     let rule = forbid(head(), ever(action_is(Comparison::Eq, "edit")));
-    let mut first = PolicyAnalyzer::new(Domains::infinite());
-    let mut second = PolicyAnalyzer::new(Domains::infinite());
+    let mut first = PolicyAnalyzer::new(&LOCK, Domains::infinite()).unwrap();
+    let mut second = PolicyAnalyzer::new(&LOCK, Domains::infinite()).unwrap();
     let id = first.add_rule(&rule).unwrap();
     second.add_rule(&rule).unwrap();
     assert_eq!(first.covered(id, &[id]).unwrap(), Inclusion::Holds);
@@ -808,5 +755,44 @@ fn rule_ids_belong_to_their_analyzer() {
             domain: "rule",
             id: 1
         })
+    ));
+}
+
+#[test]
+fn rules_typecheck_against_the_record_type() {
+    let mut analyzer = PolicyAnalyzer::new(&LOCK, Domains::infinite()).unwrap();
+    let owner = forbid(Head::new([("owner", Pattern::constant(1))]), RegexExpr::all());
+    let Err(CompileError::FieldCapacity { field, capacity: 3 }) = analyzer.add_rule(&owner) else {
+        panic!("an undeclared field is a capacity error");
+    };
+    assert_eq!(field, "owner");
+    let alice = forbid(Head::new([("principal", Pattern::constant("alice"))]), RegexExpr::all());
+    assert!(matches!(
+        analyzer.add_rule(&alice),
+        Err(CompileError::FieldType { expected: Ty::Int, found: Ty::Str, .. })
+    ));
+    assert_eq!(analyzer.constants.registry.entries().len(), 3);
+    analyzer.add_rule(&forbid(head(), RegexExpr::all())).unwrap();
+}
+
+#[test]
+fn record_type_and_domains_are_validated() {
+    assert!(matches!(
+        PolicyAnalyzer::new(&[], Domains::infinite()).err(),
+        Some(HistoryError::InvalidPolicy { .. })
+    ));
+    assert!(matches!(
+        PolicyAnalyzer::new(&[("a", Ty::Int), ("a", Ty::Str)], Domains::infinite()).err(),
+        Some(HistoryError::DuplicateField { .. })
+    ));
+    let extra = Domains::infinite().with_domain("extra", &[Value::int(1)]).unwrap();
+    assert!(matches!(
+        PolicyAnalyzer::new(&LOCK, extra).err(),
+        Some(HistoryError::FieldCapacity { capacity: 3, .. })
+    ));
+    let named = Domains::infinite().with_domain("principal", &[Value::str("alice")]).unwrap();
+    assert!(matches!(
+        PolicyAnalyzer::new(&LOCK, named).err(),
+        Some(HistoryError::FieldType { expected: Ty::Int, found: Ty::Str, .. })
     ));
 }

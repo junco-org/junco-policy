@@ -1,5 +1,5 @@
-//! Policy refinement, coverage, and tail inclusion over named records. A declared domain
-//! asserts presence as well as membership. Undeclared fields may be absent.
+//! Policy refinement, coverage, and tail inclusion over named records. Every declared field
+//! is present in every input record; a finite domain also bounds its values.
 
 use crate::spec::semantics::{
     head_matches, history_view, lang, policy_denies, rule_violated_view, unwindowed,
@@ -37,9 +37,9 @@ pub open spec fn domains_wf(d: DomainsView) -> bool {
     }
 }
 
+/// Every field of the declaration is present, within its finite domain if it has one.
 pub open spec fn event_in(d: DomainsView, e: RecordView) -> bool {
-    forall|k: FieldView| #[trigger] domain_at(d, k) is Some ==>
-        e.contains_key(k) && in_domain(domain_at(d, k), e[k])
+    forall|k: FieldView| #[trigger] d.contains_key(k) ==> e.contains_key(k) && in_domain(domain_at(d, k), e[k])
 }
 
 pub open spec fn history_in(d: DomainsView, h: Seq<RecordView>) -> bool {
@@ -151,7 +151,8 @@ pub open spec fn symbolic_row_wf(d: DomainsView, known: KnownView, row: Symbolic
     &&& field_names(row).to_set().subset_of(known.dom())
     &&& forall|k: FieldView| match #[trigger] symbol_at(row, k) {
         Some(SymbolicView::Constant(v)) => known[k].contains(v@) && in_domain(domain_at(d, k), v@),
-        Some(SymbolicView::Fresh(_)) | None => domain_at(d, k) is None,
+        Some(SymbolicView::Fresh(_)) => domain_at(d, k) is None,
+        None => !d.contains_key(k),
     }
 }
 

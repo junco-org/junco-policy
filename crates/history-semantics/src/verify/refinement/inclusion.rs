@@ -563,7 +563,7 @@ pub proof fn lemma_head_sat(h: NHead, theta: Subst)
     if sat_by(theta, head_constraint(h)) {
         assert forall|i: int| #![trigger h[i]] 0 <= i < h.len() implies
             match h[i] { language::HeadField::Constant(v) => theta[i] == v,
-                language::HeadField::Bind => theta[i] != 0, language::HeadField::Any => true } by {
+                language::HeadField::Bind | language::HeadField::Any => true } by {
             let c = Component(i as u8);
             assert(c.0 as int == i);
             if let Some(v) = head_operand(h[i]) {

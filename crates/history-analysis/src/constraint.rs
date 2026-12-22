@@ -37,7 +37,7 @@ verus! { broadcast use vstd::laws_cmp::group_laws_cmp; }
 
 // Event arity is carried by each sequence, rather than a global register count.
 
-/// Zero denotes absence at every coordinate; positive ids name interned constants.
+/// Positive ids name interned constants.
 pub(crate) type ConstId = u32;
 
 /// The declared values of one component, in declaration order, or `None` if it is infinite.
@@ -90,18 +90,10 @@ impl RegisterConstraint {
         match head {
             FlatHead::Constant(v) => Self::Equals(*v as ConstId),
             FlatHead::Any | FlatHead::Bind => {
-                let mut excluded = SmallVec::new();
-                if matches!(head, FlatHead::Bind) {
-                    excluded.push(0);
-                }
+                let excluded = SmallVec::new();
                 proof! {
                     lemma_codes(excluded.view());
-                    if *head is Bind {
-                        assert(excluded.view().len() == 1 && excluded.view()[0] == 0);
-                        assert(exists|i: int| 0 <= i < excluded.view().len() && excluded.view()[i] as nat == 0);
-                        assert(codes(excluded.view()) =~= set![0nat]);
-                    }
-                    else { assert(codes(excluded.view()) =~= Set::<nat>::empty()); }
+                    assert(codes(excluded.view()) =~= Set::<nat>::empty());
                 }
                 Self::Differs(excluded)
             }

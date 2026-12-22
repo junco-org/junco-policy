@@ -26,10 +26,11 @@
 //!   and avoiding a piece above each of that state's pieces. Inserted states are never removed,
 //!   so the search returns a shortest history within its start constraint.
 //!
-//! An undeclared field may be absent or take a fresh value. Declaring a finite domain
-//! requires the field to be present in every candidate and history record. A returned
-//! [`SymbolicRecord`] omits absent fields and labels present values as a constant or
-//! a numbered [`Symbolic::Fresh`] shared by occurrences at the same field.
+//! [`PolicyAnalyzer::new`] takes the store's record type: rules typecheck against it, and every
+//! candidate and history record carries every declared field. A field without a finite domain
+//! takes a known constant or a fresh value. A returned [`SymbolicRecord`] names every declared
+//! field and labels its value as a constant or a numbered [`Symbolic::Fresh`] shared by
+//! occurrences at the same field.
 //!
 //! Rules are validated and lowered from borrowed inputs by
 //! [`junco_core::flatten::flatten_rule_parts`] and [`junco_core::lower_flat`], without cloning

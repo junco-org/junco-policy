@@ -1,7 +1,7 @@
 mod common;
 
 use common::lock;
-use history_analysis::{Domains, Inclusion, PolicyAnalyzer, Symbolic};
+use history_analysis::{Domains, Inclusion, PolicyAnalyzer};
 use history_semantics::Validator;
 use history_store::Store;
 use history_syntax::{
@@ -294,7 +294,7 @@ fn declared_handle_presence_agrees_with_monitored_coverage() {
         (HANDLE, Pattern::variable("h")),
     ]));
     let covered = |domains| {
-        let mut analyzer = PolicyAnalyzer::new(domains);
+        let mut analyzer = PolicyAnalyzer::new(&[(ACTION, Ty::Str), (HANDLE, Ty::Int)], domains).unwrap();
         let all = analyzer.add_rule(&all_contacts).unwrap();
         let bound = analyzer.add_rule(&with_handle).unwrap();
         analyzer.covered(all, &[bound]).unwrap()
@@ -315,17 +315,9 @@ fn declared_handle_presence_agrees_with_monitored_coverage() {
         assert!(!bound.permits(&contact).unwrap());
     }
 
-    let Inclusion::Counterexample(witness) = covered(Domains::infinite()) else {
-        panic!("a contact without a handle escapes the second rule");
-    };
-    assert!(witness.history.is_empty());
-    let contact = Record::new(witness.candidate.0.into_iter().map(|(field, value)| {
-        let Symbolic::Constant(value) = value else {
-            panic!("only the contact action is present");
-        };
-        (field, value)
-    }));
-    assert!(contact.get(HANDLE).is_none());
+    // The analyzer assumes every record carries the declared handle; the store enforces it.
+    assert_eq!(covered(Domains::infinite()), Inclusion::Holds);
+    let contact = Record::new([(ACTION, FlowAction::Contact.into())]);
     assert!(!all.permits(&contact).unwrap());
     assert_eq!(
         bound.permits(&contact),

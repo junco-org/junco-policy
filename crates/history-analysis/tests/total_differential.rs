@@ -4,22 +4,18 @@ use history_analysis::{
     Counterexample, Domains, Inclusion, PolicyAnalyzer, Symbolic, SymbolicRecord,
 };
 use history_syntax::{
-    AtomPattern, Comparison, Head, Pattern, Record, RegexExpr, Rule, RuleMode, TestExpr, Value,
+    AtomPattern, Comparison, Head, Pattern, Record, RegexExpr, Rule, RuleMode, TestExpr, Ty, Value,
 };
 
 // The policies below inspect an empty word, exactly one letter, or no part of the word.
 // A two-letter word therefore represents every longer history.
 fn alphabet() -> Vec<Record> {
-    [None, Some(0), Some(1), Some(2)]
+    [0, 1, 2]
         .into_iter()
         .flat_map(|x| {
-            [None, Some(0), Some(1), Some(2)].into_iter().map(move |y| {
-                Record::new(
-                    [("x", x), ("y", y)]
-                        .into_iter()
-                        .filter_map(|(k, v)| v.map(|i| (k, Value::int(i)))),
-                )
-            })
+            [0, 1, 2]
+                .into_iter()
+                .map(move |y| Record::new([("x", Value::int(x)), ("y", Value::int(y))]))
         })
         .collect()
 }
@@ -103,10 +99,10 @@ fn check(result: Inclusion, letters: &[Record], fails: impl Fn(&Record, &[Record
     }
 }
 #[test]
-fn sparse_policy_queries_and_tail_inclusion_match_enumeration() {
+fn policy_queries_and_tail_inclusion_match_enumeration() {
     let alphabet = alphabet();
     let rules = rules();
-    let mut a = PolicyAnalyzer::new(Domains::infinite());
+    let mut a = PolicyAnalyzer::new(&[("x", Ty::Int), ("y", Ty::Int)], Domains::infinite()).unwrap();
     let ids: Vec<_> = rules.iter().map(|r| a.add_rule(r).unwrap()).collect();
     for (i, &id) in ids.iter().enumerate() {
         for (j, &by) in ids.iter().enumerate() {
@@ -131,9 +127,6 @@ fn sparse_policy_queries_and_tail_inclusion_match_enumeration() {
             violates(i, c, h) && !violates(j, c, h)
         });
     }
-    // The only way the headless rule can escape rule 0's coverage is an absent x.
-    let Inclusion::Counterexample(cex) = a.covered(ids[1], &[ids[0]]).unwrap() else {
-        panic!("missing absence witness")
-    };
-    assert!(cex.candidate.0.iter().all(|(f, _)| f != "x"));
+    // Every record carries x, so the binder of rule 0 matches every candidate of the headless rule.
+    assert_eq!(a.covered(ids[1], &[ids[0]]).unwrap(), Inclusion::Holds);
 }

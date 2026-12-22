@@ -603,14 +603,14 @@ proof fn lemma_points_event(d: DomainsView, known: KnownView, fs: Set<FieldView>
 {
     let od = ordered_domains(d,known,fs);
     let re = rename_record(order_collapse(d,known,fs,c), e);
-    assert forall|k: FieldView| #[trigger] junco_core::spec::questions::domain_at(od,k) is Some implies
+    assert forall|k: FieldView| #[trigger] od.contains_key(k) implies
         re.contains_key(k) && junco_core::spec::questions::in_domain(junco_core::spec::questions::domain_at(od,k), re[k]) by {
         if gets_points(d,fs,k) {
             assert(fs.contains(k));
-            assert(od.contains_key(k));
             lemma_collapse_points(known[k], c[k]->Int_0, e[k]->Int_0);
-        } else if od.contains_key(k) {
+        } else {
             assert(od[k] == junco_core::spec::questions::domain_at(d,k));
+            if !d.contains_key(k) { assert(fs.contains(k)); }
         }
     }
 }
@@ -765,9 +765,8 @@ proof fn lemma_ordered_event(d: DomainsView, known: KnownView, fs: Set<FieldView
     ensures event_in(d, e), event_ints(fs, e),
 {
     let o = ordered_domains(d, known, fs);
-    assert forall|k: FieldView| #[trigger] domain_at(d, k) is Some implies e.contains_key(k) && in_domain(domain_at(d, k), e[k]) by {
+    assert forall|k: FieldView| #[trigger] d.contains_key(k) implies e.contains_key(k) && in_domain(domain_at(d, k), e[k]) by {
         assert(o.contains_key(k));
-        assert(domain_at(o, k) is Some);
     }
     assert forall|k: FieldView| #[trigger] fs.contains(k) implies e.contains_key(k) && e[k] is Int by {
         assert(o.contains_key(k));

@@ -215,6 +215,7 @@ proof fn lemma_shadow(a: PolicyAnalyzer, s: PolicyAnalyzer, flags: Seq<bool>, fs
     }
     assert(d.dom() + fs =~= o.dom());
     assert(o.dom().subset_of(names));
+    assert(o.dom() =~= names);
     fields.map_values(|p: (FieldView, Option<Ty>)| p.0).lemma_cardinality_of_set();
     vstd::set_lib::lemma_len_subset(o.dom(), names);
     assert forall|i: int| 0 <= i < MAX_ARITY implies if i < fields.len() {
@@ -754,8 +755,7 @@ impl PolicyAnalyzer {
     {
         let ghost a = *self;
         let ghost fields = self.constants.registry.fields();
-        let mut constants = Constants::empty();
-        constants.registry = self.constants.registry.copy();
+        let mut constants = Constants::with_registry(self.constants.registry.copy());
         let mut k: usize = 0;
         while k < MAX_ARITY
             invariant k <= MAX_ARITY, analyzer_state_wf(a), *self == a, flags_of(a, flags@, fs),
@@ -1210,17 +1210,18 @@ impl PolicyAnalyzer {
             proof {
                 assert(stored_rule_wf(a.constants, a.universes, r));
                 assert(a.flats@[i as int] == r.flat@);
-                lemma_source_present(a.constants, r.flat@.source, r.numeric);
+                lemma_source_present(a.constants, r.flat@.source, r.lowered@);
                 assert forall|f: Component, v: Value| #[trigger] enc::source_constant(r.flat@.source, f, v) implies has_at(s.constants, f.0 as int, v@) by {
                     assert(has_at(a.constants, f.0 as int, v@));
                     assert(has_at(s0.constants, f.0 as int, v@));
                 }
             }
             let lowered = s.lower_stage(&self.flats[i], Ghost(r.original@));
-            let numeric = lowered?;
+            #[allow(unused_variables, reason = "read only by proofs")]
+            let (numeric, lowered0) = lowered?;
             proof {
                 lemma_no_growth(before.constants, s.constants, r.flat@.source);
-                assert(enc::topology(r.flat@.source, numeric));
+                assert(enc::topology(r.flat@.source, lowered0@));
             }
             let constraint = Constraint::head(&numeric.head, &s.universes);
             proof { if let Some(g) = &constraint { lemma_head_payload(s.constants, numeric.head@, *g); } }
@@ -1228,6 +1229,7 @@ impl PolicyAnalyzer {
             s.rules.push(StoredRule {
                 #[cfg(verus_keep_ghost)] original: Ghost(r.original@),
                 #[cfg(verus_keep_ghost)] flat: Ghost(r.flat@),
+                #[cfg(verus_keep_ghost)] lowered: lowered0,
                 numeric, constraint, mode: self.rules[i].mode,
             });
             proof {
@@ -1247,7 +1249,8 @@ impl PolicyAnalyzer {
                         assert forall|t: int| 0 <= t < p.tests@.len() implies (#[trigger] p.tests@[t] matches FlatTest::Gt { field, .. } ==>
                             field.0 < s.universes@.len() && s.universes[field.0 as int] is Some && ascending_at(s.constants, field.0 as int)) by {
                             if let FlatTest::Gt { field, .. } = p.tests@[t] {
-                                lemma_gt_source(r.flat@.source, p, t);
+                                lemma_gt_source(r.flat@.source, s.rules@[j].lowered@, t);
+                                assert(p.tests@[t] == total_test(s.rules@[j].lowered@.tests@[t]));
                                 let k = field.0 as int;
                                 assert(gt_field(a.flats@[j].source.tests@[t]) == Some(k));
                                 assert(flat_gt(a.flats@[j], a.flats@[j].source.tests@.len() as int, k));
@@ -1299,7 +1302,8 @@ proof fn lemma_unordered(a: PolicyAnalyzer, flags: Seq<bool>)
         let p = r.numeric;
         assert forall|t: int| 0 <= t < p.tests@.len() implies !(#[trigger] p.tests@[t] is Gt) by {
             if let FlatTest::Gt { field, .. } = p.tests@[t] {
-                lemma_gt_source(r.flat@.source, p, t);
+                lemma_gt_source(r.flat@.source, r.lowered@, t);
+                assert(p.tests@[t] == total_test(r.lowered@.tests@[t]));
                 let k = field.0 as int;
                 assert(gt_field(a.flats@[j].source.tests@[t]) == Some(k));
                 assert(fl::flat_test_within(r.flat@.source.tests@[t], r.original@.tail@, fields));
@@ -1325,7 +1329,7 @@ pub(crate) proof fn lemma_rules_known(a: PolicyAnalyzer, fs: Set<FieldView>, rul
         assert(stored_rule_wf(a.constants, a.universes, r));
         let row = rule_constants(rules[i])[j];
         assert(rule_constants(r.original@@).contains(row));
-        crate::verify::registration::lemma_stored_known(a.constants, r.original@, r.flat@, r.numeric, row.0, row.1);
+        crate::verify::registration::lemma_stored_known(a.constants, r.original@, r.flat@, r.lowered@, row.0, row.1);
     }
 }
 
