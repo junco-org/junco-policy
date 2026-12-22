@@ -117,7 +117,8 @@ calls the verified decision procedures and commits events itself.
 ## Differences from the paper
 
 1. Records have named, optional fields. A flat numeric event uses the store's coordinates and
-   reserves zero for absence. A source comparison against an absent field is false.
+   reserves zero for absence. A source comparison against an absent field is false. The analyzer
+   assumes, like the paper's tuples, that every declared field is present.
 2. Rule variables are named and scoped rather than positional.
 3. Value equality compares the concrete integer or string, including its type.
 4. Policies are sequences, and the monitor reports the first violated rule in source order.
@@ -186,16 +187,16 @@ count the client theorems only):
 
 | Configuration (`cargo verus verify --locked ...`) | Verified, errors |
 |---|---|
-| `-p history-syntax --no-default-features` | 80, 0 |
-| `-p history-syntax --features serde,std` | 80, 0 |
-| `-p junco-core --no-default-features` | 252, 0 |
-| `-p junco-core --features runtime,std,serde` | 342, 0 |
-| `-p history-store --no-default-features --features runtime` | 346, 0 |
-| `-p history-store --features runtime,std` | 346, 0 |
-| `-p history-semantics --no-default-features --features runtime` | 1634, 0 |
-| `-p history-semantics --features runtime,std,cache` | 1639, 0 |
+| `-p history-syntax --no-default-features` | 81, 0 |
+| `-p history-syntax --features serde,std` | 81, 0 |
+| `-p junco-core --no-default-features` | 289, 0 |
+| `-p junco-core --features runtime,std,serde` | 379, 0 |
+| `-p history-store --no-default-features --features runtime` | 374, 0 |
+| `-p history-store --features runtime,std` | 374, 0 |
+| `-p history-semantics --no-default-features --features runtime` | 1673, 0 |
+| `-p history-semantics --features runtime,std,cache` | 1678, 0 |
 | `-p history-semantics --features runtime,std,cache --test public_specs` | 19, 0 |
-| `-p history-semantics --features runtime,std,cache --test reviewer` | 9, 0 |
-| `-p history-analysis --no-default-features --features runtime` | 601, 0 |
-| `-p history-analysis --no-default-features --features runtime,std` | 601, 0 |
-| `-p history-analysis --no-default-features --features runtime,std --test reviewer` | 16, 0 |
+| `-p history-semantics --features runtime,std,cache --test reviewer` | 10, 0 |
+| `-p history-analysis --no-default-features --features runtime` | 684, 0 |
+| `-p history-analysis --no-default-features --features runtime,std` | 684, 0 |
+| `-p history-analysis --no-default-features --features runtime,std --test reviewer` | 19, 0 |
