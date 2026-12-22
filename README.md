@@ -177,8 +177,8 @@ policies:
 - the policy accepts none of a set of counter-examples, $\{c_1, \ldots, c_n\} \cap P = \emptyset$.
 
 On the 100 RegExLib inclusion problems of Stanford, Veanes and Bjørner (PLDI 2021), by per-case
-median, all 100 finish within 46 ms. Inclusion fails in 90 of them and the analyzer returns a
-counter-example in at most 45.5 ms; the 10 where inclusion holds finish in at most 6.79 ms.
+median, all 100 finish within 52 ms. Inclusion fails in 90 of them and the analyzer returns a
+counter-example in at most 51.6 ms; the 10 where inclusion holds finish in at most 6.71 ms.
 
 To reproduce:
 
