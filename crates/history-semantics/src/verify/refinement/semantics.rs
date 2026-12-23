@@ -292,14 +292,6 @@ pub proof fn lemma_test_rename(t: TestView, head: HeadView, c: RecordView, e: Re
     lemma_test_collapse(t,head,c,e,f,vals);
 }
 
-proof fn lang_rename(re: RegexView, head: HeadView, c: RecordView, w: Seq<RecordView>, rw: Seq<RecordView>, f: Renaming, vals: Values)
-    requires renaming_ok(f,vals,regex_occurrences(re)), values_in(c,vals), enc::pointwise(w,rw,relation(f,vals)),
-    ensures lang(re,head,c,w) == lang(re,head,rename_record(f,c),rw),
-{
-    lemma_renaming_collapse(f,vals,regex_occurrences(re),c);
-    lang_collapse(re,head,c,w,rw,f,vals);
-}
-
 pub proof fn lemma_violation_rename(rule: RuleView, c: RecordView, h: Seq<RecordView>, f: Renaming)
     requires renaming_ok(f,pair_values(c,h),rule_occurrences(rule)),
     ensures rule_violated_view(rule,c,h) == rule_violated_view(rule,rename_record(f,c),rename_history(f,h)),
@@ -434,17 +426,6 @@ proof fn lemma_region(ks: Set<ValueView>, x: i64)
     if has_above(ks,x) { lemma_above_exists(ks,x); }
 }
 
-/// An unknown image lies in its gap, within three of a known neighbour (or in `0..=2` with none known).
-proof fn lemma_collapse_range(ks: Set<ValueView>, r: i64, x: i64)
-    requires !kin(ks,x),
-    ensures lo(ks,x) <= collapse_int(ks,r,x) <= hi(ks,x),
-        has_below(ks,x) ==> below(ks,x) + 1 <= collapse_int(ks,r,x) <= below(ks,x) + 3,
-        !has_below(ks,x) && has_above(ks,x) ==> above(ks,x) - 3 <= collapse_int(ks,r,x) <= above(ks,x) - 1,
-        !has_below(ks,x) && !has_above(ks,x) ==> 0 <= collapse_int(ks,r,x) <= 2,
-{
-    lemma_region(ks,x);
-}
-
 /// A candidate value in the gap of `x` has the same gap.
 proof fn lemma_same_region(ks: Set<ValueView>, x: i64, r: i64)
     requires !kin(ks,x), lo(ks,x) <= r <= hi(ks,x),
@@ -494,7 +475,7 @@ proof fn lemma_collapse_int(ks: Set<ValueView>, r: i64, x: i64)
     let gr = collapse_int(ks,r,r);
     if !kin(ks,r) {
         lemma_region(ks,r);
-        lemma_collapse_range(ks,r,r);
+        lemma_region(ks, r);
     }
     if kin(ks,x) {
         if !kin(ks,r) {
@@ -502,7 +483,7 @@ proof fn lemma_collapse_int(ks: Set<ValueView>, r: i64, x: i64)
         }
     } else {
         lemma_region(ks,x);
-        lemma_collapse_range(ks,r,x);
+        lemma_region(ks, x);
         if kin(ks,r) {
             assert(kin(ks,r));
         } else if r < lo(ks,x) {
@@ -552,7 +533,7 @@ proof fn lemma_collapse_points(ks: Set<ValueView>, r: i64, x: i64)
         assert(ks.map(|v: ValueView| near(v)).contains(near(ValueView::Int(x))));
     } else {
         lemma_region(ks,x);
-        lemma_collapse_range(ks,r,x);
+        lemma_region(ks, x);
         if has_below(ks,x) {
             let l = below(ks,x);
             lemma_near(l, g);

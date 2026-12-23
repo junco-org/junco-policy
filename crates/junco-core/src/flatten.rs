@@ -695,7 +695,7 @@ pub fn flatten_rule_parts<R: FieldResolver, L: Limits>(
         proof! {
             assert(old_work =~= work@.push(task));
             assert(old_work.drop_last() =~= work@);
-            lemma_run_work_step(old_work, test_sources, regex_sources);
+            reveal_with_fuel(run_work, 1);
             if crate::spec::semantics::regex_scoped(rule.tail@, rule.head@) {
                 lemma_work_scoped_pop(old_work, rule.head@);
                 assert(work_scoped(work@, rule.head@));

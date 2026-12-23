@@ -43,7 +43,7 @@ pub(crate) proof fn lemma_same_profile_case(a: PolicyAnalyzer, g: Constraint,
                 assert((first_coding.theta[k] == 0) == !first.contains_key(name));
                 assert((second_coding.theta[k] == 0) == !second.contains_key(name));
             } else {
-                assert(views::search_exec::register_names(implementation::register_of(g@, l.component)).contains(l.value));
+                assert(crate::verify::register_codes(implementation::register_of(g@, l.component)).contains(l.value));
                 typed::lemma_value_is_code(a.constants, first_coding, first, h, l.component, l.value);
                 typed::lemma_value_is_code(a.constants, second_coding, second, h2, l.component, l.value);
                 let v = a.constants.values@[l.value as int - 1].1@;

@@ -214,14 +214,6 @@ pub(crate) open spec fn template_head(p: FlatPair<u64>) -> encoding::NHead {
     p.head@.map(|i:int,x: FlatHead<u64>| encoding::head_code(x))
 }
 
-proof fn lemma_operand_code(c: Constants, r: RecordView, n: EventView, field: Component, v: Value, id: u64)
-    requires constants_wf(c), row_covered(c,r,n), enc::encoded(constant_book(c),rec::value_equality(),field,v,id),
-    ensures field.0 < c.registry.fields().len(), ({ let k = c.registry.fields()[field.0 as int].0;
-        n[field.0 as int] == id <==> r.contains_key(k) && r[k] == v@ }),
-{
-    lemma_encoded_code(c,field,v,id);
-}
-
 proof fn lemma_head_at(c: Constants, src: FlatPair<Value>, p: FlatPair<u64>, k: int, row: (FieldView,PatternView), q: RecordView, theta: Subst)
     requires constants_wf(c), enc::lowering(src,p,constant_book(c),rec::value_equality()),
         fl::slot_for(src.head@,c.registry.fields(),k,row), row_covered(c,q,theta), k < src.head@.len(),
@@ -231,7 +223,7 @@ proof fn lemma_head_at(c: Constants, src: FlatPair<Value>, p: FlatPair<u64>, k: 
     assert(enc::head_encoded(src.head@[k],p.head@[k],enc::field_at(k),constant_book(c),rec::value_equality()));
     assert(theta[k] != 0 && q.contains_key(c.registry.fields()[k].0));
     if let (FlatHead::Constant(v),FlatHead::Constant(id)) = (src.head@[k],p.head@[k]) {
-        lemma_operand_code(c,q,theta,enc::field_at(k),v,id);
+        lemma_encoded_code(c, enc::field_at(k), v, id);
     }
 }
 
@@ -269,7 +261,7 @@ proof fn lemma_atom(c: Constants, head: HeadView, atom: AtomView, src: FlatPair<
     reveal_with_fuel(numeric::source_test,1);
     assert(enc::test_encoded(src.tests@[id as int],p.tests@[id as int],constant_book(c),rec::value_equality()));
     match (t,p.tests@[id as int]) {
-        (FlatTerm::Constant(v),FlatTest::Atom {term: FlatTerm::Constant(code),..}) => lemma_operand_code(c,r,n,field,v,code),
+        (FlatTerm::Constant(v),FlatTest::Atom {term: FlatTerm::Constant(code),..}) => lemma_encoded_code(c, field, v, code),
         (FlatTerm::Variable(_),_) => {
             junco_core::verify::dsl::lemma_head_pattern_lookup(head,atom.field);
             assert(q.contains_key(atom.field));
@@ -466,10 +458,6 @@ pub(crate) open spec fn numeric_fresh(c: Constants) -> spec_fn(nat) -> nat {
     |n: nat| c.values@.len() + n + 1
 }
 
-pub(crate) proof fn lemma_numeric_fresh(c: Constants)
-    ensures imp::fresh_codes_ok(numeric_fresh(c),slots::known_codes(c)),
-{ slots::lemma_known_codes(c); }
-
 proof fn lemma_slot_row(a: PolicyAnalyzer, cex: ask::CexView, row: Seq<imp::SlotView>, f: ask::FreshChoice)
     requires analyzer_state_wf(a), slots::slot_wf(a.constants,row), ask::admissible(a@.domains,a@.known,cex,f),
         slots::components_of_slots(a.constants,row) == cex.candidate || cex.history.contains(slots::components_of_slots(a.constants,row)),
@@ -526,7 +514,7 @@ pub(crate) proof fn lemma_slot_embedding(a: PolicyAnalyzer, cand: Seq<imp::SlotV
     let q = ask::event_of(ce.candidate,f); let h = ask::history_of(ce,f);
     let theta = imp::slots_event(cand,numeric_fresh(c));
     let w = hist.map(|i:int,s:Seq<imp::SlotView>| imp::slots_event(s,numeric_fresh(c)));
-    lemma_numeric_fresh(c);
+    slots::lemma_known_codes(c);
     lemma_slot_row(a,ce,cand,f);
     slots::lemma_components_of_slots(c,cand);
     assert forall|k:int| 0 <= k < theta.len() implies #[trigger] theta[k] <= u64::MAX by {

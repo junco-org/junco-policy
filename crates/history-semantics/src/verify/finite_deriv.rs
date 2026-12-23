@@ -144,10 +144,6 @@ pub proof fn lemma_results_push(g: model::Graph, root: nat, results: Seq<Transit
     }
 }
 
-pub proof fn lemma_results_empty(g: model::Graph, root: nat)
-    ensures results_bound(g, root, Seq::empty()),
-{ reveal(results_bound); }
-
 // ===== constants and tests =====
 
 pub proof fn lemma_dbound_const(g: model::Graph, root: nat, out: nat)

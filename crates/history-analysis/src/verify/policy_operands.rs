@@ -73,7 +73,7 @@ pub(crate) proof fn lemma_known_split_case_codes(a: PolicyAnalyzer, g: Constrain
 {
     policy_firing::lemma_split_case_codes(g, operands, a.universes, case);
     assert forall|field: Component, v: nat| field.0 < case.len()
-        && #[trigger] search_exec::register_names(implementation::register_of(case, field)).contains(v)
+        && #[trigger] crate::verify::register_codes(implementation::register_of(case, field)).contains(v)
         implies reconstruction::code_field(a.constants, field, v) by {
         let i = field.0 as int;
         assert(implementation::register_of(case, field) == case[i]);
@@ -87,7 +87,7 @@ pub(crate) proof fn lemma_known_split_case_codes(a: PolicyAnalyzer, g: Constrain
             || match domain_view(a.universes[i]) { Some(values) => values.contains(v), None => false });
         if register_codes(g@[i]).contains(v) {
             assert(verdict::constraint_codes_wf(a.constants, g@));
-            assert(search_exec::register_names(implementation::register_of(g@, field)).contains(v)) by {
+            assert(crate::verify::register_codes(implementation::register_of(g@, field)).contains(v)) by {
                 match g@[i] { implementation::RegisterView::Equals(_) => {}, implementation::RegisterView::Differs(_) => {} }
             }
         } else if codes(operands.constants[i].view()).contains(v) {

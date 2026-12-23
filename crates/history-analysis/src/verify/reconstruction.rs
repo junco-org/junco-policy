@@ -79,15 +79,6 @@ pub(crate) open spec fn letter_coherent(final_constraint: implementation::Constr
         ==> implementation::letter_register(letter, c) == implementation::ClassView::Register
 }
 
-/// Coherence on fewer atoms.
-pub(crate) proof fn lemma_letter_coherent_restrict(final_constraint: implementation::ConstraintView,
-    letter: implementation::LetterView, a: Set<model::Primitive>, b: Set<model::Primitive>)
-    requires letter_coherent(final_constraint, letter, a), b.subset_of(a),
-    ensures letter_coherent(final_constraint, letter, b),
-{
-    assert forall|p: model::Primitive| #[trigger] b.contains(p) implies a.contains(p) by {}
-}
-
 pub(crate) open spec fn letter_codes_ok(constants: Constants,
     domains: encoding::NDomains, letter: implementation::LetterView,
     atoms: Set<model::Primitive>) -> bool
@@ -185,14 +176,6 @@ pub(crate) open spec fn cex_of_slots(constants: Constants,
     analyzer::CexView { candidate: components_of_slots(constants, candidate),
         history: history.map(|i: int, slots: Seq<implementation::SlotView>|
             components_of_slots(constants, slots)) }
-}
-
-pub(crate) open spec fn used_at(candidate: Seq<implementation::SlotView>,
-    history: Seq<Seq<implementation::SlotView>>, field: int) -> ISet<nat>
-{
-    ISet::new(|n: nat| candidate[field] == implementation::SlotView::Fresh(n)
-        || exists|i: int| 0 <= i < history.len()
-            && #[trigger] history[i][field] == implementation::SlotView::Fresh(n))
 }
 
 pub(crate) open spec fn known_codes(constants: Constants) -> Set<nat> {
@@ -548,13 +531,6 @@ pub(crate) proof fn lemma_register_known(constants: Constants, field: Component,
     }
 }
 
-pub(crate) proof fn lemma_field_views(constraint: Constraint, universes: Universes, field: usize)
-    requires field < constraint.0@.len(), field < universes@.len(), field < history_syntax::MAX_ARITY,
-    ensures implementation::register_of(constraint@, component_at(field)) == constraint.0[field as int]@,
-        encoding::n_domain(ndomains(universes), component_at(field)) == domain_view(universes[field as int]),
-        component_index(component_at(field)) == field,
-{}
-
 pub(crate) proof fn lemma_input_field(constants: Constants, universes: Universes,
     constraint: Constraint, letters: Seq<Letter>, alphabets: Seq<Set<model::Primitive>>, field: usize)
     requires reconstruction_input(constants, universes, constraint, letters, alphabets), field < (history_syntax::MAX_ARITY as nat),
@@ -562,7 +538,6 @@ pub(crate) proof fn lemma_input_field(constants: Constants, universes: Universes
         super::register_possible(constraint.0[field as int], universes[field as int]),
         encoding::n_domain(ndomains(universes), component_at(field)) == domain_view(universes[field as int]),
 {
-    lemma_field_views(constraint, universes, field);
     super::lemma_constraint_possible(constraint, universes);
     assert(register_codes_ok(constants, component_at(field),
         implementation::register_of(constraint@, component_at(field))));

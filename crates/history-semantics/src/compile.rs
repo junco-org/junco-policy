@@ -299,7 +299,7 @@ impl CompiledPair {
                 world,
             };
             proof_decl! { let ghost restoration = kernel.restoration(); }
-            proof! { crate::verify::finite_compile::lemma_compiled_empty(kernel.graph()); assert(tests@ =~= Seq::<TestId>::empty()); }
+            proof! { reveal(crate::verify::finite_compile::compiled_nf); assert(tests@ =~= Seq::<TestId>::empty()); }
             let mut index = 0;
             #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant index <= template.tests@.len(), tests@.len() == index,
@@ -588,7 +588,7 @@ impl CompiledPair {
                     }
                     match regex {
                         FlatRegex::Empty | FlatRegex::All | FlatRegex::Epsilon => {
-                            crate::verify::finite_compile::lemma_regex_const_nf(kernel.graph(), id@);
+                            norm::regex_constants(kernel.graph());
                         }
                         FlatRegex::Test(test) => {
                             crate::verify::finite_compile::lemma_from_test_nf(before, kernel.graph(), tests@, regexes@, *test as int, id@);
@@ -844,26 +844,6 @@ pub mod verify {
             | FlatTest::Gt { field: f, term: FlatTerm::Absent, .. } => f == field && value == 0,
             _ => false,
         });
-    }
-
-    pub proof fn lemma_source_codes_bounded(template: FlatPair<u64>, field: Component, bound: nat)
-        requires forall|i: int| #![trigger template.tests@[i]] 0 <= i < template.tests@.len() ==> match template.tests@[i] {
-            FlatTest::Atom { field: f, term: FlatTerm::Constant(v), .. }
-            | FlatTest::Gt { field: f, term: FlatTerm::Constant(v), .. } => f != field || v as nat <= bound,
-            _ => true,
-        },
-        ensures forall|value: nat| source_codes(template, field).contains(value) ==> value <= bound,
-    {
-        assert forall|value: nat| source_codes(template, field).contains(value) implies value <= bound by {
-            lemma_source_code_member(template, field, value);
-            let i = choose|i: int| #![trigger template.tests@[i]] 0 <= i < template.tests@.len() && match template.tests@[i] {
-                FlatTest::Atom { field: f, term: FlatTerm::Constant(v), .. }
-                | FlatTest::Gt { field: f, term: FlatTerm::Constant(v), .. } => f == field && v as nat == value,
-                FlatTest::Atom { field: f, term: FlatTerm::Absent, .. }
-                | FlatTest::Gt { field: f, term: FlatTerm::Absent, .. } => f == field && value == 0,
-                _ => false,
-            };
-        }
     }
 
     pub proof fn lemma_source_primitive_prefix(template: FlatPair<u64>, n: nat, p: model::Primitive)

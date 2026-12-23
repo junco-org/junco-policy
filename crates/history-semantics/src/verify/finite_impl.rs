@@ -84,10 +84,6 @@ pub open spec fn r_ops(r: R) -> Set<R> {
     match r { Regex::Union(cs) => cs.to_set(), Regex::Intersect(cs) => cs.to_set(), _ => Set::empty() }
 }
 
-pub open spec fn r_body(r: R) -> R {
-    match r { Regex::Star(b) => *b, Regex::Not(b) => *b, _ => Regex::Empty }
-}
-
 pub open spec fn r_elems(r: R) -> Seq<R> {
     match r { Regex::Concat(cs) => cs, _ => seq![] }
 }
@@ -146,7 +142,7 @@ pub open spec fn pre() -> Model<R> {
         state: |x: R| regex_nf(x),
         kind: |x: R| r_kind(x),
         ops: |x: R| r_ops(x),
-        body: |x: R| r_body(x),
+        body: |x: R| (match x { Regex::Star(b) => *b, Regex::Not(b) => *b, _ => Regex::Empty }),
         elems: |x: R| r_elems(x),
         size: |x: R| r_size(x),
         empty: Regex::Empty,
@@ -238,10 +234,6 @@ pub open spec fn seqs_over<A>(d: Set<A>, n: nat) -> ISet<Seq<A>> {
     ISet::new(|s: Seq<A>| s.len() <= n && forall|i: int| 0 <= i < s.len() ==> d.contains(#[trigger] s[i]))
 }
 
-pub open spec fn pusher<A>(base: ISet<Seq<A>>) -> spec_fn(A) -> ISet<Seq<A>> {
-    |x: A| base.map(|s: Seq<A>| s.push(x))
-}
-
 pub proof fn lemma_seqs_over_finite<A>(d: Set<A>, n: nat)
     ensures seqs_over(d, n).finite(),
     decreases n,
@@ -256,7 +248,7 @@ pub proof fn lemma_seqs_over_finite<A>(d: Set<A>, n: nat)
     } else {
         let base = seqs_over(d, (n - 1) as nat);
         lemma_seqs_over_finite(d, (n - 1) as nat);
-        let mk = pusher(base);
+        let mk = |x: A| base.map(|s: Seq<A>| s.push(x));
         assert forall|x: A| d.contains(x) implies #[trigger] mk(x).finite() by {
             base.lemma_map_finite(|s: Seq<A>| s.push(x));
         }
@@ -686,17 +678,14 @@ pub proof fn lemma_built_mono(m1: Model<R>, m2: Model<R>, inter: bool, b1: spec_
     }
 }
 
-/// Two models with the same states and constructors.
-pub open spec fn core_same(m1: Model<R>, m2: Model<R>) -> bool {
-    &&& m1.state == m2.state && m1.kind == m2.kind && m1.ops == m2.ops && m1.body == m2.body
-    &&& m1.elems == m2.elems && m1.size == m2.size
-    &&& m1.empty == m2.empty && m1.epsilon == m2.epsilon && m1.universal == m2.universal
-    &&& m1.nset == m2.nset && m1.nnot == m2.nnot && m1.ncat == m2.ncat && m1.combo == m2.combo
-}
-
 /// The shapes are monotone in the literal and product relations.
 pub proof fn lemma_shapes_mono_m(m1: Model<R>, m2: Model<R>, a: R, v: R)
-    requires core_same(m1, m2),
+    requires ({
+        &&& m1.state == m2.state && m1.kind == m2.kind && m1.ops == m2.ops && m1.body == m2.body
+        &&& m1.elems == m2.elems && m1.size == m2.size
+        &&& m1.empty == m2.empty && m1.epsilon == m2.epsilon && m1.universal == m2.universal
+        &&& m1.nset == m2.nset && m1.nnot == m2.nnot && m1.ncat == m2.ncat && m1.combo == m2.combo
+    }),
         forall|x: R, y: R| #[trigger] (m1.lit)(x, y) ==> (m2.lit)(x, y),
         forall|x: R, y: R| #[trigger] (m1.prod)(x, y) ==> (m2.prod)(x, y),
     ensures

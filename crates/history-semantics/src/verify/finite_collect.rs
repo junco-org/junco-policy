@@ -16,10 +16,6 @@ verus! {
 
 broadcast use junco_core::kernel::verify::group_kernel_views;
 
-pub open spec fn tids(ids: Seq<TransitionId>) -> Seq<nat> {
-    model::transition_ids(ids)
-}
-
 /// A flattened (non-constant) element: not a set of the connective's kind, and not a leaf of an
 /// intersection (those are merged).
 pub open spec fn flat_ok(g: model::Graph, inter: bool, x: nat) -> bool {
@@ -45,11 +41,11 @@ pub open spec fn collect_members(g: model::Graph, orig: Seq<nat>, inter: bool,
 }
 
 pub proof fn lemma_members_start(g: model::Graph, pending: Seq<TransitionId>, inter: bool)
-    ensures collect_members(g, tids(pending), inter, pending, Seq::empty(), Seq::empty()),
+    ensures collect_members(g, model::transition_ids(pending), inter, pending, Seq::empty(), Seq::empty()),
 {
-    assert forall|k: int| 0 <= k < pending.len() implies #[trigger] piece_of(g, tids(pending), inter, pending[k]@) by {
-        assert(tids(pending)[k] == pending[k]@);
-        assert(tpiece(g, tids(pending)[k], inter, pending[k]@));
+    assert forall|k: int| 0 <= k < pending.len() implies #[trigger] piece_of(g, model::transition_ids(pending), inter, pending[k]@) by {
+        assert(model::transition_ids(pending)[k] == pending[k]@);
+        assert(tpiece(g, model::transition_ids(pending)[k], inter, pending[k]@));
     }
 }
 
@@ -70,7 +66,7 @@ pub proof fn lemma_members_expand(g: model::Graph, orig: Seq<nat>, inter: bool,
     requires model::graph_wf(g), model::bounded(orig, g.transitions.len()), id@ < g.transitions.len(),
         collect_members(g, orig, inter, prefix, flat, constants), piece_of(g, orig, inter, id@),
         g.transitions[id@ as int] == (if inter { model::TransitionNode::Intersect(cs) } else { model::TransitionNode::Union(cs) }),
-        tids(children) == cs,
+        model::transition_ids(children) == cs,
     ensures collect_members(g, orig, inter, prefix + children, flat, constants),
 {
     let i = choose|i: int| #![trigger orig[i]] 0 <= i < orig.len() && tpiece(g, orig[i], inter, id@);
@@ -80,7 +76,7 @@ pub proof fn lemma_members_expand(g: model::Graph, orig: Seq<nat>, inter: bool,
         } else {
             let j = k - prefix.len();
             assert((prefix + children)[k] == children[j]);
-            assert(tids(children)[j] == children[j]@);
+            assert(model::transition_ids(children)[j] == children[j]@);
             lemma_tpiece_child(g, orig[i], inter, id@, cs, j);
         }
     }

@@ -987,7 +987,7 @@ impl CompiledPair {
                         assert((minterm & next) == next) by(bit_vector) requires next == mask & minterm;
                         assert forall|w: u64| w <= minterm && (w & next) != next
                             implies #[trigger] guard_class_covered(self.store.graph(), atoms@, residual, transition, w) by {
-                            lemma_mask_shrink(w, mask, minterm);
+                            assert((w & (mask & minterm)) != (mask & minterm) ==> (w & mask) != mask) by(bit_vector);
                             assert(mask != 0) by(bit_vector) requires next == mask & minterm, next != 0;
                         }
                     }
@@ -1137,7 +1137,7 @@ impl CompiledPair {
                                 model::lift_test(g, atoms@[i]@), event@));
                         assert(guard_blocks(g, self.caches.atoms@[guard.transition@ as int].unwrap()@, guard.mask,
                             bindings@, event@));
-                        lemma_guard_hit(*self, residual, guard, bindings@, *event);
+                        assert(guard_wf(self.store.graph(), self.caches.atoms@, residual@ as int, guard));
                     }
                     hit = true;
                     break;
@@ -1807,7 +1807,7 @@ impl CompiledPair {
                     proof! {
                         model::lemma_graph_test_wf(base, id@);
                         if base.tests[id@ as int] is And || base.tests[id@ as int] is Or {
-                            lemma_test_walk_start(base, id);
+                            assert(test_edges(base, id@).skip(0) =~= test_edges(base, id@));
                         }
                     }
                     match store.test(id)? {
@@ -2453,13 +2453,6 @@ pub(crate) mod verify {
             }
         }
 
-        pub(super) proof fn lemma_test_walk_start(g: model::Graph, id: TestId)
-            requires id@ < g.tests.len(), g.tests[id@ as int] is And || g.tests[id@ as int] is Or,
-            ensures walk_task_work(g, Walk::Test(id)) == 1 + walk_task_work(g, Walk::TestChildren(id, 0)),
-        {
-            assert(test_edges(g, id@).skip(0) =~= test_edges(g, id@));
-        }
-
         /// A live continuation pops `1 + child + rest` and pushes `child` and `rest`.
         pub(super) proof fn lemma_transition_children_walk(g: model::Graph, id: TransitionId, index: usize, child: TransitionId, next: usize)
             requires model::graph_wf(g), id@ < g.transitions.len(), index < transition_edges(g, id@).len(),
@@ -2745,13 +2738,6 @@ pub(crate) mod verify {
 
     /// Both classification passes may inspect every distinct primitive of the root.
     pub open(crate) spec fn event_cost(pair: CompiledPair) -> nat { 2 * root_primitives(pair).len() }
-
-    pub(crate) proof fn lemma_root_bounded(pair: CompiledPair)
-        requires pair_wf(pair),
-        ensures bounded(pair, pair.root),
-    {
-        reveal(residual_bounded);
-    }
 
     pub(crate) proof fn lemma_bounded_frame(before: CompiledPair, after: CompiledPair, q: RegexId)
         requires pair_wf(before), pair_frame(before, after), q@ < before.store.graph().regexes.len(),
@@ -3160,22 +3146,6 @@ pub(crate) mod verify {
             == model::test_holds(theta, model::lift_test(g, atoms[k]@), event) by {}
     }
 
-    pub(super) proof fn lemma_mask_shrink(w: u64, old_mask: u64, m: u64)
-        ensures (w & (old_mask & m)) != (old_mask & m) ==> (w & old_mask) != old_mask,
-    {
-        assert((w & (old_mask & m)) != (old_mask & m) ==> (w & old_mask) != old_mask) by(bit_vector);
-    }
-
-
-    pub(super) proof fn lemma_guard_hit(pair: CompiledPair, residual: RegexId, guard: Guard, bindings: Subst, event: Event)
-        requires pair_wf(pair), has_guard(pair, residual), pair.caches.guards@[residual@ as int] == Some(guard), guard.mask != 0,
-            language::event_wf(bindings, bindings.len()),
-            guard_blocks(pair.store.graph(), pair.caches.atoms@[guard.transition@ as int].unwrap()@, guard.mask,
-                bindings, event@),
-        ensures instantiation_result(pair, guard.transition, bindings, event, residual),
-    {
-        assert(guard_wf(pair.store.graph(), pair.caches.atoms@, residual@ as int, guard));
-    }
 
 
 

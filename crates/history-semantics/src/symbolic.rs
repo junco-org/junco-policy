@@ -17,6 +17,8 @@ use crate::verify::finite_deriv as fder;
 #[cfg(verus_keep_ghost)]
 use crate::verify::finite_interp as fint;
 #[cfg(verus_keep_ghost)]
+use crate::verify::finite_link::lifts;
+#[cfg(verus_keep_ghost)]
 use crate::verify::finite_trans as ftr;
 #[cfg(verus_keep_ghost)]
 use crate::verify::history_algebra as algebra;
@@ -377,7 +379,7 @@ impl DerivativeFactors {
         hide(model::unique_nodes);
         hide(model::tables_wf);
         proof_decl! { let ghost entry = store.graph(); }
-        proof! { derivative_frame(store.graph()); fder::lemma_results_empty(store.graph(), self.root@); }
+        proof! { derivative_frame(store.graph()); reveal(fder::results_bound); }
         proof! { derivative_dependency_frame(entry, self.root); }
         let mut results = WorkVec::new();
         let mut prefix = if self.concat { self.children(store)? } else { WorkVec::new() };
@@ -442,7 +444,7 @@ impl DerivativeFactors {
             model::lemma_lift_regex_stable(before_collect, store.graph(), self.root@);
             norm::lemma_guard_task_stable(before_collect, store.graph(),
                 norm::ActionShape::Fold(model::transition_ids(results.view()), 0));
-            norm::lemma_guard_subset(store.graph(), out@, regex_primitives(model::lift_regex(store.graph(), self.root@)));
+            reveal(norm::guard_vocab);
         }
         Ok(out)
     }
@@ -691,7 +693,6 @@ fn grow_derivative_cache<G: KernelStore>(
         cache.resize(required, None);
     }
     proof {
-        derivative_cache_prefix_facts(before, cache@);
         reveal(derivative_cache_wf);
         assert forall|i: int| 0 <= i < cache@.len() implies match #[trigger] cache@[i] {
             Some(out) => derivative_correct(store.graph(), i as nat, out) && fder::dbound(store.graph(), i as nat, out@)
@@ -1634,8 +1635,8 @@ fn interpret_not<G: KernelStore>(
             ==> interp_tasks_covered(final(store).graph(), final(tasks).view(), atoms),
         result is Ok ==> forall|theta: Subst, event: EventView| language::event_wf(theta, theta.len())
             ==> interp_results_equiv(model::gsem(theta),
-                interp_run(old(store).graph(), old(tasks).view().push((root, finish)), lifted_values(old(store).graph(), old(values).view()), theta, event),
-                interp_run(final(store).graph(), final(tasks).view(), lifted_values(final(store).graph(), final(values).view()), theta, event)),
+                interp_run(old(store).graph(), old(tasks).view().push((root, finish)), lifts(old(store).graph(), old(values).view()), theta, event),
+                interp_run(final(store).graph(), final(tasks).view(), lifts(final(store).graph(), final(values).view()), theta, event)),
         result is Ok ==> (fint::ipre(old(store).graph(), old(tasks).view().push((root, finish)), old(values).view())
             ==> fint::istep(final(store).graph(), old(tasks).view().push((root, finish)), final(tasks).view(), old(values).view(), final(values).view())),
 {
@@ -1662,14 +1663,14 @@ fn interpret_not<G: KernelStore>(
             store.graph().transitions.lemma_prefix_index_eq(before.transitions);
             assert forall|theta: Subst, event: EventView| language::event_wf(theta, theta.len()) implies
                 interp_results_equiv(model::gsem(theta),
-                    interp_run(store.graph(), pending.push((root, finish)), lifted_values(store.graph(), prior), theta, event),
-                    interp_run(store.graph(), tasks.view(), lifted_values(store.graph(), values.view()), theta, event)) by {
+                    interp_run(store.graph(), pending.push((root, finish)), lifts(store.graph(), prior), theta, event),
+                    interp_run(store.graph(), tasks.view(), lifts(store.graph(), values.view()), theta, event)) by {
                 assert forall|word: Seq<EventView>| language::numeric_lang(model::gsem(theta), language::Regex::Not(Box::new(model::lift_regex(store.graph(), value@))), word)
                     == model::regex_lang(store.graph(), theta, values.view().last()@, word) by {
                     norm::regex_language_unfold(model::gsem(theta), language::Regex::Not(Box::new(model::lift_regex(store.graph(), value@))), word);
                 }
-                assert(lifted_values(store.graph(), values.view()) =~= lifted_values(store.graph(), prior).drop_last().push(model::lift_regex(store.graph(), values.view().last()@)));
-                interp_value_reduction(store.graph(), root, finish, pending, lifted_values(store.graph(), prior), lifted_values(store.graph(), values.view()), theta, event);
+                assert(lifts(store.graph(), values.view()) =~= lifts(store.graph(), prior).drop_last().push(model::lift_regex(store.graph(), values.view().last()@)));
+                interp_value_reduction(store.graph(), root, finish, pending, lifts(store.graph(), prior), lifts(store.graph(), values.view()), theta, event);
             }
             assert(before.transitions[root@ as int] == store.graph().transitions[root@ as int]);
             if fint::ipre(before, pending.push((root, finish)), prior) {
@@ -1682,9 +1683,9 @@ fn interpret_not<G: KernelStore>(
         proof {
             interp_stack_task(store.graph(), pending.push((root, true)), (inner, false), prior.len());
             interp_stack_task(store.graph(), pending, (root, true), prior.len() + 1);
-            assert forall|theta: Subst, event: EventView| interp_run(store.graph(), pending.push((root, finish)), lifted_values(store.graph(), prior), theta, event)
-                == interp_run(store.graph(), tasks.view(), lifted_values(store.graph(), values.view()), theta, event) by {
-                interp_expand_unary(store.graph(), root, inner, pending, lifted_values(store.graph(), prior), theta, event);
+            assert forall|theta: Subst, event: EventView| interp_run(store.graph(), pending.push((root, finish)), lifts(store.graph(), prior), theta, event)
+                == interp_run(store.graph(), tasks.view(), lifts(store.graph(), values.view()), theta, event) by {
+                interp_expand_unary(store.graph(), root, inner, pending, lifts(store.graph(), prior), theta, event);
             }
             interp_lemma_work_unary(store.graph(), root, pending, inner);
             assert(before.transitions[root@ as int] == store.graph().transitions[root@ as int]);
@@ -1712,8 +1713,8 @@ fn interpret_not<G: KernelStore>(
         }
         assert forall|theta: Subst, event: EventView| language::event_wf(theta, theta.len()) implies
             interp_results_equiv(model::gsem(theta),
-                interp_run(before, pending.push((root, finish)), lifted_values(before, prior), theta, event),
-                interp_run(store.graph(), tasks.view(), lifted_values(store.graph(), values.view()), theta, event)) by {
+                interp_run(before, pending.push((root, finish)), lifts(before, prior), theta, event),
+                interp_run(store.graph(), tasks.view(), lifts(store.graph(), values.view()), theta, event)) by {
             interp_same_configuration_extends(before, store.graph(), pending.push((root, finish)), prior, theta, event);
         }
     }
@@ -1756,8 +1757,8 @@ pub(crate) trait TransitionInterpret: Sized {
             interp_tasks_wf(final(store).graph(), final(tasks).view()), norm::regex_ids_valid(final(store).graph(), final(values).view()),
             result.is_ok() ==> forall|theta: Subst, event: EventView| language::event_wf(theta, theta.len()) ==>
                 interp_results_equiv(model::gsem(theta),
-                    interp_run(old(store).graph(), old(tasks).view().push((id, finish)), lifted_values(old(store).graph(), old(values).view()), theta, event),
-                    interp_run(final(store).graph(), final(tasks).view(), lifted_values(final(store).graph(), final(values).view()), theta, event)),
+                    interp_run(old(store).graph(), old(tasks).view().push((id, finish)), lifts(old(store).graph(), old(values).view()), theta, event),
+                    interp_run(final(store).graph(), final(tasks).view(), lifts(final(store).graph(), final(values).view()), theta, event)),
             result.is_ok() ==> final(tasks).view() == old(tasks).view()
                 || (interp_tasks_wf(old(store).graph(), final(tasks).view())
                     && interp_work(old(store).graph(), final(tasks).view())
@@ -1784,42 +1785,45 @@ pub(crate) trait TransitionInterpret: Sized {
                 interp_stack_task(store.graph(), old(tasks).view(), (id, true), old(values).view().len());
                 assert(values.view().len() == old(values).view().len() - count + 1);
                 assert forall|theta: Subst| language::event_wf(theta, theta.len()) implies
-                    regex_stack_equiv(model::gsem(theta), lifted_values(store.graph(), values.view()),
-                        lifted_values(store.graph(), old(values).view().take(old(values).view().len() - count)).push(
-                            regex_fold(lifted_values(store.graph(), old(values).view().skip(old(values).view().len() - count)), intersect))) by {
+                    regex_stack_equiv(model::gsem(theta), lifts(store.graph(), values.view()),
+                        lifts(store.graph(), old(values).view().take(old(values).view().len() - count)).push(
+                            regex_fold(lifts(store.graph(), old(values).view().skip(old(values).view().len() - count)), intersect))) by {
                     assert forall|word: Seq<EventView>| model::regex_lang(store.graph(), theta, out@, word)
-                        == language::numeric_lang(model::gsem(theta), regex_fold(lifted_values(store.graph(), selected), intersect), word) by {
+                        == language::numeric_lang(model::gsem(theta), regex_fold(lifts(store.graph(), selected), intersect), word) by {
                         regex_fold_ids(store.graph(), selected, intersect, theta, word);
                     }
-                    assert(lifted_values(store.graph(), values.view())
-                        =~= lifted_values(store.graph(), old(values).view().take(start as int)).push(model::lift_regex(store.graph(), out@)));
+                    assert(lifts(store.graph(), values.view())
+                        =~= lifts(store.graph(), old(values).view().take(start as int)).push(model::lift_regex(store.graph(), out@)));
                     assert(selected =~= old(values).view().skip(start as int));
                     assert forall|i: int, word: Seq<EventView>| 0 <= i < values.view().len() implies
-                        language::numeric_lang(model::gsem(theta), lifted_values(store.graph(), values.view())[i], word)
-                            == language::numeric_lang(model::gsem(theta), lifted_values(store.graph(), old(values).view().take(start as int)).push(
-                                regex_fold(lifted_values(store.graph(), selected), intersect))[i], word) by {
+                        language::numeric_lang(model::gsem(theta), lifts(store.graph(), values.view())[i], word)
+                            == language::numeric_lang(model::gsem(theta), lifts(store.graph(), old(values).view().take(start as int)).push(
+                                regex_fold(lifts(store.graph(), selected), intersect))[i], word) by {
                         if i == start {
                             assert(model::regex_lang(store.graph(), theta, out@, word)
-                                == language::numeric_lang(model::gsem(theta), regex_fold(lifted_values(store.graph(), selected), intersect), word));
+                                == language::numeric_lang(model::gsem(theta), regex_fold(lifts(store.graph(), selected), intersect), word));
                         }
                     }
                 }
-                assert(interp_set_result(store.graph(), old(values).view(), values.view(), count as nat, intersect));
+                assert(count <= old(values).view().len() && forall|theta: Subst| language::event_wf(theta, theta.len()) ==>
+                    regex_stack_equiv(model::gsem(theta), lifts(store.graph(), values.view()),
+                        lifts(store.graph(), old(values).view().take(old(values).view().len() - count)).push(
+                            regex_fold(lifts(store.graph(), old(values).view().skip(old(values).view().len() - count)), intersect))));
                 assert forall|theta: Subst, event: EventView| language::event_wf(theta, theta.len()) implies
                     interp_results_equiv(model::gsem(theta),
-                        interp_run(before, old(tasks).view().push((id, finish)), lifted_values(before, old(values).view()), theta, event),
-                        interp_run(store.graph(), tasks.view(), lifted_values(store.graph(), values.view()), theta, event)) by {
+                        interp_run(before, old(tasks).view().push((id, finish)), lifts(before, old(values).view()), theta, event),
+                        interp_run(store.graph(), tasks.view(), lifts(store.graph(), values.view()), theta, event)) by {
                     let pending = old(tasks).view().push((id, finish));
                     interp_same_configuration_extends(before, store.graph(), pending, old(values).view(), theta, event);
                     assert(pending.drop_last() =~= old(tasks).view());
-                    interp_run_unfold(store.graph(), pending, lifted_values(store.graph(), old(values).view()), theta, event);
-                    let reduced = lifted_values(store.graph(), old(values).view()).take(old(values).view().len() - count).push(
-                        regex_fold(lifted_values(store.graph(), old(values).view()).skip(old(values).view().len() - count), intersect));
-                    assert(lifted_values(store.graph(), old(values).view().take(old(values).view().len() - count))
-                        =~= lifted_values(store.graph(), old(values).view()).take(old(values).view().len() - count));
-                    assert(lifted_values(store.graph(), old(values).view().skip(old(values).view().len() - count))
-                        =~= lifted_values(store.graph(), old(values).view()).skip(old(values).view().len() - count));
-                    interp_run_congruent(store.graph(), tasks.view(), reduced, lifted_values(store.graph(), values.view()), theta, event);
+                    interp_run_unfold(store.graph(), pending, lifts(store.graph(), old(values).view()), theta, event);
+                    let reduced = lifts(store.graph(), old(values).view()).take(old(values).view().len() - count).push(
+                        regex_fold(lifts(store.graph(), old(values).view()).skip(old(values).view().len() - count), intersect));
+                    assert(lifts(store.graph(), old(values).view().take(old(values).view().len() - count))
+                        =~= lifts(store.graph(), old(values).view()).take(old(values).view().len() - count));
+                    assert(lifts(store.graph(), old(values).view().skip(old(values).view().len() - count))
+                        =~= lifts(store.graph(), old(values).view()).skip(old(values).view().len() - count));
+                    interp_run_congruent(store.graph(), tasks.view(), reduced, lifts(store.graph(), values.view()), theta, event);
                 }
                 assert(values.view() =~= old(values).view().take(start as int).push(out));
                 if fint::ipre(before, old(tasks).view().push((id, finish)), old(values).view()) {
@@ -1881,9 +1885,9 @@ pub(crate) trait TransitionInterpret: Sized {
                 assert(tasks.view() == old(tasks).view().push((id, true)) + child_interp_tasks(store.graph(), id, 0));
                 assert forall|theta: Subst, event: EventView| language::event_wf(theta, theta.len()) implies
                     interp_results_equiv(model::gsem(theta),
-                        interp_run(before, old(tasks).view().push((id, finish)), lifted_values(before, old(values).view()), theta, event),
-                        interp_run(store.graph(), tasks.view(), lifted_values(store.graph(), values.view()), theta, event)) by {
-                    interp_expand_set(store.graph(), id, old(tasks).view(), lifted_values(store.graph(), old(values).view()), theta, event);
+                        interp_run(before, old(tasks).view().push((id, finish)), lifts(before, old(values).view()), theta, event),
+                        interp_run(store.graph(), tasks.view(), lifts(store.graph(), values.view()), theta, event)) by {
+                    interp_expand_set(store.graph(), id, old(tasks).view(), lifts(store.graph(), old(values).view()), theta, event);
                 }
                 interp_lemma_work_branch(store.graph(), id, old(tasks).view());
                 if fint::ipre(before, old(tasks).view().push((id, finish)), old(values).view()) {
@@ -1948,7 +1952,11 @@ pub(crate) trait TransitionInterpret: Sized {
                 ==> interp_tasks_covered(final(store).graph(), final(tasks).view(), atoms@),
             old(store).errors_are_non_owner() ==> result != Err(HistoryError::WrongHistoryOwner),
             interp_tasks_wf(final(store).graph(), final(tasks).view()), norm::regex_ids_valid(final(store).graph(), final(values).view()),
-            result.is_ok() ==> interp_machine_relation(old(store).graph(), final(store).graph(), old(tasks).view().push((this, finish)), final(tasks).view(), old(values).view(), final(values).view(), atoms@, words@),
+            result.is_ok() ==> forall|theta: Subst, event: EventView|
+                language::event_wf(theta, theta.len()) && truth_words_realize(old(store).graph(), atoms@, words@, theta, event) ==>
+                interp_results_equiv(model::gsem(theta),
+                    interp_run(old(store).graph(), old(tasks).view().push((this, finish)), lifts(old(store).graph(), old(values).view()), theta, event),
+                    interp_run(final(store).graph(), final(tasks).view(), lifts(final(store).graph(), final(values).view()), theta, event)),
             result.is_ok() ==> interp_work(final(store).graph(), final(tasks).view())
                 < interp_work(old(store).graph(), old(tasks).view().push((this, finish))),
             result.is_ok() ==> (fint::ipre(old(store).graph(), old(tasks).view().push((this, finish)), old(values).view())
@@ -2018,11 +2026,11 @@ impl TransitionInterpret for TransitionId {
                 proof! {
                     assert forall|theta: Subst, event: EventView|
                         interp_results_equiv(model::gsem(theta),
-                            interp_run(store.graph(), pending.push((this, finish)), lifted_values(store.graph(), prior), theta, event),
-                            interp_run(store.graph(), tasks.view(), lifted_values(store.graph(), values.view()), theta, event)) by {
+                            interp_run(store.graph(), pending.push((this, finish)), lifts(store.graph(), prior), theta, event),
+                            interp_run(store.graph(), tasks.view(), lifts(store.graph(), values.view()), theta, event)) by {
                         norm::transition_unfold(store.graph(), this@);
                         language::lemma_interp_const(model::gsem(theta), event, model::lift_regex(store.graph(), r@));
-                        interp_value_reduction(store.graph(), this, finish, pending, lifted_values(store.graph(), prior), lifted_values(store.graph(), values.view()), theta, event);
+                        interp_value_reduction(store.graph(), this, finish, pending, lifts(store.graph(), prior), lifts(store.graph(), values.view()), theta, event);
                     }
                     assert(before.transitions[this@ as int] == store.graph().transitions[this@ as int]);
                     if fint::ipre(before, pending.push((this, finish)), prior) {
@@ -2056,9 +2064,9 @@ impl TransitionInterpret for TransitionId {
                     assert forall|theta: Subst, event: EventView|
                         language::event_wf(theta, theta.len()) && truth_words_realize(before, atoms@, words@, theta, event) implies
                             interp_results_equiv(model::gsem(theta),
-                                interp_run(before, pending.push((this, finish)), lifted_values(before, prior), theta, event),
-                                interp_run(store.graph(), tasks.view(), lifted_values(store.graph(), values.view()), theta, event)) by {
-                        interp_choose(store.graph(), this, finish, test, a, b, chosen, pending, lifted_values(store.graph(), prior), theta, event);
+                                interp_run(before, pending.push((this, finish)), lifts(before, prior), theta, event),
+                                interp_run(store.graph(), tasks.view(), lifts(store.graph(), values.view()), theta, event)) by {
+                        interp_choose(store.graph(), this, finish, test, a, b, chosen, pending, lifts(store.graph(), prior), theta, event);
                     }
                     interp_lemma_work_if(store.graph(), this, finish, pending, chosen);
                     assert(before.transitions[this@ as int] == store.graph().transitions[this@ as int]);
@@ -2104,9 +2112,9 @@ impl TransitionInterpret for TransitionId {
                             interp_coverage_push(before, pending.push((this, true)), (inner, false), atoms@);
                         }
                         assert forall|theta: Subst, event: EventView|
-                            interp_run(store.graph(), pending.push((this, finish)), lifted_values(store.graph(), prior), theta, event)
-                                == interp_run(store.graph(), tasks.view(), lifted_values(store.graph(), values.view()), theta, event) by {
-                            interp_expand_unary(store.graph(), this, inner, pending, lifted_values(store.graph(), prior), theta, event);
+                            interp_run(store.graph(), pending.push((this, finish)), lifts(store.graph(), prior), theta, event)
+                                == interp_run(store.graph(), tasks.view(), lifts(store.graph(), values.view()), theta, event) by {
+                            interp_expand_unary(store.graph(), this, inner, pending, lifts(store.graph(), prior), theta, event);
                         }
                         interp_lemma_work_unary(store.graph(), this, pending, inner);
                         assert(before.transitions[this@ as int] == store.graph().transitions[this@ as int]);
@@ -2121,8 +2129,8 @@ impl TransitionInterpret for TransitionId {
             assert forall|theta: Subst, event: EventView|
                 language::event_wf(theta, theta.len()) && truth_words_realize(before, atoms@, words@, theta, event) implies
                     interp_results_equiv(model::gsem(theta),
-                        interp_run(before, pending.push((this, finish)), lifted_values(before, prior), theta, event),
-                        interp_run(store.graph(), tasks.view(), lifted_values(store.graph(), values.view()), theta, event)) by {
+                        interp_run(before, pending.push((this, finish)), lifts(before, prior), theta, event),
+                        interp_run(store.graph(), tasks.view(), lifts(store.graph(), values.view()), theta, event)) by {
                 interp_same_configuration_extends(before, store.graph(), pending.push((this, finish)), prior, theta, event);
             }
             interp_lemma_step_post(before, store.graph(), this, finish, pending, tasks.view());
@@ -2166,9 +2174,9 @@ impl TransitionInterpret for TransitionId {
             assert(interp_stack_result(store.graph(), tasks.view(), 0) == Some(1));
             assert forall|theta: Subst, event: EventView|
                 interp_results_equiv(model::gsem(theta),
-                    interp_run(store.graph(), tasks.view(), lifted_values(store.graph(), values.view()), theta, event),
+                    interp_run(store.graph(), tasks.view(), lifts(store.graph(), values.view()), theta, event),
                     Some(seq![interpreted(entry, this, theta, event)])) by {
-                interp_run_unfold(store.graph(), tasks.view(), lifted_values(store.graph(), values.view()), theta, event);
+                interp_run_unfold(store.graph(), tasks.view(), lifts(store.graph(), values.view()), theta, event);
                 interp_run_unfold(store.graph(), Seq::empty(), seq![interpreted(entry, this, theta, event)], theta, event);
             }
             if ftr::nf_sum(entry, this@) {
@@ -2197,7 +2205,7 @@ impl TransitionInterpret for TransitionId {
                 state.is_ok() ==> forall|theta: Subst, event: EventView|
                     language::event_wf(theta, theta.len()) && truth_words_realize(entry, atoms@, truth_words@, theta, event) ==>
                         interp_results_equiv(model::gsem(theta),
-                            interp_run(store.graph(), tasks.view(), lifted_values(store.graph(), values.view()), theta, event),
+                            interp_run(store.graph(), tasks.view(), lifts(store.graph(), values.view()), theta, event),
                             Some(seq![interpreted(entry, this, theta, event)])),
                 state.is_ok() && ftr::nf_sum(entry, this@) ==> fint::iinv(store.graph(), this@, tasks.view(), values.view()),
             decreases if state is Ok { interp_work(store.graph(), tasks.view()) + 1 } else { 0 },
@@ -2225,13 +2233,9 @@ impl TransitionInterpret for TransitionId {
                 assert forall|theta: Subst, event: EventView|
                     state.is_ok() && language::event_wf(theta, theta.len()) && truth_words_realize(entry, atoms@, truth_words@, theta, event) implies
                         interp_results_equiv(model::gsem(theta),
-                            interp_run(store.graph(), tasks.view(), lifted_values(store.graph(), values.view()), theta, event),
+                            interp_run(store.graph(), tasks.view(), lifts(store.graph(), values.view()), theta, event),
                             Some(seq![interpreted(entry, this, theta, event)])) by {
                     truth_words_realize_extends(entry, before, atoms@, truth_words@);
-                    interp_results_equiv_trans(model::gsem(theta),
-                        interp_run(store.graph(), tasks.view(), lifted_values(store.graph(), values.view()), theta, event),
-                        interp_run(before, pending, lifted_values(before, prior), theta, event),
-                        Some(seq![interpreted(entry, this, theta, event)]));
                 }
                 if state.is_ok() && ftr::nf_sum(entry, this@) {
                     fint::lemma_iloop(before, store.graph(), this@, pending, prior, tasks.view(), values.view());
@@ -3374,7 +3378,7 @@ pub mod verify {
             assert((expected.guard)(ctx, event));
             assert(norm::guarded_language(norm::transition_context_sem(), ctx, event, expected, word)
                 == norm::guarded_language(norm::transition_context_sem(), ctx, event, norm::transition_known(g, out), word));
-            norm::transition_lemma_known_language(g, out, ctx, event, word);
+            norm::transition_lemma_context_sem(ctx);
         }
     }
 
@@ -3400,7 +3404,7 @@ pub mod verify {
             assert((expected.guard)(ctx, event));
             assert(norm::guarded_language(norm::transition_context_sem(), ctx, event, expected, word)
                 == norm::guarded_language(norm::transition_context_sem(), ctx, event, norm::transition_known(g, out), word));
-            norm::transition_lemma_known_language(g, out, ctx, event, word);
+            norm::transition_lemma_context_sem(ctx);
         }
     }
 
@@ -3410,15 +3414,6 @@ pub mod verify {
         && forall|theta: Subst, event: EventView, word: Seq<EventView>|
             language::event_wf(theta, theta.len()) ==> norm::transition_lang(g, theta, out, event, word)
                 == model::regex_lang(g, theta, root, word.push(event))
-    }
-
-    /// The runtime derivative agrees, modulo language, with the independent δ.
-    pub proof fn lemma_derivative_correct_is_symbolic_derivative(g: model::Graph, root: nat, out: TransitionId, theta: Subst, event: EventView, word: Seq<EventView>)
-        requires derivative_correct(g, root, out), language::event_wf(theta, theta.len()),
-        ensures norm::transition_lang(g, theta, out, event, word)
-            == language::numeric_lang(model::gsem(theta), language::interp_transition(model::gsem(theta), event, algebra::symbolic_derivative(model::lift_regex(g, root))), word),
-    {
-        algebra::lemma_symbolic_derivative_correct(model::gsem(theta), event, model::lift_regex(g, root), word);
     }
 
     pub proof fn lemma_regex_graph_child_vocab(g: model::Graph, root: nat, child: nat)
@@ -3467,12 +3462,6 @@ pub mod verify {
     pub proof fn derivative_cached_bound(g: model::Graph, cache: Seq<Option<TransitionId>>, id: RegexId, out: TransitionId)
         requires derivative_cache_wf(g, cache), id@ < cache.len(), cache[id@ as int] == Some(out),
         ensures out@ < g.transitions.len(), derivative_vocab(g, id@, out@),
-    {}
-
-    pub proof fn derivative_cache_prefix_facts(before: Seq<Option<TransitionId>>, after: Seq<Option<TransitionId>>)
-        requires before.len() <= after.len(), before == after || before == after.subrange(0, before.len() as int),
-        ensures before.is_prefix_of(after),
-            forall|i: int| 0 <= i < before.len() ==> after[i] == before[i],
     {}
 
     pub proof fn derivative_test_correct(g: model::Graph, root: RegexId, test: TestId, cache: Seq<Option<TransitionId>>, out: TransitionId,
@@ -4440,18 +4429,6 @@ pub mod verify {
         }
     }
 
-    pub proof fn derivative_step_future(g: model::Graph, root: RegexId, cache: Seq<Option<TransitionId>>)
-        requires model::graph_wf(g), root@ < g.regexes.len(), derivative_cache_wf(g, cache),
-        ensures forall|next: model::Graph, out: TransitionId| model::graph_extends(g, next) && model::graph_wf(next)
-            && out@ < next.transitions.len() && derivative_native_result(next, root, cache, out) ==> derivative_correct(next, root@, out),
-    {
-        assert forall|next: model::Graph, out: TransitionId| model::graph_extends(g, next) && model::graph_wf(next)
-            && out@ < next.transitions.len() && derivative_native_result(next, root, cache, out) implies derivative_correct(next, root@, out) by {
-            derivative_extends(g, next);
-            derivative_native_correct(next, root, cache, out);
-        }
-    }
-
     pub proof fn derivative_result_future(g: model::Graph, root: RegexId, concat: bool, intersect: bool, results: Seq<TransitionId>)
         requires model::graph_wf(g), derivative_results(g, root, concat, derivative_children_ids(g, root).len(), results), root@ < g.regexes.len(),
             match g.regexes[root@ as int].kind {
@@ -4735,10 +4712,6 @@ pub mod verify {
         language::interp_transition(model::gsem(theta), event, model::lift_transition(g, id@))
     }
 
-    pub open spec fn lifted_values(g: model::Graph, ids: Seq<RegexId>) -> Seq<InterpRegex> {
-        Seq::new(ids.len(), |i: int| model::lift_regex(g, ids[i]@))
-    }
-
     pub open spec fn interp_tasks_wf(g: model::Graph, tasks: Seq<(TransitionId, bool)>) -> bool {
         forall|i: int| 0 <= i < tasks.len() ==> tasks[i].0@ < g.transitions.len()
     }
@@ -4839,6 +4812,10 @@ pub mod verify {
         } else {
             assert((tasks + scheduled).drop_last() =~= tasks + scheduled.drop_last());
             assert((tasks + scheduled).last() == scheduled.last());
+            assert forall|i: int| 0 <= i < scheduled.len() - 1 implies #[trigger] scheduled.drop_last()[i].0@
+                == children.skip(1)[children.len() as int - 2 - i] && !scheduled.drop_last()[i].1 by {
+                assert(scheduled.drop_last()[i] == scheduled[i]);
+            }
             interp_lemma_work_schedule(g, tasks, scheduled.drop_last(), children.skip(1), bound);
         }
     }
@@ -4966,18 +4943,6 @@ pub mod verify {
                 Some(next) => interp_run(g, tasks.drop_last(), next, theta, event), None => None,
             } },
     { if tasks.len() == 0 {} else {} }
-
-    pub proof fn regex_stack_equiv_trans(sem: spec_fn(model::Test, EventView) -> bool, a: Seq<InterpRegex>, b: Seq<InterpRegex>, c: Seq<InterpRegex>)
-        requires regex_stack_equiv(sem, a, b), regex_stack_equiv(sem, b, c),
-        ensures regex_stack_equiv(sem, a, c),
-    {}
-
-    pub proof fn interp_results_equiv_trans(sem: spec_fn(model::Test, EventView) -> bool, a: Option<Seq<InterpRegex>>, b: Option<Seq<InterpRegex>>, c: Option<Seq<InterpRegex>>)
-        requires interp_results_equiv(sem, a, b), interp_results_equiv(sem, b, c),
-        ensures interp_results_equiv(sem, a, c),
-    {
-        match (a,b,c) { (Some(x),Some(y),Some(z)) => regex_stack_equiv_trans(sem,x,y,z), _ => {} }
-    }
 
     pub open spec fn regex_fold(values: Seq<InterpRegex>, intersect: bool) -> InterpRegex {
         if intersect { language::Regex::Intersect(values) } else { language::Regex::Union(values) }
@@ -5215,48 +5180,33 @@ pub mod verify {
 
     pub proof fn lifted_values_stable(before: model::Graph, after: model::Graph, ids: Seq<RegexId>)
         requires model::graph_wf(before), model::graph_extends(before, after), norm::regex_ids_valid(before, ids),
-        ensures norm::regex_ids_valid(after, ids), lifted_values(before, ids) == lifted_values(after, ids),
+        ensures norm::regex_ids_valid(after, ids), lifts(before, ids) == lifts(after, ids),
     {
         model::lemma_graph_wf_elim(before);
-        assert(lifted_values(before, ids) =~= lifted_values(after, ids)) by {
+        assert(lifts(before, ids) =~= lifts(after, ids)) by {
             assert forall|i: int| 0 <= i < ids.len() implies model::lift_regex(before, ids[i]@) == model::lift_regex(after, ids[i]@) by {
                 model::lemma_lift_regex_stable(before, after, ids[i]@);
             }
         }
     }
 
-    pub open spec fn interp_set_result(g: model::Graph, before: Seq<RegexId>, after: Seq<RegexId>, count: nat, intersect: bool) -> bool {
-        count <= before.len() && forall|theta: Subst| language::event_wf(theta, theta.len()) ==>
-            regex_stack_equiv(model::gsem(theta), lifted_values(g, after),
-                lifted_values(g, before.take(before.len() - count)).push(regex_fold(lifted_values(g, before.skip(before.len() - count)), intersect)))
-    }
-
-    pub open spec fn interp_machine_relation(before: model::Graph, after: model::Graph,
-        tasks0: Seq<(TransitionId, bool)>, tasks1: Seq<(TransitionId, bool)>, values0: Seq<RegexId>, values1: Seq<RegexId>, atoms: Seq<TestId>, words: Seq<u64>) -> bool {
-        forall|theta: Subst, event: EventView|
-            language::event_wf(theta, theta.len()) && truth_words_realize(before, atoms, words, theta, event) ==>
-                interp_results_equiv(model::gsem(theta),
-                    interp_run(before, tasks0, lifted_values(before, values0), theta, event),
-                    interp_run(after, tasks1, lifted_values(after, values1), theta, event))
-    }
-
     pub proof fn interp_same_configuration_extends(before: model::Graph, after: model::Graph,
         tasks: Seq<(TransitionId, bool)>, values: Seq<RegexId>, theta: Subst, event: EventView)
         requires model::graph_wf(before), model::graph_extends(before, after), interp_tasks_wf(before, tasks), norm::regex_ids_valid(before, values),
         ensures interp_tasks_wf(after, tasks),
-            interp_run(before, tasks, lifted_values(before, values), theta, event)
-                == interp_run(after, tasks, lifted_values(after, values), theta, event),
+            interp_run(before, tasks, lifts(before, values), theta, event)
+                == interp_run(after, tasks, lifts(after, values), theta, event),
     {
         lifted_values_stable(before, after, values);
-        interp_run_stable(before, after, tasks, lifted_values(before, values), theta, event);
+        interp_run_stable(before, after, tasks, lifts(before, values), theta, event);
     }
 
     pub proof fn regex_fold_ids(g: model::Graph, ids: Seq<RegexId>, intersect: bool, theta: Subst, word: Seq<EventView>)
         ensures norm::regex_combo(g, theta, ids, word, intersect)
-            == language::numeric_lang(model::gsem(theta), regex_fold(lifted_values(g, ids), intersect), word),
+            == language::numeric_lang(model::gsem(theta), regex_fold(lifts(g, ids), intersect), word),
     {
         let sem = model::gsem(theta);
-        let vals = lifted_values(g, ids);
+        let vals = lifts(g, ids);
         reveal(norm::regex_combo);
         regex_fold_semantics(sem, vals, intersect, word);
         assert forall|i: int| 0 <= i < ids.len() implies
@@ -5335,24 +5285,20 @@ pub mod verify {
 
     pub proof fn interp_prepend_ids(g: model::Graph, ids: Seq<RegexId>, value: RegexId, prefix: Seq<nat>)
         requires model::regex_ids(ids) == prefix.push(value@),
-        ensures lifted_values(g, ids) == model::lift_regexes(g, prefix).push(model::lift_regex(g, value@)),
+        ensures lifts(g, ids) == model::lift_regexes(g, prefix).push(model::lift_regex(g, value@)),
     {
         reveal(model::regex_ids);
         assert(model::regex_ids(ids).len() == ids.len());
         assert(ids.len() == 1 + prefix.len());
-        assert forall|i: int| 0 <= i < ids.len() implies lifted_values(g, ids)[i]
+        assert forall|i: int| 0 <= i < ids.len() implies lifts(g, ids)[i]
             == (model::lift_regexes(g, prefix).push(model::lift_regex(g, value@)))[i] by {
             assert(model::regex_ids(ids)[i] == ids[i]@);
             if i == prefix.len() { assert(ids[i]@ == value@); }
             else { assert(ids[i]@ == prefix[i]); }
         }
-        assert(lifted_values(g, ids) =~= model::lift_regexes(g, prefix).push(model::lift_regex(g, value@)));
+        assert(lifts(g, ids) =~= model::lift_regexes(g, prefix).push(model::lift_regex(g, value@)));
     }
 
-
-    pub proof fn regex_concat_ids(g: model::Graph, ids: Seq<RegexId>)
-        ensures model::lift_regexes(g, model::regex_ids(ids)) == lifted_values(g, ids),
-    { assert(model::lift_regexes(g, model::regex_ids(ids)) =~= lifted_values(g, ids)); }
 
     #[verifier::spinoff_prover]
     pub proof fn interp_prepend_finish(
@@ -5373,8 +5319,8 @@ pub mod verify {
                 == interp_stack_result(after, pending, values.len()),
             forall|theta: Subst, event: EventView| language::event_wf(theta, theta.len())
                 ==> interp_results_equiv(model::gsem(theta),
-                    interp_run(before, pending.push((root, true)), lifted_values(before, prior), theta, event),
-                    interp_run(after, pending, lifted_values(after, values), theta, event)),
+                    interp_run(before, pending.push((root, true)), lifts(before, prior), theta, event),
+                    interp_run(after, pending, lifts(after, values), theta, event)),
     {
         hide(language::numeric_lang); hide(language::interp_transition); hide(interp_run);
         hide(model::test_holds); hide(model::lift_transition); hide(model::lift_regex);
@@ -5383,7 +5329,7 @@ pub mod verify {
         assert(transition_prefix(before, root) == transition_prefix(after, root));
         lifted_values_stable(before, after, prior);
         interp_prepend_ids(after, xs, value, transition_prefix(after, root));
-        regex_concat_ids(after, xs);
+        assert(model::lift_regexes(after, model::regex_ids(xs)) =~= lifts(after, xs));
         assert forall|i: int| 0 <= i < values.len() implies values[i]@ < after.regexes.len() by {
             if i < prior.len() - 1 { assert(values[i] == prior[i]); }
             else { assert(values[i] == values.last()); }
@@ -5393,29 +5339,29 @@ pub mod verify {
         interp_stack_task(after, pending, (root, true), prior.len());
         assert forall|theta: Subst, event: EventView| language::event_wf(theta, theta.len()) implies
             interp_results_equiv(model::gsem(theta),
-                interp_run(before, pending.push((root, true)), lifted_values(before, prior), theta, event),
-                interp_run(after, pending, lifted_values(after, values), theta, event)) by {
+                interp_run(before, pending.push((root, true)), lifts(before, prior), theta, event),
+                interp_run(after, pending, lifts(after, values), theta, event)) by {
             interp_same_configuration_extends(before, after, pending.push((root, true)), prior, theta, event);
             assert forall|word: Seq<EventView>| model::regex_lang(after, theta, values.last()@, word)
                 == language::numeric_lang(model::gsem(theta), language::Regex::Concat(model::lift_regexes(after, transition_prefix(after, root))
                     .push(model::lift_regex(after, value@))), word) by {
                 reveal(norm::concat_combo);
                 assert(model::regex_lang(after, theta, values.last()@, word) == norm::concat_combo(after, theta, xs, word));
-                assert(model::lift_regexes(after, model::regex_ids(xs)) == lifted_values(after, xs));
-                assert(lifted_values(after, xs) == model::lift_regexes(after, transition_prefix(after, root)).push(model::lift_regex(after, value@)));
+                assert(model::lift_regexes(after, model::regex_ids(xs)) == lifts(after, xs));
+                assert(lifts(after, xs) == model::lift_regexes(after, transition_prefix(after, root)).push(model::lift_regex(after, value@)));
             }
-            assert(lifted_values(after, values) =~= lifted_values(after, prior).drop_last().push(model::lift_regex(after, values.last()@)));
-            assert(lifted_values(after, prior).last() == model::lift_regex(after, value@));
+            assert(lifts(after, values) =~= lifts(after, prior).drop_last().push(model::lift_regex(after, values.last()@)));
+            assert(lifts(after, prior).last() == model::lift_regex(after, value@));
             assert forall|i: int, word: Seq<EventView>| 0 <= i < prior.len() implies
-                language::numeric_lang(model::gsem(theta), interp_action(after, (root, true), lifted_values(after, prior), theta, event)->Some_0[i], word)
-                    == language::numeric_lang(model::gsem(theta), lifted_values(after, values)[i], word) by {
+                language::numeric_lang(model::gsem(theta), interp_action(after, (root, true), lifts(after, prior), theta, event)->Some_0[i], word)
+                    == language::numeric_lang(model::gsem(theta), lifts(after, values)[i], word) by {
                 if i == prior.len() - 1 {
                     assert(model::regex_lang(after, theta, values.last()@, word)
                         == language::numeric_lang(model::gsem(theta), language::Regex::Concat(model::lift_regexes(after, transition_prefix(after, root))
                             .push(model::lift_regex(after, value@))), word));
                 }
             }
-            interp_value_reduction(after, root, true, pending, lifted_values(after, prior), lifted_values(after, values), theta, event);
+            interp_value_reduction(after, root, true, pending, lifts(after, prior), lifts(after, values), theta, event);
         }
     }
 

@@ -39,14 +39,6 @@ pub(crate) open spec fn semantic_tle() -> spec_fn(model::Test, model::Test) -> b
     |x: model::Test, y: model::Test| paper::test_le_sem(x, y)
 }
 
-pub(crate) open spec fn ids_valid(l: SymbolicLanguage, ids: Seq<RegexId>) -> bool {
-    forall|i: int| 0 <= i < ids.len() ==> ids[i]@ < facade::graph(l).regexes.len()
-}
-
-pub(crate) open spec fn test_ids_valid(l: SymbolicLanguage, ids: Seq<TestId>) -> bool {
-    forall|i: int| 0 <= i < ids.len() ==> ids[i]@ < facade::graph(l).tests.len()
-}
-
 pub(crate) open spec fn lifts(l: SymbolicLanguage, ids: Seq<RegexId>) -> Seq<Regex<model::Test>> {
     Seq::new(ids.len(), |i: int| facade::abs(l, ids[i]))
 }
@@ -217,7 +209,7 @@ pub(crate) open spec fn node_wf(l: SymbolicLanguage, id: RegexId, n: Node) -> bo
         && facade::abs(l, id) == norm::regex_unbounded_kind(facade::graph(l), n@)
         && match n {
             Node::Union(cs) | Node::Concat(cs) | Node::Intersect(cs) =>
-                ids_valid(l, cs.view()) && forall|i: int| #![trigger cs.view()[i]]
+                norm::regex_ids_valid(facade::graph(l), cs.view()) && forall|i: int| #![trigger cs.view()[i]]
                     0 <= i < cs.view().len() ==> cs.view()[i]@ < id@,
             _ => true,
         }
@@ -248,7 +240,7 @@ pub(crate) open spec fn test_node_wf(l: SymbolicLanguage, id: TestId, n: TestNod
         }
         && match n {
             TestNode::And(cs) | TestNode::Or(cs) =>
-                test_ids_valid(l, cs.view()) && forall|i: int| #![trigger cs.view()[i]]
+                norm::test_ids_valid(facade::graph(l), cs.view()) && forall|i: int| #![trigger cs.view()[i]]
                     0 <= i < cs.view().len() ==> cs.view()[i]@ < id@,
             _ => true,
         }

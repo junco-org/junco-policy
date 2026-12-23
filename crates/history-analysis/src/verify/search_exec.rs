@@ -33,9 +33,7 @@ pub(crate) proof fn lemma_search_obligations()
     junco_core::verify::keys::lemma_key_laws_u32();
     RegexId::lemma_key_laws();
     junco_core::verify::keys::lemma_key_laws_pair::<ConstraintId, RegexId>();
-    crate::constraint::equality::lemma_key_laws_constraint();
     crate::verify::simulation_exec::lemma_memo_obligations();
-    crate::verify::prune_exec::lemma_parts_key_obligations();
 }
 
 pub(crate) open spec fn truth_bits(atoms: Seq<Atom>, letter: Letter, words: Seq<u64>) -> bool {
@@ -197,16 +195,6 @@ pub(crate) proof fn lemma_discard_later(d: encoding::NDomains, nodes: Seq<paper:
         let k = choose|k: int| 0 <= k < nodes.len() && nodes[k].depth <= earlier
             && paper::witnesses_within(d, item, nodes[k].item);
     }
-}
-
-/// A repeated key may designate a discarded candidate, not necessarily a queued node.
-pub(crate) proof fn lemma_seen_discard(d: encoding::NDomains, nodes: Seq<paper::Node>,
-    item: paper::Item, previous_depth: nat, current_depth: nat)
-    requires previous_depth <= current_depth,
-        paper::may_discard(d, nodes, item, previous_depth),
-    ensures paper::may_discard(d, nodes, item, current_depth),
-{
-    lemma_discard_later(d, nodes, item, previous_depth, current_depth);
 }
 
 pub(crate) proof fn lemma_queued_discard(d: encoding::NDomains, nodes: Seq<paper::Node>,
@@ -597,7 +585,7 @@ pub(crate) proof fn lemma_emitted_steps(g: crate::constraint::Constraint,atoms: 
         crate::verify::lemma_witness_group(g,atoms,universes,groups,ext,operands,b);
         assert(crate::verify::split_views(g,operands,universes).contains(groups[b].0@));
         crate::verify::lemma_split_options_sound(g,operands,universes,groups[b].0@);
-        crate::verify::lemma_refined_letters_ready(g,operands,universes,groups[b].0);
+        crate::verify::lemma_refined_ready(g, operands, universes, groups[b].0@);
         assert forall|theta: Subst| encoding::n_theta_ok(d,theta) && inclusion::sat_by(theta,c.constraint)
             implies exists|e: EventView| encoding::n_event_in(d,e) && paper::realizes(theta,e,c.alpha) by {
             crate::verify::lemma_letters_realize(groups[b].0,operands,ext,universes,groups[b].1@[j]@,theta);
@@ -615,7 +603,7 @@ pub(crate) proof fn lemma_emitted_steps(g: crate::constraint::Constraint,atoms: 
             crate::verify::split_views(g,operands,universes).contains(view)
                 && implementation::constraint_of(view) == gamma;
         let b = choose|b: int| 0 <= b < groups.len() && groups[b].0@ == view;
-        crate::verify::lemma_refined_letters_ready(g,operands,universes,groups[b].0);
+        crate::verify::lemma_refined_ready(g, operands, universes, groups[b].0@);
         let l = crate::verify::lemma_letters_complete(groups[b].0,operands,ext,universes,theta,e);
         crate::verify::lemma_realizes_restrict(theta,e,l,atom_set(ext),atom_set(atoms));
         let j = crate::verify::lemma_witness_letter(g,atoms,universes,groups,ext,operands,b,l);
@@ -728,12 +716,6 @@ pub(crate) proof fn lemma_emitted_literals(g: crate::constraint::Constraint,atom
             }
         }
     }
-}
-
-/// The codes a register constraint names.
-pub(crate) open spec fn register_names(g: implementation::RegisterView) -> Set<nat> {
-    match g { implementation::RegisterView::Equals(v) => set![v],
-        implementation::RegisterView::Differs(ds) => ds }
 }
 
 pub(crate) open spec fn register_in_vocabulary(g: implementation::RegisterView,values: Set<nat>) -> bool {
@@ -1084,7 +1066,7 @@ pub(crate) open spec fn root_vocabulary(l: SymbolicLanguage,u: Universes,g: impl
     -> Seq<Set<nat>> {
     let ps = symbolic::regex_primitives(model::lift_regex(facade::graph(l),facade::root(l)));
     Seq::new(u@.len(),|i: int| facade::primitive_codes(ps,crate::verify::component_at(i as usize))
-        .union(register_names(g[i])).union(domain_values(u[i])))
+        .union(crate::verify::register_codes(g[i])).union(domain_values(u[i])))
 }
 
 pub(crate) open spec fn queue_order(s: Search<'_>) -> bool {
@@ -1168,16 +1150,6 @@ pub(crate) open spec fn letter_numeric_codes(v: Seq<Set<nat>>,u: Universes,
         model::GTerm::Variable(_) => true,
     }
 }
-
-pub(crate) proof fn lemma_letter_payload(constants: crate::analyzer::Constants,
-    v: Seq<Set<nat>>,u: Universes,l: implementation::LetterView,atoms: Set<model::Primitive>)
-    requires letter_numeric_codes(v,u,l,atoms),
-        v.len() == history_syntax::MAX_ARITY,
-        forall|c: history_syntax::syntax::Component,code: nat| c.0 < v.len()
-            && v[crate::verify::component_index(c) as int].contains(code)
-            ==> crate::verify::reconstruction::code_field(constants,c,code),
-    ensures crate::verify::reconstruction::letter_codes_ok(constants,ndomains(u),l,atoms),
-{}
 
 pub(crate) open spec fn atom_valid(p: junco_core::kernel::Primitive) -> bool {
     match p { junco_core::kernel::Primitive::Eq { field,term } | junco_core::kernel::Primitive::Gt { field,term } => match term {
@@ -1540,14 +1512,6 @@ pub(crate) proof fn lemma_resolved_successor(l: SymbolicLanguage,q: RegexId,t: j
     }
 }
 
-pub(crate) open spec fn refutation_packed(outcome: crate::search::SearchOutcome) -> bool {
-    match outcome {
-        crate::search::SearchOutcome::Holds => true,
-        crate::search::SearchOutcome::Refuted(r) => r.letters@.len() == r.alphabets@.len()
-            && r.assignments@ == chain_assignments(r.letters@,r.alphabets@),
-    }
-}
-
 pub(crate) open spec fn edge_ready(s: Search<'_>,constraint: ConstraintId,parent: Option<(usize,Letter)>) -> bool {
     match parent {
         None => true,
@@ -1705,15 +1669,6 @@ pub(crate) proof fn lemma_numeric_letter(g: crate::constraint::Constraint,o: cra
     }
 }
 
-/// Letter codes stay in the vocabulary on fewer atoms.
-pub(crate) proof fn lemma_numeric_codes_restrict(v: Seq<Set<nat>>,u: Universes,l: implementation::LetterView,
-    a: Set<model::Primitive>,b: Set<model::Primitive>)
-    requires letter_numeric_codes(v,u,l,a),b.subset_of(a),
-    ensures letter_numeric_codes(v,u,l,b),
-{
-    assert forall|p: model::Primitive| #[trigger] b.contains(p) implies a.contains(p) by {}
-}
-
 /// The extended atoms stay in the vocabulary: their constants are source constants or universe values.
 pub(crate) proof fn lemma_extension_vocabulary(atoms: Seq<Atom>,u: Universes,ext: Seq<Atom>,v: Seq<Set<nat>>)
     requires crate::verify::ordered_extension(atoms,u,ext),atoms_wf(ext,u@.len()),u@.len() == v.len(),
@@ -1762,13 +1717,12 @@ pub(crate) proof fn lemma_generated_edge(g: crate::constraint::Constraint,atoms:
     lemma_refined_strengthens(g,o,u,groups[b].0@);
     lemma_operand_vocabulary(o,ext,v);lemma_refined_vocabulary(g,o,u,v,groups[b].0@);
     crate::verify::lemma_split_options_sound(g,o,u,groups[b].0@);
-    crate::verify::lemma_refined_letters_ready(g,o,u,groups[b].0);
+    crate::verify::lemma_refined_ready(g, o, u, groups[b].0@);
     crate::verify::lemma_witness_group(g,atoms,u,groups,ext,o,b);
     assert(crate::verify::letters_views(groups[b].0,o,u).contains(groups[b].1@[j]@));
     lemma_generated_letter_coherent(groups[b].0,o,ext,u,groups[b].1@[j]@);
-    crate::verify::reconstruction::lemma_letter_coherent_restrict(groups[b].0@,groups[b].1@[j]@,atom_set(ext),atom_set(atoms));
+    assert forall|p: model::Primitive| #[trigger] atom_set(atoms).contains(p) implies atom_set(ext).contains(p) by {}
     lemma_numeric_letter(groups[b].0,o,ext,u,v,groups[b].1@[j]@);
-    lemma_numeric_codes_restrict(v,u,groups[b].1@[j]@,atom_set(ext),atom_set(atoms));
 }
 
 pub(crate) proof fn lemma_chain_ready(s: Search<'_>,j: int,final_constraint: implementation::ConstraintView)
@@ -1809,9 +1763,11 @@ pub(crate) proof fn lemma_chain_ready(s: Search<'_>,j: int,final_constraint: imp
 
 #[verifier::opaque]
 pub(crate) open spec fn refutation_ready(outcome: crate::search::SearchOutcome,u: Universes,v: Seq<Set<nat>>) -> bool {
-    refutation_packed(outcome) && match outcome {
+    match outcome {
         crate::search::SearchOutcome::Holds => true,
-        crate::search::SearchOutcome::Refuted(r) => crate::verify::constraint_wf(r.constraint)
+        crate::search::SearchOutcome::Refuted(r) => r.letters@.len() == r.alphabets@.len()
+            && r.assignments@ == chain_assignments(r.letters@,r.alphabets@)
+            && crate::verify::constraint_wf(r.constraint)
             && constraint_in_vocabulary(r.constraint@,v)
             && r.constraint@.len() == u@.len()
             && (forall|k: int| #![trigger r.letters@[k]] 0 <= k < r.letters@.len() ==>
@@ -2010,11 +1966,6 @@ pub(crate) proof fn lemma_coverage_archive_frame(d: encoding::NDomains,archive: 
         }
     }
 }
-
-pub(crate) proof fn lemma_trace_holds(s: Search<'_>,n: nat)
-    requires n == s.items@.len(),
-    ensures paper::trace_outcome(trace(s,n),paper::Outcome::Holds),
-{}
 
 pub(crate) proof fn lemma_partial_clauses_frame(d: encoding::NDomains,cases: spec_fn(paper::Item)->Set<paper::Case>,
     a: paper::Trace,b: paper::Trace,limit: nat,j: int)

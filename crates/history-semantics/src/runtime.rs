@@ -119,7 +119,7 @@ pub mod verify {
         requires progress::pair_wf(pair), target <= events.len(),
         ensures progress::residual_after_suffix(pair, events, bindings, target, 0, pair.root),
     {
-        progress::lemma_root_bounded(pair);
+        reveal(progress::residual_bounded);
         assert(events.subrange(target as int, target as int) =~= Seq::<language::EventView>::empty());
         assert forall|w: Seq<language::EventView>| model::regex_lang(pair.store.graph(), bindings, pair.root@, w)
             == model::regex_lang(pair.store.graph(), bindings, pair.root@, w + Seq::empty()) by {
@@ -337,24 +337,6 @@ pub mod verify {
         reveal(snapshot_compatible);
     }
 
-    /// Actual lifecycle receipts justify reuse even when other writers intervene.
-    pub proof fn lemma_snapshot_compatible_lifecycle(
-        snapshots: HistorySnapshots, stored: StoredHistory,
-        tracked snapshot: &raw::Snapshot, tracked lifecycle: &raw::Lifecycle,
-    )
-        requires lifecycle.wf(), lifecycle.state() == stored@, snapshot.id() == lifecycle.id(),
-            snapshots.contains_key((stored.id(), stored.revision())) ==>
-                snapshot.value().revision == stored@.revision
-                    && snapshot.value().events == snapshots[(stored.id(), stored.revision())],
-        ensures snapshot_compatible(snapshots, stored.id(), stored.revision(), stored@.events),
-    {
-        history_store::history::lemma_stored_history_view(stored);
-        if snapshots.contains_key((stored.id(), stored.revision())) {
-            lifecycle.validate(snapshot);
-        }
-        lemma_snapshot_compatible_intro(snapshots, stored.id(), stored.revision(), stored@.events);
-    }
-
     pub(crate) open spec fn cursor_matches_snapshot(
         pair: CompiledPair, cursor: HistoryCursor, snapshots: HistorySnapshots,
     ) -> bool {
@@ -385,84 +367,6 @@ pub mod verify {
                 ==> !cursor_key_eq(cursors[i], cursors[j]))
     }
 
-
-    pub(super) proof fn lemma_cursor_remove(
-        pair: crate::progress::CompiledPair,
-        cursors: Seq<HistoryCursor>, index: int, cursor: HistoryCursor, snapshots: HistorySnapshots,
-    )
-        requires cursor_cache_wf(pair, cursors, snapshots), 0 <= index < cursors.len(),
-            cursor_key_eq(cursors[index], cursor),
-        ensures cursor_cache_wf(pair, cursors.remove(index), snapshots),
-            cursors.remove(index).len() < HISTORY_CACHE_CAPACITY,
-            forall|i: int| 0 <= i < cursors.remove(index).len()
-                ==> !cursor_key_eq(cursors.remove(index)[i], cursor)
-                    && cursors.contains(cursors.remove(index)[i]),
-    {
-        cursors.remove_ensures(index);
-        let kept = cursors.remove(index);
-        assert forall|i: int| 0 <= i < kept.len() implies cursor_matches_snapshot(pair, kept[i], snapshots)
-            && !cursor_key_eq(kept[i], cursor) && cursors.contains(kept[i]) by {
-            let original = if i < index { i } else { i + 1 };
-            assert(0 <= original < cursors.len());
-            assert(kept[i] == cursors[original]);
-            assert(original != index);
-            assert(cursor_matches_snapshot(pair, cursors[original], snapshots));
-            if original < index {
-                assert(!cursor_key_eq(cursors[original], cursors[index]));
-            } else {
-                assert(!cursor_key_eq(cursors[index], cursors[original]));
-            }
-            assert(!cursor_key_eq(cursors[original], cursor));
-            assert(cursors.contains(cursors[original]));
-        }
-        assert forall|i: int, j: int| 0 <= i < j < kept.len()
-            implies !cursor_key_eq(kept[i], kept[j]) by {
-            let left = if i < index { i } else { i + 1 };
-            let right = if j < index { j } else { j + 1 };
-            assert(0 <= left < right < cursors.len());
-            assert(left < right);
-            assert(kept[i] == cursors[left]);
-            assert(kept[j] == cursors[right]);
-        }
-    }
-
-    pub(super) proof fn lemma_cursor_drop_last(
-        pair: CompiledPair, cursors: Seq<HistoryCursor>, snapshots: HistorySnapshots,
-    )
-        requires cursor_cache_wf(pair, cursors, snapshots), cursors.len() > 0,
-        ensures cursor_cache_wf(pair, cursors.drop_last(), snapshots),
-            forall|i: int| 0 <= i < cursors.drop_last().len()
-                ==> cursors.drop_last()[i] == cursors[i] && cursors.contains(cursors.drop_last()[i]),
-    {
-        assert forall|i: int| 0 <= i < cursors.drop_last().len()
-            implies cursors.drop_last()[i] == cursors[i] && cursors.contains(cursors.drop_last()[i]) by {}
-        assert forall|i: int, j: int| 0 <= i < j < cursors.drop_last().len()
-            implies !cursor_key_eq(cursors.drop_last()[i], cursors.drop_last()[j]) by {
-            assert(cursors.drop_last()[i] == cursors[i]);
-            assert(cursors.drop_last()[j] == cursors[j]);
-        }
-    }
-
-    pub(super) proof fn lemma_cursor_prepend(
-        pair: CompiledPair, cursors: Seq<HistoryCursor>, cursor: HistoryCursor, snapshots: HistorySnapshots,
-    )
-        requires cursor_cache_wf(pair, cursors, snapshots), cursors.len() < HISTORY_CACHE_CAPACITY,
-            cursor_matches_snapshot(pair, cursor, snapshots),
-            forall|i: int| 0 <= i < cursors.len() ==> !cursor_key_eq(cursors[i], cursor),
-        ensures cursor_cache_wf(pair, seq![cursor] + cursors, snapshots),
-    {
-        let after = seq![cursor] + cursors;
-        assert forall|i: int| 0 <= i < after.len() implies cursor_matches_snapshot(pair, after[i], snapshots) by {
-            if i == 0 { assert(after[i] == cursor); }
-            else { assert(after[i] == cursors[i - 1]); }
-        }
-        assert forall|i: int, j: int| 0 <= i < j < after.len()
-            implies !cursor_key_eq(after[i], after[j]) by {
-            assert(after[j] == cursors[j - 1]);
-            if i == 0 { assert(after[i] == cursor); }
-            else { assert(after[i] == cursors[i - 1]); }
-        }
-    }
 
     pub(crate) proof fn lemma_cursor_cache_frame(
         before: CompiledPair, after: CompiledPair, cursors: Seq<HistoryCursor>, snapshots: HistorySnapshots,

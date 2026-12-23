@@ -36,14 +36,6 @@ pub open spec fn value_receipt(book: enc::Codebook<Value>, c: Component, v: Valu
         && (#[trigger] book[c.0 as int][j]).0@ == v && book[c.0 as int][j].1 == id
 }
 
-pub proof fn lemma_byte_receipt(book: enc::Codebook<Value>, c: Component, j: int, v: ValueView, id: u64)
-    requires c.0 < book.len(), 0 <= j < book[c.0 as int].len(), id > 0,
-        book[c.0 as int][j].1 == id, value_bytes(book[c.0 as int][j].0@) == value_bytes(v),
-    ensures value_receipt(book, c, v, id),
-{
-    lemma_value_bytes_injective(book[c.0 as int][j].0@, v);
-}
-
 proof fn lemma_receipt_equality(book: enc::Codebook<Value>, c: Component,
     a: ValueView, b: ValueView, x: u64, y: u64)
     requires enc::maps_wf(book, value_equality(), value_domain()),
@@ -97,50 +89,6 @@ pub open spec fn record_relation(fields: RegistryView, book: enc::Codebook<Value
 
 pub open spec fn word_encoded(fields: RegistryView, book: enc::Codebook<Value>, records: Seq<RecordView>, word: Seq<Seq<u64>>) -> bool {
     enc::pointwise(records, word, record_relation(fields, book))
-}
-
-/// No receipt is needed for an absent or unregistered field. Receipts for the record's registered
-/// fields suffice to construct its entire capacity-sized row, including unregistered padding.
-pub open spec fn record_covered(fields: RegistryView, book: enc::Codebook<Value>, r: RecordView) -> bool {
-    forall|i: int| 0 <= i < fields.len() && r.contains_key(#[trigger] fields[i].0) ==> exists|id: u64|
-        value_receipt(book, enc::field_at(i), r[fields[i].0], id)
-}
-
-pub proof fn lemma_sparse_encoding(fields: RegistryView, book: enc::Codebook<Value>, r: RecordView)
-    requires registry_wf(fields, book.len()),
-    ensures record_covered(fields, book, r) == exists|e: Seq<u64>| #[trigger] record_encoded(fields, book, r, e),
-{
-    if record_covered(fields, book, r) {
-        let e = Seq::new(book.len(), |i: int| if i < fields.len() && r.contains_key(fields[i].0) {
-            choose|id: u64| value_receipt(book, enc::field_at(i), r[fields[i].0], id)
-        } else { 0u64 });
-        assert forall|i: int| 0 <= i < book.len() implies sparse_slot(fields, book, r, i, #[trigger] e[i]) by {
-            if i < fields.len() && r.contains_key(fields[i].0) {
-                assert(exists|id: u64| value_receipt(book, enc::field_at(i), r[fields[i].0], id));
-            }
-        }
-        assert(record_encoded(fields, book, r, e));
-    }
-    if exists|e: Seq<u64>| #[trigger] record_encoded(fields, book, r, e) {
-        let e = choose|e: Seq<u64>| record_encoded(fields, book, r, e);
-        assert forall|i: int| 0 <= i < fields.len() && r.contains_key(#[trigger] fields[i].0) implies exists|id: u64|
-            value_receipt(book, enc::field_at(i), r[fields[i].0], id) by {
-            assert(sparse_slot(fields, book, r, i, e[i]));
-        }
-    }
-}
-
-pub proof fn lemma_sparse_word_encoding(fields: RegistryView, book: enc::Codebook<Value>, h: Seq<RecordView>)
-    requires registry_wf(fields, book.len()),
-    ensures (forall|i: int| 0 <= i < h.len() ==> record_covered(fields, book, #[trigger] h[i]))
-        == exists|w: Seq<Seq<u64>>| #[trigger] word_encoded(fields, book, h, w),
-{
-    assert forall|i: int| #![trigger h[i]] 0 <= i < h.len() implies (record_covered(fields, book, h[i])
-        == exists|e: Seq<u64>| #[trigger] record_encoded(fields, book, h[i], e)) by { lemma_sparse_encoding(fields, book, h[i]); }
-    if forall|i: int| 0 <= i < h.len() ==> record_covered(fields, book, #[trigger] h[i]) {
-        let w = Seq::new(h.len(), |i: int| choose|e: Seq<u64>| record_encoded(fields, book, h[i], e));
-        assert(word_encoded(fields, book, h, w));
-    }
 }
 
 /// Old zero padding remains absent when another rule refines a registered type; a registry
@@ -623,19 +571,6 @@ pub proof fn rule_evaluation_pair_lang(rule: Rule, p: FlatPair<u64>, old_fields:
         }
         lemma_kernel_lang(p, p.root as nat, q, request, word, history, theta);
         kernel::lemma_pair_lang_substitutions(h, t, request, history, theta);
-    }
-}
-
-pub proof fn lemma_word_extends(before: RegistryView, after: RegistryView, old_book: enc::Codebook<Value>,
-    book: enc::Codebook<Value>, h: Seq<RecordView>, word: Seq<Seq<u64>>)
-    requires registry_wf(before, book.len()), registry_wf(after, book.len()), registry_extends(before, after),
-        before.len() == after.len(),
-        old_book.len() == book.len(), enc::extends(old_book, book, value_equality()),
-        word_encoded(before, old_book, h, word),
-    ensures word_encoded(after, book, h, word),
-{
-    assert forall|i: int| 0 <= i < h.len() implies record_encoded(after, book, h[i], word[i]) by {
-        lemma_record_extends(before, after, old_book, book, h[i], word[i]);
     }
 }
 

@@ -39,16 +39,6 @@ pub open spec fn field_at(index: int) -> Component {
     Component(index as u8)
 }
 
-pub open spec fn equality_laws<C>(eq: Equality<C>, domain: Domain<C>) -> bool {
-    (forall|f: Component, a: C| #[trigger] domain(f, a) ==> eq(f, a, a))
-    && (forall|f: Component, a: C, b: C| domain(f, a) && domain(f, b)
-        ==> #[trigger] eq(f, a, b) == eq(f, b, a))
-    && (forall|f: Component, a: C, b: C, c: C|
-        domain(f, a) && domain(f, b) && domain(f, c)
-            && #[trigger] eq(f, a, b) && #[trigger] eq(f, b, c)
-        ==> eq(f, a, c))
-}
-
 /// Ids at coordinate `k` are ordered as their representatives.
 pub open spec fn ordered_at<C>(maps: Codebook<C>, gt: Order<C>, k: int) -> bool {
     forall|i: int, j: int| 0 <= i < maps[k].len() && 0 <= j < maps[k].len() ==>
@@ -78,7 +68,14 @@ pub open spec fn encoded<C>(maps: Codebook<C>, eq: Equality<C>, field: Component
 }
 
 pub open spec fn maps_wf<C>(maps: Codebook<C>, eq: Equality<C>, domain: Domain<C>) -> bool {
-    1 <= maps.len() <= MAX_ARITY && equality_laws(eq, domain)
+    1 <= maps.len() <= MAX_ARITY
+    && (forall|f: Component, a: C| #[trigger] domain(f, a) ==> eq(f, a, a))
+    && (forall|f: Component, a: C, b: C| domain(f, a) && domain(f, b)
+        ==> #[trigger] eq(f, a, b) == eq(f, b, a))
+    && (forall|f: Component, a: C, b: C, c: C|
+        domain(f, a) && domain(f, b) && domain(f, c)
+            && #[trigger] eq(f, a, b) && #[trigger] eq(f, b, c)
+        ==> eq(f, a, c))
     && (forall|f: int, i: int| 0 <= f < maps.len() && 0 <= i < maps[f].len()
         ==> domain(field_at(f), maps[f][i].0) && maps[f][i].1 > 0)
     && (forall|f: int, i: int, j: int|
@@ -403,30 +400,6 @@ pub open spec fn numeric_equality() -> Equality<u64> { |_: Component, a: u64, b:
 
 pub open spec fn numeric_order() -> Order<u64> { |_: Component, a: u64, b: u64| a > b }
 
-pub proof fn lemma_head_preservation<C>(source: FlatPair<C>, target: FlatPair<u64>,
-    maps: Codebook<C>, eq: Equality<C>, domain: Domain<C>, request: Seq<C>, numeric: Seq<u64>)
-    requires lowering(source, target, maps, eq), maps_wf(maps, eq, domain),
-        constants_in_domain(source, domain), event_encoded(maps, eq, domain, request, numeric),
-    ensures crate::flat::verify::head_matches(source.head@, request, eq, None)
-        == crate::flat::verify::head_matches(target.head@, numeric, numeric_equality(), Some(0u64)),
-{
-    if source.head@.len() == request.len() {
-        assert forall|i: int| 0 <= i < source.head@.len() implies (match (#[trigger] source.head@[i], target.head@[i]) {
-            (FlatHead::Constant(value), FlatHead::Constant(id)) => eq(field_at(i), request[i], value) == (numeric[i] == id),
-            (FlatHead::Bind, FlatHead::Bind) => numeric[i] != 0,
-            _ => true,
-        }) by {
-            if let FlatHead::Constant(value) = source.head@[i] {
-                if let FlatHead::Constant(id) = target.head@[i] {
-                    lemma_encoded_equality(maps, eq, domain, field_at(i), request[i], value, numeric[i], id);
-                }
-            } else if source.head@[i] is Bind {
-                assert(encoded(maps, eq, field_at(i), request[i], numeric[i]));
-            }
-        }
-    }
-}
-
 pub open spec fn pointwise<A, B>(source: Seq<A>, target: Seq<B>, relation: spec_fn(A, B) -> bool) -> bool {
     source.len() == target.len() && forall|i: int| 0 <= i < source.len() ==> relation(source[i], target[i])
 }
@@ -657,27 +630,6 @@ pub proof fn lemma_lang_preservation<C>(source: FlatPair<C>, target: FlatPair<u6
                 == crate::flat::verify::flat_lang(target.tests@, target.regexes@, id, numeric_request, numeric_word, numeric_equality(), numeric_order(), Some(0u64)));
         },
     }
-}
-
-/// The request/history may introduce values after compilation. Only extension and
-/// coverage are required; semantic equivalence is the conclusion, never a premise.
-pub proof fn lemma_later_maps_preservation<C>(source: FlatPair<C>, target: FlatPair<u64>,
-    compiled_maps: Codebook<C>, later_maps: Codebook<C>, eq: Equality<C>, gt: Order<C>, domain: Domain<C>,
-    request: Seq<C>, numeric_request: Seq<u64>, word: Seq<Seq<C>>, numeric_word: Seq<Seq<u64>>)
-    requires crate::flat::verify::structural_wf(source), lowering(source, target, compiled_maps, eq),
-        extends(compiled_maps, later_maps, eq), maps_wf(later_maps, eq, domain),
-        order_laws(eq, gt), orders_encoded(source, later_maps, gt),
-        constants_in_domain(source, domain), event_encoded(later_maps, eq, domain, request, numeric_request),
-        word_encoded(later_maps, eq, domain, word, numeric_word),
-    ensures crate::flat::verify::head_matches(source.head@, request, eq, None)
-            == crate::flat::verify::head_matches(target.head@, numeric_request, numeric_equality(), Some(0u64)),
-        crate::flat::verify::flat_lang(source.tests@, source.regexes@, source.root as nat, request, word, eq, gt, None)
-            == crate::flat::verify::flat_lang(target.tests@, target.regexes@, target.root as nat, numeric_request, numeric_word, numeric_equality(), numeric_order(), Some(0u64)),
-{
-    lemma_lowering_extends(source, target, compiled_maps, later_maps, eq);
-    lemma_head_preservation(source, target, later_maps, eq, domain, request, numeric_request);
-    lemma_lang_preservation(source, target, source.root as nat, later_maps, eq, gt, domain,
-        request, numeric_request, word, numeric_word);
 }
 
 /// Concat fixes the number of pieces; star permits every finite partition.

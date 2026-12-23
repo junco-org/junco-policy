@@ -459,12 +459,12 @@ impl History {
     #[verus_spec(result =>
         requires store_spec::store_wf(*store),
         ensures result matches Ok(history) ==> history_wf(history) && initialized_history(history, store)
-            && forall|items: Seq<Record>| junco_core::verify::history_specs::into_iter_yields(events, items)
+            && forall|items: Seq<Record>| history_syntax::spec::records::field_input(events, items)
                 ==> evicted(history) <= items.len() && raw_events(history) == items.skip(evicted(history) as int)
                     && (evicted(history) == 0 ==> raw_events(history) == items),
             result matches Err(e) ==> junco_core::spec::semantics::resource_error(e) ||
                 exists|r: Record, tx: store_spec::Transaction| #[trigger] rejected_input(store, r, tx, e)
-                    && forall|items: Seq<Record>| junco_core::verify::history_specs::into_iter_yields(events, items)
+                    && forall|items: Seq<Record>| history_syntax::spec::records::field_input(events, items)
                         ==> items.contains(r),
     )]
     pub fn from_events<I: IntoIterator<Item = Record>>(
@@ -480,7 +480,7 @@ impl History {
         proof! {
             if let Ok(history) = &result {
                 assert forall|items: Seq<Record>|
-                    junco_core::verify::history_specs::into_iter_yields(input, items)
+                    history_syntax::spec::records::field_input(input, items)
                     implies evicted(*history) <= items.len() && raw_events(*history) == items.skip(evicted(*history) as int)
                         && (evicted(*history) == 0 ==> raw_events(*history) == items) by {
                     assert(converted.obeys_prophetic_iter_laws());
@@ -491,7 +491,7 @@ impl History {
                 if !junco_core::spec::semantics::resource_error(*e) {
                     let (r, tx) = choose|r: Record, tx: store_spec::Transaction| #[trigger] rejected_input(store, r, tx, *e)
                         && (converted.obeys_prophetic_iter_laws() ==> converted.remaining().contains(r));
-                    assert forall|items: Seq<Record>| junco_core::verify::history_specs::into_iter_yields(input, items)
+                    assert forall|items: Seq<Record>| history_syntax::spec::records::field_input(input, items)
                         implies items.contains(r) by { assert(converted.remaining() == items); }
                 }
             }
@@ -1229,18 +1229,6 @@ pub mod verify {
         history_view(raw_events(history))
     }
 
-    /// Every retained record inhabits the store's declared record type.
-    pub proof fn lemma_history_typed(history: History)
-        requires history_wf(history),
-        ensures forall|i: int| 0 <= i < raw_word(history).len()
-            ==> record_typed(history_snapshot(history).fields, #[trigger] raw_word(history)[i]),
-    {
-        assert forall|i: int| 0 <= i < raw_word(history).len()
-            implies record_typed(history_snapshot(history).fields, #[trigger] raw_word(history)[i]) by {
-            assert(committed_row(history_snapshot(history), history.events@[i], history.numeric.events@[i]));
-        }
-    }
-
     pub open(super) spec fn owner_frame(before: History, after: History) -> bool {
         after.store == before.store && after.numeric.id == before.numeric.id
             && after.lifecycle@.id() == before.lifecycle@.id()
@@ -1356,17 +1344,6 @@ pub mod verify {
                 && raw_events(after) == raw_events(before).skip(evicted(after) - evicted(before)).push(event)
                 && store_spec::transaction_frame(&*store_of(before), history_snapshot(before), history_snapshot(before), history_transaction(after))
                 && store_spec::encode_result(history_transaction(after), event, Ok(stored_events(after.spec_numeric()).last())),
-    {}
-
-    pub proof fn lemma_push_input_complete(before: History, after: History, event: Record, result: Result<(), HistoryError>)
-        requires push_result(before, after, event, result), record_wf(event),
-            record_typed(history_transaction(after).before.fields, event@),
-        ensures !(result matches Err(e) && junco_core::spec::semantics::input_error(e)),
-    {}
-
-    pub proof fn lemma_state_frame_transitive(before: History, middle: History, after: History)
-        requires state_frame(before, middle), state_frame(middle, after),
-        ensures state_frame(before, after),
     {}
 
     pub proof fn lemma_history_frame_facts(before: History, after: History)

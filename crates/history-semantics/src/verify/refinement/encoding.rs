@@ -99,33 +99,6 @@ pub open spec fn domains_encoded(domains: DomainsView, d: NDomains, fields: Regi
     }
 }
 
-pub proof fn lemma_domains_encoded(domains: DomainsView, d: NDomains, fields: RegistryView, book: enc::Codebook<Value>,
-    row: RecordView, slots: Seq<u64>, e: EventView)
-    requires registry_wf(fields,book.len()), domains_encoded(domains,d,fields,book),
-        record::record_encoded(fields,book,row,slots), enc::event_representation(slots,e),
-    ensures event_in(domains,row) ==> n_event_in(d,e),
-        n_event_in(d,e) && domains.dom().subset_of(row.dom()) ==> event_in(domains,row),
-{
-    if event_in(domains,row) {
-        assert forall|i:int| 0 <= i < d.len() implies (#[trigger] d[i] matches Some(codes) ==> codes.contains(e[i])) by {
-            assert(record::sparse_slot(fields,book,row,i,slots[i]));
-            assert(e[i] == slots[i] as nat);
-            if d[i] is Some { assert(domain_at(domains,fields[i].0) is Some); }
-        }
-    }
-    if n_event_in(d,e) && domains.dom().subset_of(row.dom()) {
-        assert forall|k:FieldView| #[trigger] domains.contains_key(k) implies row.contains_key(k)
-            && junco_core::spec::questions::in_domain(domain_at(domains,k),row[k]) by {
-            if domain_at(domains,k) is Some {
-                let i = choose|i:int| 0 <= i < fields.len() && (#[trigger] fields[i]).0 == k;
-                assert(record::sparse_slot(fields,book,row,i,slots[i]));
-                assert(e[i] == slots[i] as nat);
-                assert(d[i] is Some);
-            }
-        }
-    }
-}
-
 // ----- the verified front end -----
 
 pub open spec fn head_code(h: FlatHead<u64>) -> language::HeadField {
@@ -221,11 +194,6 @@ pub open spec fn constant_atom(p: model::Primitive) -> Option<nat> {
 /// Some atom compares `field` with `code` (by `=` or `>`).
 pub open spec fn atom_has_code(ps: Set<model::Primitive>, field: Component, code: nat) -> bool {
     exists|p: model::Primitive| #[trigger] ps.contains(p) && atom_field(p) == field && constant_atom(p) == Some(code)
-}
-
-/// The rule's head or tail compares component `c` with the code `v`.
-pub open spec fn rule_mentions(rule: NRule, c: Component, v: nat) -> bool {
-    n_head_field(rule.head, c) == Some(v) || regex_mentions(rule.tail, c, v)
 }
 
 /// The codes occurring in a rule (head constants and tail atoms).
@@ -510,10 +478,6 @@ pub open spec fn n_renamed(f: spec_fn(nat) -> nat, values: ISet<nat>) -> spec_fn
     |a: EventView, b: EventView| n_in_values(values, a) && b == n_rename_event(f, a)
 }
 
-pub open spec fn n_renamed_rev(f: spec_fn(nat) -> nat, values: ISet<nat>) -> spec_fn(EventView, EventView) -> bool {
-    |b: EventView, a: EventView| n_in_values(values, a) && b == n_rename_event(f, a)
-}
-
 pub proof fn lemma_rename_field(f: spec_fn(nat) -> nat, e: EventView, c: Component)
     requires (c.0 as nat) < e.len(),
     ensures language::field_value(n_rename_event(f, e), c) == f(language::field_value(e, c)),
@@ -593,7 +557,7 @@ pub proof fn lemma_lang_rename(r: Regex<model::Test>, theta: Subst, f: spec_fn(n
     reveal_with_fuel(regex_mentions, 1);
     let ftheta = n_rename_event(f, theta);
     let rel = n_renamed(f, values);
-    let rev = n_renamed_rev(f, values);
+    let rev = |b: EventView, a: EventView| n_in_values(values, a) && b == n_rename_event(f, a);
     match r {
         Regex::Test(l) => {
             if u.len() == 1 {
@@ -712,7 +676,7 @@ pub proof fn lemma_numeric_genericity(rule: NRule, theta: Subst, w: Seq<EventVie
     }
     assert(enc::pointwise(w, fw, n_renamed(f, values)));
     assert forall|c: Component, k: nat| #[trigger] regex_mentions(rule.tail, c, k) implies fixed.contains(k) by {
-        assert(rule_mentions(rule, c, k));
+            assert(n_head_field(rule.head, c) == Some(k) || regex_mentions(rule.tail, c, k));
     }
     lemma_lang_rename(rule.tail, theta, f, fixed, values, w, fw);
     if rule.head.len() == theta.len() {

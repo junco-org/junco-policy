@@ -65,11 +65,6 @@ pub mod verify {
         compiled.store
     }
 
-    /// Encoding witnesses are retained without exposing their representation.
-    pub closed spec fn compiled_snapshot_frame(before: CompiledRule, after: CompiledRule) -> bool {
-        compiled_snapshot(after) == compiled_snapshot(before)
-    }
-
     /// A failed decision retains the committed numeric cursor cache.
     pub open(crate) spec fn compiled_cursor_frame(before: CompiledRule, after: CompiledRule) -> bool {
         after.runtime.cursors@ == before.runtime.cursors@
@@ -147,12 +142,6 @@ pub mod verify {
         compiled_wf(compiled) && raw::history_wf(history)
     }
 
-    /// Readiness is preserved when a well-formed history is paired with a retained rule.
-    pub proof fn lemma_decision_requires(compiled: CompiledRule, history: History)
-        requires compiled_wf(compiled), raw::history_wf(history),
-        ensures decision_requires(compiled, history),
-    {}
-
     /// Persistent observations agree with the history's body-maintained transition ledger.
     pub(crate) proof fn lemma_history_compatible(registry: vstd::resource::Loc,
         history: usize, stored: StoredHistory, snapshots: crate::runtime::verify::HistorySnapshots,
@@ -229,18 +218,6 @@ pub mod verify {
             compiled_structure_frame(before[i], after[i])
     }
 
-    pub(crate) proof fn lemma_compiled_sources_frame(before: Seq<CompiledRule>, after: Seq<CompiledRule>)
-        requires compiled_table_frame(before, after),
-        ensures compiled_sources(before) == compiled_sources(after),
-    {
-        assert(compiled_sources(before) =~= compiled_sources(after));
-    }
-
-    pub(crate) proof fn lemma_compiled_mode_frame(before: Seq<CompiledRule>, after: Seq<CompiledRule>, index: int)
-        requires compiled_table_frame(before, after), 0 <= index < before.len(),
-        ensures after[index].mode_spec() == before[index].mode_spec(),
-    { reveal(CompiledRule::mode_spec); }
-
     pub proof fn lemma_compiled_source_mode(compiled: CompiledRule, mode: RuleMode)
         requires compiled_wf(compiled), mode == compiled.mode_spec(),
         ensures mode == source_rule(compiled).mode,
@@ -267,32 +244,6 @@ pub mod verify {
         }
     }
 
-    /// If this source fits the actual acquired environment, only operational errors remain.
-    pub proof fn lemma_constructor_input_complete(store: Arc<Store>, rule: Rule, tx: Transaction,
-        result: Result<CompiledRule, CompileError>)
-        requires construction_result(store, rule, tx, result), dsl::rule_wf(rule@),
-            history_syntax::spec::records::compatible(junco_core::compile::registry_ty(tx.before.fields), dsl::rule_ty(rule@)),
-            (junco_core::compile::registry_names(tx.before.fields) + dsl::rule_fields(rule@)).len() <= store.capacity_spec(),
-        ensures result is Ok || (result matches Err(CompileError::Runtime(e)) && dsl::resource_error(e)),
-    {
-        if let Err(e) = result {
-            match e {
-                CompileError::DuplicateHeadField { field } => {
-                    let (i, j) = choose|i: int, j: int| 0 <= i < j < rule@.head.len()
-                        && (#[trigger] rule@.head[i]).0 == field@ && (#[trigger] rule@.head[j]).0 == field@;
-                    assert(rule@.head[i].0 != rule@.head[j].0);
-                },
-                CompileError::VariableFieldConflict { name } => {
-                    let (i, j) = choose|i: int, j: int| 0 <= i < j < rule@.head.len()
-                        && (#[trigger] rule@.head[i]).1 == history_syntax::spec::records::PatternView::Variable(name@)
-                        && (#[trigger] rule@.head[j]).1 == history_syntax::spec::records::PatternView::Variable(name@);
-                    assert(dsl::distinct_names(rule@.head[i].1, rule@.head[j].1));
-                },
-                _ => {},
-            }
-        }
-    }
-
     pub open spec fn constructor_result(store: Arc<Store>, rule: Rule, result: Result<CompiledRule, CompileError>) -> bool {
         let empty = books::base_snapshot(&*store);
         &&& (result matches Ok(c) ==> constructed(c, rule, store))
@@ -314,13 +265,6 @@ pub mod verify {
         }
     }
 
-    pub proof fn lemma_decision_input_complete(before: CompiledRule, after: CompiledRule, history: History,
-        candidate: Record, result: Result<Option<bool>, HistoryError>)
-        requires decision_result(before, after, history, candidate, result), history_syntax::spec::records::record_wf(candidate),
-            junco_core::compile::record_typed(decision_transaction(after).before.fields, candidate@),
-        ensures !(result matches Err(e) && dsl::input_error(e)),
-    {}
-
     /// Eliminates a checked decision without revealing graphs, maps, or cursors.
     pub proof fn lemma_decision_result_facts(
         before: CompiledRule, after: CompiledRule, history: History,
@@ -328,7 +272,7 @@ pub mod verify {
         requires decision_result(before, after, history, candidate, result),
         ensures compiled_wf(after), compiled_structure_frame(before, after),
             source_rule(after) == source_rule(before), compiled_store(after) == compiled_store(before),
-            compiled_snapshot_frame(before, after),
+            compiled_snapshot(after) == compiled_snapshot(before),
             result != Err(HistoryError::WrongHistoryOwner) ==>
                 crate::spec::monitor::input_outcome(decision_transaction(after), candidate, result),
             no_invariant_failure(result),

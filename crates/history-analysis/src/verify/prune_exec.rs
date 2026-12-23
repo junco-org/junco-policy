@@ -5,6 +5,7 @@ use crate::native::groups;
 use crate::prune::{Antichain, Decomposition, Entry, Parts, Root};
 use crate::verify::simulation_exec::semantic_le;
 use alloc::boxed::Box;
+use history_semantics::normalize_verify::regex_ids_valid;
 use history_semantics::verify::refinement::{
     encoding, implementation, inclusion, pruning as paper, search,
 };
@@ -26,16 +27,6 @@ pub open spec fn parts_key_obligations() -> bool {
         && forall|a: Parts, b: Parts| #[trigger] a.eq_spec(&b) ==> a@ == b@
 }
 
-/// `Parts` equality is view equality and its hash a function of the view (`key_laws`).
-pub(crate) proof fn lemma_parts_key_obligations()
-    ensures parts_key_obligations(),
-{
-}
-
-pub(crate) open spec fn valid(g: model::Graph, ids: Seq<RegexId>) -> bool {
-    forall|i: int| 0 <= i < ids.len() ==> ids[i]@ < g.regexes.len()
-}
-
 pub(crate) open spec fn ordered(ids: Seq<RegexId>) -> bool {
     forall|i: int,j: int| 0 <= i < j < ids.len() ==> ids[i]@ < ids[j]@
 }
@@ -52,8 +43,8 @@ pub(crate) proof fn lemma_ordered(ids: Seq<RegexId>)
 }
 
 pub(crate) proof fn lemma_valid_push(g: model::Graph,ids: Seq<RegexId>,id: RegexId)
-    requires valid(g,ids),id@ < g.regexes.len(),
-    ensures valid(g,ids.push(id)),
+    requires regex_ids_valid(g,ids),id@ < g.regexes.len(),
+    ensures regex_ids_valid(g,ids.push(id)),
 {
     assert forall|i: int| 0 <= i < ids.push(id).len() implies ids.push(id)[i]@ < g.regexes.len() by {
         if i < ids.len() { assert(ids.push(id)[i] == ids[i]); }
@@ -74,8 +65,8 @@ pub(crate) proof fn lemma_ordered_push(ids: Seq<RegexId>,id: RegexId)
 }
 
 pub(crate) proof fn lemma_valid_set(g: model::Graph,before: Seq<RegexId>,after: Seq<RegexId>)
-    requires valid(g,before),before.to_set() == after.to_set(),
-    ensures valid(g,after),
+    requires regex_ids_valid(g,before),before.to_set() == after.to_set(),
+    ensures regex_ids_valid(g,after),
 {
     assert forall|i: int| 0 <= i < after.len() implies after[i]@ < g.regexes.len() by {
         assert(before.to_set().contains(after[i]));
@@ -88,7 +79,7 @@ pub(crate) open spec fn lifted(g: model::Graph, ids: Seq<RegexId>) -> Set<Regex<
 }
 
 pub(crate) open spec fn decomposition_valid(g: model::Graph, d: Decomposition) -> bool {
-    valid(g, d.parts.view()) && valid(g, d.pieces.view())
+    regex_ids_valid(g, d.parts.view()) && regex_ids_valid(g, d.pieces.view())
         && ordered(d.parts.view()) && ordered(d.pieces.view())
 }
 
@@ -111,7 +102,7 @@ pub(crate) open spec fn root_matches(root: Root, kind: model::RegexKindNode) -> 
 
 pub(crate) open spec fn root_semantics(g: model::Graph,id: RegexId,root: Root) -> bool {
     match root {
-        Root::Intersect(cs) => valid(g,cs.view()) && ordered(cs.view())
+        Root::Intersect(cs) => regex_ids_valid(g,cs.view()) && ordered(cs.view())
             && model::lift_regex(g,id@) == Regex::Intersect(model::lift_regexes(g,model::regex_ids(cs.view()))),
         Root::Not(inner) => inner@ < g.regexes.len()
             && model::lift_regex(g,id@) == Regex::Not(Box::new(model::lift_regex(g,inner@))),
@@ -327,7 +318,7 @@ pub(crate) proof fn lemma_intersection(g: model::Graph, cs: Seq<RegexId>, q: Reg
 
 pub(crate) open spec fn valid_entry(g: model::Graph,table: ConstraintTable,key: Parts,
     entry: Entry) -> bool {
-    valid(g,key.view()) && entry.constraint < table@.len() && valid(g,entry.pieces@)
+    regex_ids_valid(g,key.view()) && entry.constraint < table@.len() && regex_ids_valid(g,entry.pieces@)
 }
 
 pub(crate) open spec fn entries_valid(a: Antichain, g: model::Graph, table: ConstraintTable) -> bool {
@@ -435,8 +426,8 @@ pub(crate) proof fn lemma_dead(g: model::Graph, d: Decomposition, q: Regex<model
 }
 
 pub(crate) proof fn lemma_lifted_frame(a: model::Graph,b: model::Graph,ids: Seq<RegexId>)
-    requires model::tables_wf(a),model::tables_extend(a,b),valid(a,ids),
-    ensures valid(b,ids),lifted(a,ids) == lifted(b,ids),
+    requires model::tables_wf(a),model::tables_extend(a,b),regex_ids_valid(a,ids),
+    ensures regex_ids_valid(b,ids),lifted(a,ids) == lifted(b,ids),
 {
     assert forall|i: int| 0 <= i < ids.len() implies
         model::lift_regex(a,ids[i]@) == model::lift_regex(b,ids[i]@) by {

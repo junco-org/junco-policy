@@ -163,7 +163,7 @@ impl Decomposition {
                     g == facade::graph(*language), model::graph_wf(g),
                     residual@ < g.regexes.len(), index <= children.view().len(),
                     facade::abs(*language,residual) == Regex::Intersect(model::lift_regexes(g,model::regex_ids(children.view()))),
-                    valid(g,children.view()), valid(g,parts.view()),valid(g,pieces.view()),
+                    norm::regex_ids_valid(g,children.view()), norm::regex_ids_valid(g,parts.view()),norm::regex_ids_valid(g,pieces.view()),
                     ordered(children.view()),ordered(parts.view()),
                     forall|i: int| 0 <= i < parts.view().len() ==> parts.view()[i]@ < children.view()[index as int]@
                         || index == children.view().len(),
@@ -385,7 +385,7 @@ fn complemented(
 
 #[verus_verify]
 #[verus_spec(result => requires facade::language_wf(*old(language)),
-    valid(facade::graph(*old(language)),pieces.view()),
+    norm::regex_ids_valid(facade::graph(*old(language)),pieces.view()),
     ensures *final(language) == *old(language),
         residual@ < facade::graph(*final(language)).regexes.len()
             ==> junco_core::verify::history_specs::no_invariant_failure(result),
@@ -393,7 +393,7 @@ fn complemented(
             ==> (result matches Err(error) ==> resource_error(error)),
         result matches Ok(values) ==>
         residual@ < facade::graph(*final(language)).regexes.len()
-        && valid(facade::graph(*final(language)),values.view())
+        && norm::regex_ids_valid(facade::graph(*final(language)),values.view())
         && forall|n: Regex<model::Test>| #[trigger] lifted(facade::graph(*final(language)),values.view()).contains(n)
             == (lifted(facade::graph(*old(language)),pieces.view()).contains(n)
                 || paper::union_ops(facade::abs(*final(language),residual)).contains(n)))]
@@ -407,15 +407,15 @@ fn push_pieces(
     let values = language.read_regex(residual,verus_exec_expr! {
         move |view: RegexView<'_>| -> (values: SmallVec<[RegexId;8]>)
             requires model::graph_wf(g), residual@ < g.regexes.len(),
-                view@ == g.regexes[residual@ as int],valid(g,before),pieces.view() == before,
-            ensures valid(g,values.view()), forall|n: Regex<model::Test>|
+                view@ == g.regexes[residual@ as int],norm::regex_ids_valid(g,before),pieces.view() == before,
+            ensures norm::regex_ids_valid(g,values.view()), forall|n: Regex<model::Test>|
                 lifted(g,values.view()).contains(n) == (lifted(g,before).contains(n)
                     || paper::union_ops(model::lift_regex(g,residual@)).contains(n)),
         {
             let mut pieces = pieces;
             proof! {
                 norm::regex_unfold(g,residual@); lemma_lifted(g,before);
-                assert(pieces.view() == before); assert(valid(g,pieces.view()));
+                assert(pieces.view() == before); assert(norm::regex_ids_valid(g,pieces.view()));
             }
             match view.kind {
                 RegexKindView::Union(children) => {
@@ -597,9 +597,9 @@ impl Antichain {
                 let mut bit = 0;
                 #[cfg_attr(verus_keep_ghost,verus_spec(invariant
                     bit <= parts.view().len(),parts.view().len() <= ENUMERATED_PARTS,
-                    parts.view() == state.parts.view(),valid(facade::graph(*language),parts.view()),
+                    parts.view() == state.parts.view(),norm::regex_ids_valid(facade::graph(*language),parts.view()),
                     subset.view().to_set().subset_of(parts.view().to_set()),
-                    valid(facade::graph(*language),subset.view()),
+                    norm::regex_ids_valid(facade::graph(*language),subset.view()),
                     decomposition_valid(facade::graph(*language),*state),
                     decreases parts.view().len()-bit))]
                 while bit < parts.0.len() {
@@ -641,7 +641,7 @@ impl Antichain {
         crate::verify::constraint_wf(*constraint),entries_valid(*self,facade::graph(*old(language)),*constraints),
         forall|i: int| 0 <= i < constraints@.len() ==> constraints@[i].len() == constraint@.len(),
         decomposition_valid(facade::graph(*old(language)),*state),parts_key_obligations(),
-        parts.view().to_set().subset_of(state.parts.view().to_set()),valid(facade::graph(*old(language)),parts.view()),
+        parts.view().to_set().subset_of(state.parts.view().to_set()),norm::regex_ids_valid(facade::graph(*old(language)),parts.view()),
         memo_wf(*old(simulation),*old(language)),memo_obligations(),
         ensures *final(language) == *old(language),memo_wf(*final(simulation),*final(language)),
             junco_core::verify::history_specs::no_invariant_failure(result),

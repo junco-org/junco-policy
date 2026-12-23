@@ -416,15 +416,6 @@ pub mod verify {
         books::transaction_frame(&*raw::store_of(before.history), raw::history_snapshot(before.history), before.tx@.after, after.tx@)
     }
 
-    pub proof fn lemma_acquisition(before: Validator, after: Validator)
-        requires before.wf(), acquisition(before,after),
-        ensures ty_le(before@.store_ty, registry_ty(after.transaction().before.fields)),
-            before@.store_fields.subset_of(registry_names(after.transaction().before.fields)),
-            before@.capacity == after.transaction().before.book.len(),
-            books::transaction_frame(&*raw::store_of(validator_history(before)), raw::history_snapshot(validator_history(before)),
-            before.transaction().after, after.transaction()),
-    { lemma_registry_monotone(before.tx@.after.fields,after.tx@.before.fields,before@.capacity); }
-
     /// Every retained rule typechecks against the store's record type; every committed record inhabits it.
     pub proof fn lemma_validator_typed(v: Validator)
         requires v.wf(),

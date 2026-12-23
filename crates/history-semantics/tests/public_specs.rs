@@ -40,7 +40,7 @@ fn vec_history(events: Vec<Record>, fields: &[(&str, Ty)]) -> (result: Result<Hi
         && value.spec_numeric().spec_revision() == 0,
 {
     let store = Arc::new(Store::new(fields)?);
-    proof { history_specs::lemma_vec_into_iter_yields(events); }
+    proof { history_syntax::verify::records::lemma_vec_field_input(events); }
     let value = History::from_events(store, events)?;
     proof { history::lemma_initialized_history_facts(value, store); }
     Ok(value)
@@ -82,7 +82,7 @@ fn compiled_truth_table(
     let store = Arc::new(Store::new(fields)?);
     let owner = share_store(&store);
     proof { books::lemma_same_store_owner_identity(store, owner); }
-    proof { history_specs::lemma_vec_into_iter_yields(events); }
+    proof { history_syntax::verify::records::lemma_vec_field_input(events); }
     let value = History::from_events(owner, events)?;
     let tail = if universal { RegexExpr::All } else { RegexExpr::Empty };
     let source = Rule::new(mode, head, tail);
@@ -140,7 +140,7 @@ fn empty_policy(events: Vec<Record>, candidate: &Record, fields: &[(&str, Ty)])
 {
     let store = Arc::new(Store::new(fields)?);
     let owner = share_store(&store);
-    proof { history_specs::lemma_vec_into_iter_yields(events); }
+    proof { history_syntax::verify::records::lemma_vec_field_input(events); }
     let value = History::from_events(owner, events)?;
     let rules = Vec::<history_semantics::policy::PolicyRule<()>>::new();
     let mut state = CompiledPolicy::new(store, rules)?;
@@ -186,7 +186,7 @@ fn trace_first_diagnostic<D0: Fn(&Record) -> (String, Vec<String>) + Send + Sync
     let store = Arc::new(Store::new(fields)?);
     let owner = share_store(&store);
     proof { books::lemma_same_store_owner_identity(store, owner); }
-    proof { history_specs::lemma_vec_into_iter_yields(events); }
+    proof { history_syntax::verify::records::lemma_vec_field_input(events); }
     let value = History::from_events(owner, events)?;
     proof { history::lemma_initialized_history_facts(value, owner); }
     let first = Rule::new(RuleMode::Forbid, first_head, RegexExpr::All);
@@ -216,7 +216,7 @@ fn trace_first_diagnostic<D0: Fn(&Record) -> (String, Vec<String>) + Send + Sync
     let mut rules = Vec::new();
     rules.push(first);
     rules.push(second);
-    proof { history_specs::lemma_vec_into_iter_yields(rules); }
+    proof { history_syntax::verify::records::lemma_vec_field_input(rules); }
     let ghost items = rules@;
     let mut state = TracePolicy::new(store, rules)?;
     proof {
@@ -345,8 +345,8 @@ fn trace_observations(rules: Vec<TraceRule>, events: Vec<Record>, candidate: &Re
     let store = Arc::new(Store::new(fields)?);
     let owner = share_store(&store);
     proof {
-        history_specs::lemma_vec_into_iter_yields(events);
-        history_specs::lemma_vec_into_iter_yields(rules);
+        history_syntax::verify::records::lemma_vec_field_input(events);
+        history_syntax::verify::records::lemma_vec_field_input(rules);
     }
     let value = History::from_events(owner, events)?;
     proof { history::lemma_initialized_history_facts(value, owner); }

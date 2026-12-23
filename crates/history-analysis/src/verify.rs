@@ -695,10 +695,6 @@ pub(crate) open spec fn register_count(current: implementation::RegisterView, re
     }
 }
 
-pub(crate) open spec fn split_capacity(g: Constraint, operands: Operands, universes: Universes) -> bool {
-    let sizes = Seq::new(g@.len(), |i: int| register_count(g.0[i]@, operands.register[i], operands.constants[i].view(), universes[i]));
-    forall|i: int| 0 <= i <= sizes.len() ==> product_size(sizes.take(i)) <= usize::MAX
-}
 }
 
 verus! {
@@ -1062,11 +1058,6 @@ pub(crate) proof fn lemma_register_bounded(register: RegisterConstraint)
     }
 }
 
-pub(crate) proof fn lemma_domain_bounded(universe: Universe)
-    ensures domain_view(universe) matches Some(vs) ==> bounded_codes(vs),
-{
-    if let Some(values) = universe { lemma_codes((*values)@); }
-}
 }
 
 verus! {
@@ -1132,7 +1123,7 @@ pub(crate) proof fn lemma_split_options_sound(g: Constraint, operands: Operands,
 assert forall|i: int| #![trigger target[i]] 0 <= i < g@.len() implies
         (exists|v: nat| register_allowed(domain_view(universes[i]), v) && register_sat(target[i], v))
         && (forall|v: nat| register_sat(target[i], v) ==> register_sat(g.0[i]@, v)) by {
-        lemma_register_bounded(g.0[i]); lemma_domain_bounded(universes[i]); lemma_codes(operands.constants[i].view());
+        lemma_register_bounded(g.0[i]); if let Some(values) = universes[i] { lemma_codes((*values)@); } lemma_codes(operands.constants[i].view());
 assert(g@[i] == g.0@[i]@);
 assert(g.0[i] == g.0@[i]);
 assert(register_sat(g@[i], theta0[i]));
@@ -1295,10 +1286,6 @@ pub(crate) proof fn lemma_option_views_push(values: Seq<Option<Class>>, value: O
     values.to_set().lemma_set_map_insert_commute(value, |c: Option<Class>| class_option(c));
 }
 
-pub(crate) open spec fn letter_capacity(g: Constraint, operands: Operands, universes: Universes) -> bool {
-    let sizes = letter_axes(g, operands, universes).map_values(|axis: Set<Option<implementation::ClassView>>| axis.len());
-    forall|i: int| 0 <= i <= sizes.len() ==> product_size(sizes.take(i)) <= usize::MAX
-}
 }
 
 verus! {
@@ -2112,11 +2099,6 @@ pub(crate) proof fn lemma_constraint_view_at(values: Seq<Constraint>, index: int
     else { assert(values[index] == values.last()); }
 }
 
-pub(crate) proof fn lemma_refined_letters_ready(g: Constraint, operands: Operands, universes: Universes, refined: Constraint)
-    requires shape_wf(g, operands, universes), split_views(g, operands, universes).contains(refined@),
-    ensures letters_ready(refined@, operands, universes),
-{ lemma_refined_ready(g, operands, universes, refined@); }
-
 }
 
 verus! {
@@ -2505,27 +2487,11 @@ pub(crate) mod table {
         }
     }
 
-    pub(crate) open spec fn test_dag(test: FlatTest<u64>, index: nat) -> bool {
-        match test {
-            FlatTest::And(children) | FlatTest::Or(children) =>
-                flat::references_before(children@, index),
-            _ => true,
-        }
-    }
-
     pub(crate) open spec fn dag(pair: FlatPair<u64>) -> bool {
-        (forall|i: int| 0 <= i < pair.tests@.len() ==> test_dag(#[trigger] pair.tests@[i], i as nat))
+        (forall|i: int| 0 <= i < pair.tests@.len() ==> numeric::source_test_dag(#[trigger] pair.tests@[i], i as nat))
         && (forall|i: int| 0 <= i < pair.regexes@.len() ==>
             flat::regex_wf(#[trigger] pair.regexes@[i], i as nat, pair.tests@.len()))
     }
-
-    pub(crate) proof fn lemma_dag_elim(pair: FlatPair<u64>)
-        requires dag(pair),
-        ensures forall|i: int| 0 <= i < pair.tests@.len()
-            ==> test_dag(#[trigger] pair.tests@[i], i as nat),
-            forall|i: int| 0 <= i < pair.regexes@.len()
-                ==> flat::regex_wf(#[trigger] pair.regexes@[i], i as nat, pair.tests@.len()),
-    {}
 
     pub(crate) proof fn lemma_structural_dag(pair: FlatPair<u64>)
         requires flat::structural_wf(pair),
@@ -2534,7 +2500,7 @@ pub(crate) mod table {
         reveal(flat::structural_wf);
         reveal(flat::prefix_wf);
         assert forall|i: int| 0 <= i < pair.tests@.len() implies
-            test_dag(pair.tests@[i], i as nat) by {
+            numeric::source_test_dag(pair.tests@[i], i as nat) by {
             assert(flat::test_wf(pair.head@, pair.tests@[i], i as nat));
             reveal(flat::test_wf);
         }
@@ -2595,8 +2561,8 @@ pub(crate) mod table {
     }
 
     pub(crate) proof fn lemma_test_shift_wf(a: FlatTest<u64>, b: FlatTest<u64>, index: nat, by: nat)
-        requires test_dag(a, index), test_shift(a, b, by),
-        ensures test_dag(b, index + by),
+        requires numeric::source_test_dag(a, index), test_shift(a, b, by),
+        ensures numeric::source_test_dag(b, index + by),
     {
         match (a, b) {
             (FlatTest::And(x), FlatTest::And(y)) | (FlatTest::Or(x), FlatTest::Or(y)) => {
@@ -2632,7 +2598,7 @@ pub(crate) mod table {
         decreases index,
     {
         reveal_with_fuel(numeric::source_test, 1);
-        assert(test_dag(source.tests@[index as int], index));
+        assert(numeric::source_test_dag(source.tests@[index as int], index));
         assert(test_shift(source.tests@[index as int], target.tests@[(index + by) as int], by));
         match (source.tests@[index as int], target.tests@[(index + by) as int]) {
             (FlatTest::And(x), FlatTest::And(y)) | (FlatTest::Or(x), FlatTest::Or(y)) => {

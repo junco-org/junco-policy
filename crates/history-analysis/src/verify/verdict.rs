@@ -81,7 +81,7 @@ pub(crate) open spec fn head_codes_wf(c: Constants, head: Seq<FlatHead<u64>>) ->
 pub(crate) open spec fn constraint_codes_wf(c: Constants, g: implementation::ConstraintView) -> bool {
     &&& g.len() == (history_syntax::MAX_ARITY as nat)
     &&& forall|field: Component, v: nat| field.0 < g.len()
-        && #[trigger] exec::register_names(implementation::register_of(g, field)).contains(v)
+        && #[trigger] crate::verify::register_codes(implementation::register_of(g, field)).contains(v)
             ==> code_field(c, field, v)
 }
 
@@ -299,7 +299,7 @@ pub(crate) proof fn lemma_root_payload(a: PolicyAnalyzer, l: SymbolicLanguage,
                 assert(code_field(a.constants, field, v));
             }
         } else {
-            assert(exec::register_names(implementation::register_of(g, field)).contains(v));
+            assert(crate::verify::register_codes(implementation::register_of(g, field)).contains(v));
             assert(code_field(a.constants, field, v));
         }
     }
@@ -326,12 +326,6 @@ pub(crate) open spec fn tail_input_wf(c: Constants, i: TailInput) -> bool {
     &&& total_of(i.left_lowered, i.left_numeric) && total_of(i.right_lowered, i.right_numeric)
 }
 
-pub(crate) open spec fn difference_source(i: TailInput, p: FlatPair<u64>) -> bool {
-    forall|theta: Subst, w: Seq<EventView>| numeric::source_regex(p, p.root as nat, theta, w)
-        == (numeric::source_regex(i.left_numeric, i.left_numeric.root as nat, theta, w)
-            && !numeric::source_regex(i.right_numeric, i.right_numeric.root as nat, theta, w))
-}
-
 pub(crate) open spec fn difference_language(i: TailInput, q: language::Regex<model::Test>) -> bool {
     forall|theta: Subst, w: Seq<EventView>| language::event_wf(theta, theta.len()) ==> encoding::n_lang(theta, q, w)
         == (numeric::source_regex(i.left_numeric, i.left_numeric.root as nat, theta, w)
@@ -343,13 +337,6 @@ pub(crate) open spec fn tail_ready(a: PolicyAnalyzer, i: TailInput, q: language:
         && pair_ordered(a, i.left_numeric) && pair_ordered(a, i.right_numeric)
 }
 
-
-pub(crate) proof fn lemma_numeric_head_sat(h: encoding::NHead, theta: Subst)
-    requires h.len() == theta.len(), h.len() <= history_syntax::MAX_ARITY,
-    ensures inclusion::sat_by(theta, inclusion::head_constraint(h)) == encoding::n_head_matches(h, theta),
-{
-    inclusion::lemma_head_sat(h, theta);
-}
 
 pub(crate) proof fn lemma_empty_language(theta: Subst, w: Seq<EventView>)
     ensures !encoding::n_lang(theta, language::Regex::<model::Test>::Empty, w),
@@ -382,7 +369,7 @@ proof fn lemma_embed_failure(a: PolicyAnalyzer, i: TailInput, q: language::Regex
     typed::lemma_pair_order_ready(a, i.left_numeric, c, h);
     typed::lemma_pair_order_ready(a, i.right_numeric, c, h);
     typed::lemma_source_failure(i.left, i.right, i.left_lowered, i.right_lowered, i.left_numeric, i.right_numeric, a.constants, coding, c, h);
-    lemma_numeric_head_sat(typed::template_head(i.left_numeric), coding.theta);
+    inclusion::lemma_head_sat(typed::template_head(i.left_numeric), coding.theta);
     lemma_empty_language(coding.theta, coding.w);
     coding
 }
@@ -427,7 +414,7 @@ pub(crate) proof fn lemma_no_candidates(a: PolicyAnalyzer, i: TailInput)
             typed::lemma_pair_order_ready(a, i.right_numeric, c, h);
             typed::lemma_source_failure(i.left, i.right, i.left_lowered, i.right_lowered, i.left_numeric, i.right_numeric, a.constants, coding, c, h);
             let theta = coding.theta;
-            lemma_numeric_head_sat(typed::template_head(i.left_numeric), theta);
+            inclusion::lemma_head_sat(typed::template_head(i.left_numeric), theta);
             assert(inclusion::satisfiable(ndomains(a.universes), inclusion::head_constraint(typed::template_head(i.left_numeric))));
         }
     }
@@ -458,7 +445,7 @@ pub(crate) proof fn lemma_counterexample(a: PolicyAnalyzer, i: TailInput, q: lan
         let w = coding.w;
         assert(inclusion::inclusion_cex(ndomains(a.universes), inclusion::head_constraint(typed::template_head(i.left_numeric)),
             q, language::Regex::Empty, theta, w));
-        lemma_numeric_head_sat(typed::template_head(i.left_numeric), theta);
+        inclusion::lemma_head_sat(typed::template_head(i.left_numeric), theta);
         typed::lemma_pair_order_ready(a, i.left_numeric, c, h);
         typed::lemma_pair_order_ready(a, i.right_numeric, c, h);
         typed::lemma_source_failure(i.left, i.right, i.left_lowered, i.right_lowered, i.left_numeric, i.right_numeric, a.constants, coding, c, h);
@@ -524,15 +511,6 @@ pub(crate) proof fn lemma_numeric_refutation(a: PolicyAnalyzer, i: NumericInput,
     }
 }
 
-pub(crate) proof fn lemma_outcome_difference(d: encoding::NDomains, start: search::Item,
-    i: NumericInput, outcome: search::Outcome)
-    requires search::initial_ok(start.state, i.left, i.right),
-        exec::search_result(d, start, outcome),
-    ensures search::outcome_ok(d, start.constraint, i.left, i.right, outcome),
-{
-    reveal(exec::search_result);
-}
-
 /// Compose the numeric decision with the named-record question.
 pub(crate) proof fn lemma_tail_decision_full(a: PolicyAnalyzer, i: TailInput,
     n: NumericInput, g: implementation::ConstraintView, decision: NumericDecision)
@@ -582,7 +560,7 @@ pub(crate) proof fn lemma_head_payload(c: Constants, head: Seq<FlatHead<u64>>,
     ensures constraint_codes_wf(c, g@),
 {
     assert forall|field: Component, v: nat| field.0 < g.0@.len()
-        && exec::register_names(implementation::register_of(g@, field)).contains(v)
+        && crate::verify::register_codes(implementation::register_of(g@, field)).contains(v)
         implies code_field(c, field, v) by {
         let k = component_index(field) as int;
         match head[k] { FlatHead::Constant(_) => {}, FlatHead::Bind => {}, FlatHead::Any => {} }
@@ -609,7 +587,7 @@ pub(crate) proof fn lemma_refutation_input(a: PolicyAnalyzer, start: search::Ite
         assert(r.constraint@.len() == vocabulary.len());
         assert forall|field: Component| field.0 < r.constraint.0@.len() implies slots::register_codes_ok(a.constants, field,
             implementation::register_of(r.constraint@, field)) by {
-            assert forall|v: nat| exec::register_names(implementation::register_of(r.constraint@, field)).contains(v)
+            assert forall|v: nat| crate::verify::register_codes(implementation::register_of(r.constraint@, field)).contains(v)
                 implies code_field(a.constants, field, v) by {}
             match implementation::register_of(r.constraint@, field) {
                 implementation::RegisterView::Equals(_) => {}, implementation::RegisterView::Differs(_) => {},
@@ -617,7 +595,6 @@ pub(crate) proof fn lemma_refutation_input(a: PolicyAnalyzer, start: search::Ite
         }
         assert forall|j: int| 0 <= j < r.letters@.len() implies
             slots::letter_codes_ok(a.constants, ndomains(a.universes), r.letters@[j]@, r.alphabets@[j]) by {
-            exec::lemma_letter_payload(a.constants, vocabulary, a.universes, r.letters@[j]@, r.alphabets@[j]);
         }
         assert(inclusion::satisfiable(ndomains(a.universes), implementation::constraint_of(r.constraint@)));
     }

@@ -22,29 +22,10 @@ pub open spec fn no_invariant_compile_failure<T>(result: Result<T, crate::errors
 }
 
 
-/// Exact yielded items for conversions whose result obeys the prophetic iterator laws.
-#[verifier::prophetic]
-pub open spec fn into_iter_yields<I: IntoIterator>(input: I, items: Seq<I::Item>) -> bool {
-    forall|iter: I::IntoIter|
-        #[trigger] call_ensures(I::into_iter, (input,), iter)
-        ==> iter.obeys_prophetic_iter_laws() && iter.remaining() == items
-}
-
-/// Owned vectors convert without changing their exact item sequence.
-pub proof fn lemma_vec_into_iter_yields<T>(input: Vec<T>)
-    ensures into_iter_yields(input, input@),
-{
-    assert forall|iter: alloc::vec::IntoIter<T>|
-        #[trigger] call_ensures(Vec::<T>::into_iter, (input,), iter)
-        implies iter.obeys_prophetic_iter_laws() && iter.remaining() == input@ by {
-        assert(iter.remaining() == input@);
-    }
-}
-
 /// Iterator identity conversion preserves the caller's established prophetic laws.
 pub proof fn lemma_iterator_into_iter_yields<I: Iterator>(input: I)
     requires input.obeys_prophetic_iter_laws(),
-    ensures into_iter_yields(input, input.remaining()),
+    ensures history_syntax::spec::records::field_input(input, input.remaining()),
 {
     assert forall|iter: I|
         #[trigger] call_ensures(I::into_iter, (input,), iter)
@@ -700,10 +681,6 @@ pub enum HeadField { Any, Constant(nat), Bind }
 
 pub type Head = Seq<HeadField>;
 
-pub open spec fn head_field(head: Head, field: Component) -> HeadField {
-    head[field.0 as int]
-}
-
 pub open spec fn head_field_match(head: HeadField, request: nat, binding: nat) -> bool {
     match head {
         HeadField::Any => binding == 0,
@@ -745,21 +722,6 @@ pub open spec fn src_test_holds(theta: Subst, test: SrcTest, event: EventView) -
     }
 }
 
-pub open spec fn term_wf(field: Component, term: Term, head: Head) -> bool {
-    field.0 < head.len() && match term {
-        Term::Constant(value) => 0 < value <= u64::MAX,
-        Term::Variable(variable) => variable == field && head_field(head, field) is Bind,
-        Term::Absent => true,
-    }
-}
-
-pub open spec fn head_wf(head: Head) -> bool {
-    1 <= head.len() <= MAX_ARITY && forall|i: int| 0 <= i < head.len() ==> match #[trigger] head[i] {
-        HeadField::Constant(value) => 0 < value <= u64::MAX,
-        _ => true,
-    }
-}
-
 pub open spec fn test_wf(test: SrcTest, head: Head) -> bool
     decreases test,
 {
@@ -768,7 +730,11 @@ pub open spec fn test_wf(test: SrcTest, head: Head) -> bool
         SrcTest::And(children) | SrcTest::Or(children) => forall|i: int|
             0 <= i < children.len() ==> test_wf(children[i], head),
         SrcTest::Eq(field, term) | SrcTest::Neq(field, term)
-        | SrcTest::Gt(field, term) | SrcTest::Ngt(field, term) => term_wf(field, term, head),
+        | SrcTest::Gt(field, term) | SrcTest::Ngt(field, term) => (field.0 < head.len() && match term {
+            Term::Constant(value) => 0 < value <= u64::MAX,
+            Term::Variable(variable) => variable == field && (head[field.0 as int]) is Bind,
+            Term::Absent => true,
+        }),
     }
 }
 
@@ -843,28 +809,6 @@ pub proof fn lemma_selected_end(consumed: nat, target: nat, batch_size: nat)
         target - consumed <= batch_size ==> selected_end(consumed, target, batch_size) == target,
 { }
 
-pub proof fn lemma_batch_suffix_composition<L>(sem: spec_fn(L, EventView) -> bool,
-    history: Seq<EventView>, root: Regex<L>, consumed: nat, end: nat)
-    requires consumed <= end <= history.len(),
-    ensures derive_word(sem, history.subrange(history.len() - end, history.len() - consumed),
-        derive_word(sem, history.skip(history.len() - consumed), root))
-        == derive_word(sem, history.skip(history.len() - end), root),
-{
-    let batch = history.subrange(history.len() - end, history.len() - consumed);
-    let suffix = history.skip(history.len() - consumed);
-    assert(batch + suffix =~= history.skip(history.len() - end));
-    lemma_derive_word_append(sem, batch, suffix, root);
-}
-
-pub proof fn lemma_full_target_answer<L>(sem: spec_fn(L, EventView) -> bool,
-    history: Seq<EventView>, root: Regex<L>, target: nat)
-    requires target <= history.len(),
-    ensures nullable(derive_word(sem, history.take(target as int), root))
-        == numeric_lang(sem, root, history.take(target as int)),
-{
-    lemma_derive_word_nullable(sem, history.take(target as int), root);
-}
-
 pub struct HistoryStateView {
     pub events: Seq<EventView>,
     pub revision: nat,
@@ -905,40 +849,6 @@ pub proof fn lemma_revision_chain_preserves_prefix(states: Seq<HistoryStateView>
     }
 }
 
-/// Same-revision snapshots refer to an immutable prefix, not to the current length.
-pub open spec fn snapshot_valid(captured: Seq<EventView>, revision: nat,
-    current: Seq<EventView>, current_revision: nat) -> bool {
-    revision == current_revision && captured.is_prefix_of(current)
-}
-
-pub proof fn lemma_append_preserves_snapshot(captured: Seq<EventView>, revision: nat,
-    current: Seq<EventView>, suffix: Seq<EventView>)
-    requires snapshot_valid(captured, revision, current, revision),
-    ensures snapshot_valid(captured, revision, current + suffix, revision),
-{
-    assert(captured.len() <= current.len());
-    assert((current + suffix).take(captured.len() as int) =~= captured);
-}
-
-pub proof fn lemma_truncate_invalidates_snapshot(captured: Seq<EventView>, revision: nat,
-    current: Seq<EventView>, keep: nat)
-    requires keep < current.len(), revision < u64::MAX,
-    ensures !snapshot_valid(captured, revision, current.take(keep as int), revision + 1),
-{ }
-
-pub proof fn lemma_exact_utf8_equality(left: Seq<char>, right: Seq<char>)
-    ensures (vstd::utf8::encode_utf8(left) == vstd::utf8::encode_utf8(right)) == (left == right),
-{
-    vstd::utf8::encode_utf8_decode_utf8(left);
-    vstd::utf8::encode_utf8_decode_utf8(right);
-}
-
-/// Mutex linearization composes the checked executable allocator's consecutive states.
-pub proof fn lemma_allocator_nonreuse(first: nat, after_first: nat, before_later: nat, later: nat)
-    requires after_first == first + 1, after_first <= before_later, later == before_later,
-    ensures first < later,
-{ }
-
 /// Exact UTF-8 bytes are keys; no normalization or ancestry relation is modeled.
 pub open spec fn interner_wf(paths: Map<Seq<u8>, nat>, next: nat) -> bool {
     0 < next <= u64::MAX
@@ -946,17 +856,6 @@ pub open spec fn interner_wf(paths: Map<Seq<u8>, nat>, next: nat) -> bool {
         && (forall|left: Seq<u8>, right: Seq<u8>| paths.contains_key(left)
             && paths.contains_key(right) && paths[left] == paths[right] ==> left == right)
 }
-
-pub proof fn lemma_interner_raise_frontier(paths: Map<Seq<u8>, nat>, before: nat, after: nat)
-    requires interner_wf(paths, before), before <= after <= u64::MAX,
-    ensures interner_wf(paths, after),
-{ }
-
-pub proof fn lemma_interner_exact_equality(paths: Map<Seq<u8>, nat>, next: nat,
-    left: Seq<u8>, right: Seq<u8>)
-    requires interner_wf(paths, next), paths.contains_key(left), paths.contains_key(right),
-    ensures (paths[left] == paths[right]) == (left == right),
-{ }
 
 pub proof fn lemma_interner_fresh_nonreuse(paths: Map<Seq<u8>, nat>, next: nat,
     path: Seq<u8>, allocated: nat)

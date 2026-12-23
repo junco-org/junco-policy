@@ -115,12 +115,6 @@ pub(crate) proof fn lemma_policy_covers(a: PolicyAnalyzer, left: Rule, lp0: Flat
     }
 }
 
-pub(crate) open spec fn realized_uncovered(d: encoding::NDomains, by: Seq<encoding::NRule>, left: encoding::NRule,
-    g: inclusion::Constraint, letters: Seq<search::Assignment>) -> bool {
-    forall|theta: Subst, w: Seq<EventView>| encoding::n_theta_ok(d,theta) && inclusion::sat_by(theta,g) && search::follows(d,letters,theta,w)
-        ==> encoding::n_rule_denies(left,theta,w) && !encoding::n_policy_denies(by,theta,w)
-}
-
 pub(crate) proof fn lemma_instance_embedding(a: PolicyAnalyzer, g: Constraint, letters: Seq<Letter>, alphabets: Seq<Set<model::Primitive>>,
     result: Counterexample, cand: Seq<imp::SlotView>, hist: Seq<Seq<imp::SlotView>>, f: FreshChoice, q: RecordView, h: Seq<RecordView>) -> (codes: coding::NatCoding)
     requires analyzer_state_wf(a), slots::constructed(a.constants,a.universes,g,letters,cand,hist),
@@ -246,7 +240,8 @@ pub(crate) proof fn lemma_policy_counterexample(a: PolicyAnalyzer, left: Rule, l
     by: Seq<Rule>, ps0: Seq<FlatPair<u64>>, ps: Seq<FlatPair<u64>>, ns: Seq<encoding::NRule>, g: Constraint, letters: Seq<Letter>, alphabets: Seq<Set<model::Primitive>>, result: Counterexample)
     requires analyzer_state_wf(a), rule_bridge_wf(a.constants,left,lp0,lp,ln), policy_bridge_wf(a.constants,by,ps0,ps,ns),
         slots::reconstructed(a.constants,a.universes,g,letters,alphabets,result),
-        realized_uncovered(views::ndomains(a.universes),ns,ln,imp::constraint_of(g@),exec::chain_assignments(letters,alphabets)),
+        forall|theta: Subst, w: Seq<EventView>| encoding::n_theta_ok(views::ndomains(a.universes),theta) && inclusion::sat_by(theta,imp::constraint_of(g@)) && search::follows(views::ndomains(a.universes),exec::chain_assignments(letters,alphabets),theta,w)
+            ==> encoding::n_rule_denies(ln,theta,w) && !encoding::n_policy_denies(ns,theta,w),
         pair_ordered(a,lp), policy_ordered(a,ps),
     ensures counterexample_spec(a@,result@,uncovered(rule_views(by),left@)),
         cex_has_instance(a@.domains,a@.known,result@) ==> !covers(Set::empty(), a@.domains,rule_views(by),left@),

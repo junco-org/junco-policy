@@ -153,14 +153,14 @@ impl PolicyAnalyzer {
         let result = target.covered_with(rule, policy, Some(rule))?;
         proof {
             policy_q::lemma_selected_ids(*target, policy@, Some(rule));
-            assert(policy_q::selected_rule_ids(policy@, Some(rule)) == without_rule(rule_ids(policy@), rule@));
+            assert(policy_q::selected_rule_ids(policy@, Some(rule)) == without_rule(ids_of(policy@), rule@));
             let rest = without_rule(ids_of(policy@), rule@);
             assert forall|i: int| 0 <= i < rest.len() implies #[trigger] rest[i] < self@.rules.len() by {
                 assert(rest.contains(rest[i]));
                 removal::lemma_without_rule_contains(ids_of(policy@), rule@, rest[i]);
             }
             if let Some(s) = ordered { lemma_covered_verdict(*self, s@, rule@, rest, result@); }
-            removal::lemma_redundant_decisions(self@, rule@, rule_ids(policy@), result@);
+            removal::lemma_redundant_decisions(self@, rule@, ids_of(policy@), result@);
         }
         Ok(result)
     }
@@ -213,7 +213,7 @@ impl PolicyAnalyzer {
                 orders_declared(self@, crate::spec::analyzer::policy_orders(self@.rules)),
                 valid_ids(*self, stricter@), valid_ids(*self, than@),
                 forall|j: int| 0 <= j < index ==> covers(crate::spec::analyzer::policy_orders(self@.rules), self@.domains,
-                    rules_of(self@, rule_ids(stricter@)), self@.rules[than@[j]@ as int]),
+                    rules_of(self@, ids_of(stricter@)), self@.rules[than@[j]@ as int]),
             decreases than@.len() - index,
         {
             let inclusion = self.covered_with(than[index], stricter, None)?;
@@ -232,7 +232,7 @@ impl PolicyAnalyzer {
         }
         proof {
             bridge::lemma_refinement_holds(crate::spec::analyzer::policy_orders(self@.rules), self@,
-                rule_ids(stricter@), rule_ids(than@));
+                ids_of(stricter@), ids_of(than@));
         }
         Ok(Inclusion::Holds)
     }
@@ -252,7 +252,7 @@ impl PolicyAnalyzer {
         proof {
             policy_q::lemma_stored_policy(*self, by@, exclude);
             views::table::lemma_structural_dag(analyzed.numeric);
-            views::policy_source::lemma_numeric_rule(analyzed.numeric, analyzed.mode);
+            views::policy_source::lemma_source_model(analyzed.numeric);
             assert(left.head =~= pins(analyzed.numeric.head@));
         }
         let constraint = match &analyzed.constraint {
@@ -452,7 +452,7 @@ impl PolicyAnalyzer {
         let ghost empty = tables@;
         proof {
             views::table::lemma_structural_dag(analyzed.numeric);
-            views::policy_source::lemma_numeric_rule(analyzed.numeric, analyzed.mode);
+            views::policy_source::lemma_source_model(analyzed.numeric);
         }
         let denial = tables.denial(&analyzed.numeric, analyzed.mode)?;
         proof {
@@ -509,7 +509,7 @@ impl PolicyAnalyzer {
                         let ghost previous = tables@;
                         proof {
                             views::table::lemma_structural_dag(theirs.numeric);
-                            views::policy_source::lemma_numeric_rule(theirs.numeric, theirs.mode);
+                            views::policy_source::lemma_source_model(theirs.numeric);
                         }
                         let root = tables.denial(&theirs.numeric, theirs.mode)?;
                         proof {
@@ -798,7 +798,10 @@ impl PolicyAnalyzer {
                 };
                 proof {
                     assert(source_codes_wf(self.constants, difference));
-                    assert(difference_source(input, difference));
+                    assert(forall|theta: junco_core::verify::history_specs::Subst, w: Seq<junco_core::verify::history_specs::EventView>|
+                        numeric::source_regex(difference, difference.root as nat, theta, w)
+                            == (numeric::source_regex(input.left_numeric, input.left_numeric.root as nat, theta, w)
+                                && !numeric::source_regex(input.right_numeric, input.right_numeric.root as nat, theta, w)));
                     views::policy_source::lemma_source_model(difference);
                     assert(numeric_difference(numeric_input, difference));
                     assert(difference_language(input, numeric_input.left));

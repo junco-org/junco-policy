@@ -245,46 +245,6 @@ pub proof fn lemma_capacity_gives_instance(d: DomainsView, known: KnownView, cex
     assert(instantiates(cex, f, event_of(cex.candidate, f), history_of(cex, f)));
 }
 
-/// Changing representatives never changes the candidate case: absence stays absent,
-/// constants stay fixed, and a fresh value never equals any registered constant.
-pub proof fn lemma_choice_profile(d: DomainsView, known: KnownView, cex: CexView, f: FreshChoice, g: FreshChoice)
-    requires admissible(d, known, cex, f), admissible(d, known, cex, g),
-    ensures same_profile(known, event_of(cex.candidate, f), event_of(cex.candidate, g)),
-{
-    let row = cex.candidate;
-    let c = event_of(row, f);
-    let c2 = event_of(row, g);
-    assert forall|k: FieldView| #[trigger] known.contains_key(k) implies
-        c.contains_key(k) == c2.contains_key(k) && (c.contains_key(k) ==>
-            forall|v: ValueView| #[trigger] known[k].contains(v) ==> (c[k] == v) == (c2[k] == v)) by {
-        lemma_event_of_at(row, f, k);
-        lemma_event_of_at(row, g, k);
-        if let Some(SymbolicView::Fresh(n)) = symbol_at(row, k) {
-            assert(fresh_used(cex, k).contains(n));
-            assert(field_choice_ok(d, known, cex, k, f(k)) && field_choice_ok(d, known, cex, k, g(k)));
-            let t = choose|t: Ty| #[trigger] choice_ok(f(k), fresh_used(cex, k), known[k], domain_at(d,k), t);
-            let u = choose|u: Ty| #[trigger] choice_ok(g(k), fresh_used(cex, k), known[k], domain_at(d,k), u);
-        }
-    }
-}
-
-/// A minimum history length established for one representative holds for every
-/// admissible instance of that candidate case.
-pub proof fn lemma_minimum_for_all_choices(d: DomainsView, known: KnownView, cex: CexView, f: FreshChoice, fails: Question)
-    requires admissible(d, known, cex, f), shortest_in_case(d, known, event_of(cex.candidate,f), cex.history.len(), fails),
-    ensures minimal_in_case(d, known, cex, fails),
-{
-    let first = event_of(cex.candidate, f);
-    assert forall|g: FreshChoice, c: RecordView, h: Seq<RecordView>| admissible(d, known, cex, g)
-        && #[trigger] instantiates(cex, g, c, h) implies shortest_in_case(d, known, c, cex.history.len(), fails) by {
-        lemma_choice_profile(d, known, cex, f, g);
-        assert forall|c2: RecordView, h2: Seq<RecordView>| in_domains(d, c2, h2) && h2.len() < cex.history.len()
-            && same_profile(known, c, c2) implies !#[trigger] fails(c2,h2) by {
-            assert(same_profile(known, first, c2));
-        }
-    }
-}
-
 /// Every known present constant can block at most one element of an injective range.
 /// Absence is always known but cannot block any present value.
 pub proof fn lemma_fresh_capacity_range(d: DomainsView, known: KnownView, field: FieldView,

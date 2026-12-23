@@ -66,7 +66,7 @@ pub(crate) proof fn lemma_source_model_test(p: FlatPair<u64>, index: nat, theta:
     reveal_with_fuel(numeric::source_test, 1);
     reveal_with_fuel(model::test_holds, 2);
     if index < p.tests@.len() {
-        assert(table::test_dag(p.tests@[index as int], index));
+        assert(numeric::source_test_dag(p.tests@[index as int], index));
         match p.tests@[index as int] {
             FlatTest::And(cs) => {
                 assert forall|i: int| 0 <= i < cs@.len() implies cs@[i] < index by {}
@@ -76,7 +76,7 @@ pub(crate) proof fn lemma_source_model_test(p: FlatPair<u64>, index: nat, theta:
                 assert forall|i: int| 0 <= i < actual.len() implies
                     model::test_holds(theta, actual[i], event)
                         == numeric::source_test(p, cs@[i] as nat, theta, event) by {
-                    assert(table::test_dag(p.tests@[index as int], index));
+                    assert(numeric::source_test_dag(p.tests@[index as int], index));
                     assert(actual[i] == source_model_test(p, cs@[i] as nat));
                     lemma_source_model_test(p, cs@[i] as nat, theta, event);
                 }
@@ -106,7 +106,7 @@ pub(crate) proof fn lemma_source_model_test(p: FlatPair<u64>, index: nat, theta:
                 assert forall|i: int| 0 <= i < actual.len() implies
                     model::test_holds(theta, actual[i], event)
                         == numeric::source_test(p, cs@[i] as nat, theta, event) by {
-                    assert(table::test_dag(p.tests@[index as int], index));
+                    assert(numeric::source_test_dag(p.tests@[index as int], index));
                     assert(actual[i] == source_model_test(p, cs@[i] as nat));
                     lemma_source_model_test(p, cs@[i] as nat, theta, event);
                 }
@@ -286,10 +286,4 @@ pub(crate) open spec fn numeric_rule(p: FlatPair<u64>, mode: RuleMode) -> encodi
     encoding::NRule { mode, head: records::template_head(p), tail: source_model(p, p.root as nat) }
 }
 
-pub(crate) proof fn lemma_numeric_rule(p: FlatPair<u64>, mode: RuleMode)
-    requires table::dag(p), p.root < p.regexes@.len(),
-    ensures encoding::represents(numeric_rule(p, mode), mode, p),
-{
-    lemma_source_model(p);
-}
 }

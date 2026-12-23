@@ -445,7 +445,7 @@ impl TestMode {
                                 Ok(collapse) => {
                                     proof! {
                                         if collapse {
-                                            if was_collapsed { test_lemma_absorbs_extends(before, store.graph(), seq![a] + siblings@, self.and); }
+                                            if was_collapsed { test_lemma_combo_extends(before, store.graph(), seq![a] + siblings@); }
                                             else {
                                                 test_lemma_pair_absorbs(store.graph(), a, b, self.and);
                                                 assert(siblings@.contains(b));
@@ -1108,7 +1108,17 @@ pub(crate) trait TestNormalize: Sized {
             }
         }
         proof! {
-            test_lemma_not_step_post(before, store.graph(), id, finish, pending, prior_values, tasks.view(), values.view());
+            assert forall|i: int| 0 <= i < pending.push((id, finish)).len()
+                implies pending.push((id, finish))[i].0@ < before.tests.len() by {
+                if i < pending.len() { assert(pending.push((id, finish))[i] == pending[i]); }
+            }
+            test_lemma_not_work_extends(before, store.graph(), pending.push((id, finish)));
+            test_lemma_not_effect_work(store.graph(), id, finish, pending, prior_values, tasks.view(), values.view());
+            assert forall|root: TestId| test_not_state(before, pending.push((id, finish)), prior_values, root)
+                implies test_not_state(store.graph(), tasks.view(), values.view(), root) by {
+                test_lemma_not_state_extends(before, store.graph(), pending.push((id, finish)), prior_values, root);
+                test_lemma_not_effect_state(store.graph(), id, finish, pending, prior_values, tasks.view(), values.view(), root);
+            }
         }
         Ok(())
     }
@@ -1421,9 +1431,9 @@ impl TestNormalize for TestId {
                                 Ok(compound) => {
                                     proof! {
                                         assert(compound ==> test_absorbs(store.graph(), seq![id] + flat.view(), and));
-                                        if prior { test_lemma_absorbs_extends(before, store.graph(), flat.view(), and); }
+                                        if prior { test_lemma_combo_extends(before, store.graph(), flat.view()); }
                                         if pair {
-                                            test_lemma_absorbs_extends(after_pair, store.graph(), seq![id] + flat.view(), and);
+                                            test_lemma_combo_extends(after_pair, store.graph(), seq![id] + flat.view());
                                             test_lemma_absorbs_superset(store.graph(), seq![id] + flat.view(), flat.view(), and);
                                         }
                                         if compound { test_lemma_absorbs_superset(store.graph(), seq![id] + flat.view(), flat.view(), and); }
@@ -2309,7 +2319,7 @@ impl RegexNormalize for RegexId {
         let mut collecting = Ok(false);
         scan!(collecting,index,children.len(),matches!(collecting,Ok(false)),_prior=>{
             proof_decl! { let ghost prior_flat = flat.view(); }
-            proof! { regex_concat_flat_prefix(store.graph(), children@, index as int); }
+            proof! { assert(children@.subrange(0, index as int + 1).drop_last() =~= children@.subrange(0, index as int)); }
             match store.checkpoint() {
                 Ok(()) => {
                     match id_at(children, index) {
@@ -2606,7 +2616,7 @@ impl RegexNormalize for RegexId {
                             match id.head(store) {
                                 Ok(head) => {
                                     match head {
-                                        RegexHead::Test(t) => { tests.push(t); proof! { regex_test_ids_push(prior_tests, t); } },
+                                        RegexHead::Test(t) => { tests.push(t); proof! { assert(model::test_ids(prior_tests.push(t)) =~= model::test_ids(prior_tests).push(t@)); } },
                                         _ => others.push(id),
                                     }
                                     proof! {
@@ -2663,7 +2673,12 @@ impl RegexNormalize for RegexId {
                     ==> regex_member(store.graph(), children@, intersect, #[trigger] others.view()[k]@),
                 forall|k: int| 0 <= k < tests.view().len()
                     ==> regex_member_test(store.graph(), children@, intersect, #[trigger] tests.view()[k]@),
-                match splitting { Ok(()) => regex_split_prefix(store.graph(), flat.view(), tests.view(), others.view(), index as nat), Err(_) => true },
+                match splitting {
+                    Ok(()) => index <= flat.view().len() && forall|theta: Subst, word: Seq<EventView>, intersect: bool|
+                        regex_group_combo(store.graph(), theta, tests.view(), others.view(), word, intersect)
+                            == regex_combo(store.graph(), theta, flat.view().subrange(0, index as int), word, intersect),
+                    Err(_) => true,
+                },
             decreases flat.len() - index,
         );
         splitting?;
@@ -2770,7 +2785,7 @@ impl RegexNormalize for RegexId {
         proof! { junco_core::kernel::RegexId::lemma_obeys_cmp(); }
         others.as_mut_slice().sort_unstable();
         proof! {
-            regex_multiset_members(unsorted, others.view());
+            lemma_multiset_members(unsorted, others.view());
             regex_member_ids_valid(store.graph(), unsorted, others.view());
             regex_combo_permutation(store.graph(), unsorted, others.view(), intersect);
             assert forall|i: int, j: int| 0 <= i < j < others.view().len() implies others.view()[i]@ <= others.view()[j]@ by {
@@ -3566,7 +3581,7 @@ pub(crate) trait TransitionNormalize: Sized {
             proof! { transition_lemma_child(store.graph(), id@, i as nat, child@); }
             flat.push(child);
             proof! {
-                transition_ids_push(prior, child);
+                assert(model::transition_ids(prior.push(child)) =~= model::transition_ids(prior).push(child@));
                 assert(transition_children(store.graph(), id@).take(i as int).push(child@)
                     =~= transition_children(store.graph(), id@).take(i as int + 1));
             }
@@ -3869,7 +3884,7 @@ impl TransitionNormalize for TransitionId {
         proof! { junco_core::kernel::TransitionId::lemma_obeys_cmp(); }
         flat.as_mut_slice().sort_unstable();
         proof! {
-            transition_multiset_members(unsorted, flat.view());
+            lemma_multiset_members(unsorted, flat.view());
             transition_member_ids_valid(store.graph(), unsorted, flat.view());
             transition_combo_members(store.graph(), unsorted, flat.view(), intersect);
             assert forall|i: int| 0 <= i < flat.view().len() implies guard_vocab(store.graph(), flat.view()[i]@).subset_of(allowed) by {
@@ -3888,7 +3903,7 @@ impl TransitionNormalize for TransitionId {
             transition_combo_members(store.graph(), sorted, flat.view(), intersect);
             transition_dedup_strict(sorted, flat.view());
             assert(transition_equivalent(store.graph(), original, flat.view(), intersect));
-            transition_lemma_set_result(store.graph(), flat.view(), original, intersect);
+            if flat.view().len() == 1 { assert(flat.view() =~= seq![flat.view()[0]]); }
             transition_equivalence_future(store.graph(), original, flat.view(), intersect);
             transition_set_law(flat.view(), intersect);
             transition_lemma_identities(store.graph(), mode@);
@@ -4117,7 +4132,10 @@ impl Action {
                 store.errors_are_resource() && store.valid_store() ==> (result matches Err(e) ==> resource_error(e)),
             match result {
             Ok(prefix) => regex_ids_valid(store.graph(), prefix@)
-                && transition_prefix_count(store.graph(), id@, prefix@.len())
+                && (id@ < store.graph().transitions.len() && match store.graph().transitions[id@ as int] {
+                    model::TransitionNode::Prepend(inner, p) => p.len() == prefix@.len(),
+                    _ => false,
+                })
                 && model::regex_ids(prefix@) == transition_prefix(store.graph(), id@),
             Err(_) => true,
         },
@@ -4621,7 +4639,7 @@ impl Action {
             TransitionHead::Const(_) => {
                 values.push(id);
                 proof! {
-                    transition_lemma_clean_identity(store.graph(), id, path);
+                    transition_lemma_result_same_term(store.graph(), ActionShape::Clean(id@, path@), id);
                     transition_lemma_push_result(store.graph(), ActionShape::Clean(id@, path@), p0, v0, id);
                     machine_value_result(entry, store.graph(), p0, ActionShape::Clean(id@, path@), v0, id);
                     if fsteps::xpre(entry, ActionShape::Clean(id@, path@), p0, v0) { fbr::lemma_clean_self(entry, store.graph(), p0, v0, id, path); }
@@ -6156,11 +6174,6 @@ pub mod verify {
         ensures guard_vocab(g, id) == vocab::transition_primitives(model::lift_transition(g, id)),
     { reveal(guard_vocab); }
 
-    pub proof fn lemma_guard_subset(g: model::Graph, id: nat, allowed: Set<model::Primitive>)
-        requires guard_vocab(g, id).subset_of(allowed),
-        ensures vocab::transition_primitives(model::lift_transition(g, id)).subset_of(allowed),
-    { reveal(guard_vocab); }
-
     pub proof fn lemma_guard_constants(g: model::Graph)
         requires model::graph_wf(g),
         ensures guard_vocab(g, g.constants.transition_empty) == Set::empty(),
@@ -6320,15 +6333,7 @@ pub mod verify {
                     && model::primitive_holds(theta, q, event)),
             _ => false,
         },
-    {
-        match (left, right) {
-            (model::TestHeadNode::Atom(model::Primitive::Eq(p, model::GTerm::Constant(c)), _),
-                model::TestHeadNode::Atom(model::Primitive::Eq(q, model::GTerm::Constant(d)), _)) => {
-                model::lemma_constant_atoms_disjoint(theta, p, c, d, event);
-            },
-            _ => {},
-        }
-    }
+    {}
 
     pub open spec fn structural_eq<T: PartialEq>() -> bool {
         T::obeys_eq_spec() && forall|a: T, b: T| a.eq_spec(&b) == (a == b)
@@ -6878,13 +6883,6 @@ pub mod verify {
     {
         model::lemma_lift_test_stable(a, b, x@);
         model::lemma_lift_test_stable(a, b, y@);
-    }
-
-    pub proof fn test_lemma_absorbs_extends(a: model::Graph, b: model::Graph, ids: Seq<TestId>, and: bool)
-        requires model::graph_extends(a, b), test_ids_valid(a, ids), test_absorbs(a, ids, and),
-        ensures test_absorbs(b, ids, and),
-    {
-        test_lemma_combo_extends(a, b, ids);
     }
 
     pub proof fn test_lemma_absorbs_superset(g: model::Graph, left: Seq<TestId>, right: Seq<TestId>, and: bool)
@@ -7875,6 +7873,7 @@ pub mod verify {
                 if !finish {
                     let scheduled = tasks1.subrange(tasks0.len() as int + 1, tasks1.len() as int);
                     assert(tasks1 =~= tasks0.push((id, true)) + scheduled);
+                    assert(test_children(g, id) == cs && test_reverse_schedule(scheduled, cs));
                     test_lemma_not_work_schedule(g, tasks0.push((id, true)), scheduled, cs, id@);
                     assert(test_not_work(g, tasks1) == test_not_work(g, tasks0) + 1 + test_not_children_work(g, cs, id@));
                     assert(test_not_node_work(g, id@) == 2 + test_not_children_work(g, cs, id@));
@@ -7884,6 +7883,7 @@ pub mod verify {
                 if !finish {
                     let scheduled = tasks1.subrange(tasks0.len() as int + 1, tasks1.len() as int);
                     assert(tasks1 =~= tasks0.push((id, true)) + scheduled);
+                    assert(test_children(g, id) == cs && test_reverse_schedule(scheduled, cs));
                     test_lemma_not_work_schedule(g, tasks0.push((id, true)), scheduled, cs, id@);
                     assert(test_not_work(g, tasks1) == test_not_work(g, tasks0) + 1 + test_not_children_work(g, cs, id@));
                     assert(test_not_node_work(g, id@) == 2 + test_not_children_work(g, cs, id@));
@@ -8168,15 +8168,6 @@ pub mod verify {
         language::numeric_lang(model::gsem(theta), language::Regex::Concat(model::lift_regexes(g, ids)), word)
     }
 
-    pub proof fn regex_concat_append<L>(sem: spec_fn(L, EventView) -> bool, a: Seq<language::Regex<L>>, b: Seq<language::Regex<L>>, word: Seq<EventView>)
-        ensures language::numeric_lang(sem, language::Regex::Concat(a + b), word)
-            == (exists|u: Seq<EventView>, v: Seq<EventView>| word == u + v
-                && language::numeric_lang(sem, language::Regex::Concat(a), u)
-                && language::numeric_lang(sem, language::Regex::Concat(b), v)),
-    {
-        language::lemma_concat_split(sem, a, b, word);
-    }
-
     pub proof fn regex_concat_empty<L>(sem: spec_fn(L, EventView) -> bool, word: Seq<EventView>)
         ensures language::numeric_lang(sem, language::Regex::Concat(Seq::<language::Regex<L>>::empty()), word) == (word.len() == 0),
     {
@@ -8200,8 +8191,8 @@ pub mod verify {
         assert forall|word: Seq<EventView>| language::numeric_lang(sem, language::Regex::Concat(prefix + tail), word)
             == language::numeric_lang(sem, language::Regex::Concat(prefix.push(r)), word) by {
             assert(prefix.push(r) =~= prefix + seq![r]);
-            regex_concat_append(sem, prefix, tail, word);
-            regex_concat_append(sem, prefix, seq![r], word);
+            language::lemma_concat_split(sem, prefix, tail, word);
+            language::lemma_concat_split(sem, prefix, seq![r], word);
             if language::numeric_lang(sem, language::Regex::Concat(prefix + tail), word) {
                 let (u, v) = choose|u: Seq<EventView>, v: Seq<EventView>| word == u + v
                     && language::numeric_lang(sem, language::Regex::Concat(prefix), u)
@@ -8233,8 +8224,8 @@ pub mod verify {
     {
         assert forall|word: Seq<EventView>| language::numeric_lang(sem, language::Regex::Concat(left + suffix), word)
             == language::numeric_lang(sem, language::Regex::Concat(right + suffix), word) by {
-            regex_concat_append(sem, left, suffix, word);
-            regex_concat_append(sem, right, suffix, word);
+            language::lemma_concat_split(sem, left, suffix, word);
+            language::lemma_concat_split(sem, right, suffix, word);
         }
     }
 
@@ -8431,14 +8422,6 @@ pub mod verify {
         assert(model::regex_ids(ids.push(id)) =~= model::regex_ids(ids).push(id@));
     }
 
-    pub proof fn regex_concat_flat_prefix(g: model::Graph, ids: Seq<RegexId>, index: int)
-        requires 0 <= index < ids.len(),
-        ensures regex_concat_flat(g, ids.subrange(0, index + 1))
-            == regex_concat_flat(g, ids.subrange(0, index)) + regex_concat_piece(g, ids[index]@),
-    {
-        assert(ids.subrange(0, index + 1).drop_last() =~= ids.subrange(0, index));
-    }
-
     pub proof fn regex_nullable_prefix(g: model::Graph, ids: Seq<RegexId>, index: int, and: bool)
         requires 0 <= index < ids.len(),
         ensures regex_nullable_combo(g, ids.subrange(0, index + 1), and)
@@ -8565,13 +8548,6 @@ pub mod verify {
             complement: prior.complement || (complements && regex_has_complement_model(g, id, ids)),
             has_nonnullable: prior.has_nonnullable || regex_nonnullable_except_not_epsilon(g, id, epsilon@),
         }
-    }
-
-    pub open spec fn regex_retained(g: model::Graph, ids: Seq<RegexId>, index: int, mode: RegexModeModel, stats: RegexStatsModel) -> bool {
-        let id = ids[index]@;
-        let redundant = (!mode.intersect && id == g.constants.epsilon && stats.any_nullable)
-            || (mode.intersect && stats.has_nonnullable && g.regexes[id as int].kind == model::RegexKindNode::Not(g.constants.epsilon));
-        !redundant && !(exists|i: int| 0 <= i < ids.len() && regex_absorbed_by(g, id, ids[i]@, mode.intersect))
     }
 
     pub proof fn regex_nullable_concat_unfold<L>(regex: language::Regex<L>)
@@ -8836,7 +8812,10 @@ pub mod verify {
     pub proof fn regex_retention_remove(g: model::Graph, ids: Seq<RegexId>, index: int, mode: RegexModeModel, epsilon: RegexId, stats: RegexStatsModel)
         requires model::graph_wf(g), regex_ids_valid(g, ids), 0 <= index < ids.len(),
             regex_stats_prefix(g, ids, ids.len(), epsilon, stats, false), epsilon@ == g.constants.epsilon,
-            !regex_retained(g, ids, index, mode, stats),
+            (!mode.intersect && ids[index]@ == g.constants.epsilon && stats.any_nullable)
+                || (mode.intersect && stats.has_nonnullable
+                    && g.regexes[ids[index]@ as int].kind == model::RegexKindNode::Not(g.constants.epsilon))
+                || exists|i: int| 0 <= i < ids.len() && regex_absorbed_by(g, ids[index]@, ids[i]@, mode.intersect),
         ensures regex_ids_valid(g, ids.remove(index)),
             forall|theta: Subst, word: Seq<EventView>| language::event_wf(theta, theta.len())
                 ==> regex_combo(g, theta, ids.remove(index), word, mode.intersect) == regex_combo(g, theta, ids, word, mode.intersect),
@@ -9208,12 +9187,6 @@ pub mod verify {
         regex_combo_extends(a, b, others, intersect);
     }
 
-    pub open spec fn regex_split_prefix(g: model::Graph, flat: Seq<RegexId>, tests: Seq<TestId>, others: Seq<RegexId>, count: nat) -> bool {
-        count <= flat.len() && forall|theta: Subst, word: Seq<EventView>, intersect: bool|
-            regex_group_combo(g, theta, tests, others, word, intersect)
-                == regex_combo(g, theta, flat.subrange(0, count as int), word, intersect)
-    }
-
     pub proof fn regex_combo_prefix(g: model::Graph, ids: Seq<RegexId>, index: int, theta: Subst, word: Seq<EventView>, intersect: bool)
         requires 0 <= index < ids.len(),
         ensures regex_combo(g, theta, ids.subrange(0, index + 1), word, intersect)
@@ -9270,13 +9243,6 @@ pub mod verify {
         }
     }
 
-    pub proof fn regex_multiset_members(source: Seq<RegexId>, target: Seq<RegexId>)
-        requires source.to_multiset() == target.to_multiset(),
-        ensures forall|id: RegexId| source.contains(id) == target.contains(id),
-    {
-        lemma_multiset_members(source, target);
-    }
-
     pub proof fn regex_remove_strict(ids: Seq<RegexId>, index: int)
         requires 0 <= index < ids.len(), model::strictly_increasing(model::regex_ids(ids)),
         ensures model::strictly_increasing(model::regex_ids(ids.remove(index))),
@@ -9299,10 +9265,6 @@ pub mod verify {
     {
         if ids.len() == 1 { assert(ids =~= seq![ids[0]]); }
     }
-
-    pub proof fn regex_test_ids_push(ids: Seq<TestId>, id: TestId)
-        ensures model::test_ids(ids.push(id)) == model::test_ids(ids).push(id@),
-    { assert(model::test_ids(ids.push(id)) =~= model::test_ids(ids).push(id@)); }
 
     pub proof fn regex_test_connective_extends(g: model::Graph, next: model::Graph, tests: Seq<TestId>, id: TestId, intersect: bool)
         requires model::graph_wf(g), model::graph_extends(g, next), test_ids_valid(g, tests), id@ < g.tests.len(),
@@ -9405,28 +9367,6 @@ pub mod verify {
         ensures test_not_effect(g, id, true, tasks, prior, tasks, values),
     {
         if and {} else {}
-    }
-
-    pub proof fn test_lemma_not_step_post(before: model::Graph, after: model::Graph, id: TestId, finish: bool,
-        pending: Seq<(TestId, bool)>, prior: Seq<TestId>, tasks: Seq<(TestId, bool)>, values: Seq<TestId>)
-        requires model::graph_extends(before, after), model::graph_wf(after), id@ < before.tests.len(),
-            forall|i: int| 0 <= i < pending.len() ==> #[trigger] pending[i].0@ < before.tests.len(),
-            test_ids_valid(after, values), test_not_effect(after, id, finish, pending, prior, tasks, values),
-        ensures test_not_work(after, tasks) < test_not_work(before, pending.push((id, finish))),
-            forall|root: TestId| test_not_state(before, pending.push((id, finish)), prior, root)
-                ==> test_not_state(after, tasks, values, root),
-    {
-        assert forall|i: int| 0 <= i < pending.push((id, finish)).len()
-            implies pending.push((id, finish))[i].0@ < before.tests.len() by {
-            if i < pending.len() { assert(pending.push((id, finish))[i] == pending[i]); }
-        }
-        test_lemma_not_work_extends(before, after, pending.push((id, finish)));
-        test_lemma_not_effect_work(after, id, finish, pending, prior, tasks, values);
-        assert forall|root: TestId| test_not_state(before, pending.push((id, finish)), prior, root)
-            implies test_not_state(after, tasks, values, root) by {
-            test_lemma_not_state_extends(before, after, pending.push((id, finish)), prior, root);
-            test_lemma_not_effect_state(after, id, finish, pending, prior, tasks, values, root);
-        }
     }
 
 
@@ -10238,15 +10178,6 @@ pub mod verify {
         assert(guarded_semantics(transition_context_sem(), ctx) =~= model::gsem(ctx.bindings));
     }
 
-    pub proof fn transition_lemma_known_language(
-        g: model::Graph, id: TransitionId, ctx: TransitionContext, event: EventView, word: Seq<EventView>,
-    )
-        ensures guarded_language(transition_context_sem(), ctx, event, transition_known(g, id), word)
-            == transition_lang(g, ctx.bindings, id, event, word),
-    {
-        transition_lemma_context_sem(ctx);
-    }
-
     pub proof fn transition_lemma_action_stable(before: model::Graph, after: model::Graph, task: ActionShape)
         requires model::graph_wf(before), model::graph_extends(before, after), transition_action_valid(before, task),
         ensures transition_action_valid(after, task),
@@ -10458,13 +10389,6 @@ pub mod verify {
         }
     }
 
-    pub open spec fn transition_prefix_count(g: model::Graph, id: nat, count: nat) -> bool {
-        id < g.transitions.len() && match g.transitions[id as int] {
-            model::TransitionNode::Prepend(inner, prefix) => prefix.len() == count,
-            _ => false,
-        }
-    }
-
     pub proof fn transition_lemma_prefix(g: model::Graph, id: nat)
         requires model::graph_wf(g), id < g.transitions.len(),
         ensures model::bounded(transition_prefix(g, id), g.regexes.len()),
@@ -10475,26 +10399,6 @@ pub mod verify {
     {
         reveal(transition_prefix);
         model::lemma_graph_transition_wf(g, id);
-    }
-
-    pub proof fn transition_lemma_prefix_child(g: model::Graph, id: nat, index: nat, child: nat)
-        requires model::graph_wf(g), id < g.transitions.len(),
-            model::transition_node_prefix(g.transitions[id as int], index) == Some(child),
-        ensures index < transition_prefix(g, id).len(), transition_prefix(g, id)[index as int] == child,
-            child < g.regexes.len(),
-    {
-        transition_lemma_prefix(g, id);
-        reveal(transition_prefix);
-        match g.transitions[id as int] {
-            model::TransitionNode::Prepend(inner, prefix) => {},
-            _ => {},
-        }
-    }
-
-    pub proof fn transition_ids_push(ids: Seq<TransitionId>, id: TransitionId)
-        ensures model::transition_ids(ids.push(id)) == model::transition_ids(ids).push(id@),
-    {
-        assert(model::transition_ids(ids.push(id)) =~= model::transition_ids(ids).push(id@));
     }
 
 
@@ -10560,10 +10464,6 @@ pub mod verify {
             transition_lemma_work_concat(g, left, right.drop_last(), bound, intersect);
         } else { assert(left + right =~= left); }
     }
-
-    pub proof fn transition_lemma_work_positive(g: model::Graph, id: nat, intersect: bool)
-        ensures transition_collect_work(g, id, intersect) >= 1,
-    {}
 
     // ----- termination cost arithmetic (Action::run) -----
     pub open spec fn n4(d: nat) -> nat
@@ -12152,17 +12052,13 @@ pub mod verify {
         }
     }
 
-    pub open spec fn value_task(task: ActionShape) -> bool {
-        task is Clean || task is Not || task is Prepend || task is Pair
-    }
-
     /// A value-producing task (`Clean`/`Not`/`Prepend`/`Pair`) that directly pushes `out`.
     pub proof fn machine_value_result(
         g0: model::Graph, g1: model::Graph, pending: Seq<ActionShape>, task: ActionShape,
         v0: Seq<TransitionId>, out: TransitionId,
     )
         requires model::graph_extends(g0, g1), transition_tasks_valid(g0, pending), transition_ids_valid(g0, v0),
-            value_task(task),
+            task is Clean || task is Not || task is Prepend || task is Pair,
             tdepth(g1, out@) <= value_bound(g0, task)
                 || (out@ < g1.transitions.len() && g1.transitions[out@ as int] is Const),
         ensures machine_cost(g1, pending, v0.push(out)) < machine_cost(g0, pending.push(task), v0),
@@ -12682,7 +12578,6 @@ pub mod verify {
         lemma_pair_cost_mono(dt, y, (x - 1) as nat, y);
         lemma_pair_cost_mono(de, y, (x - 1) as nat, y);
         lemma_clean_cost_mono(if_bound(p, q), x * (y + 1));
-        lemma_pair_split_cost(x, y, pair_cost(dt, y) + pair_cost(de, y) + 1 + clean_cost(if_bound(p, q)));
         le_pointwise_push(s0, s0, if_bound(p, q), pair_bound(x, y));
         machine_lemma_step(g0, g1, pending, ActionShape::Pair(a@, b@), added, v0, v0);
     }
@@ -12730,20 +12625,9 @@ pub mod verify {
         lemma_pair_cost_mono(x, dt, x, (y - 1) as nat);
         lemma_pair_cost_mono(x, de, x, (y - 1) as nat);
         lemma_clean_cost_mono(if_bound(p, q), y * (x + 1));
-        lemma_pair_split_cost_right(x, y, pair_cost(x, dt) + pair_cost(x, de) + 1 + clean_cost(if_bound(p, q)));
         le_pointwise_push(s0, s0, if_bound(p, q), pair_bound(x, y));
         machine_lemma_step(g0, g1, pending, ActionShape::Pair(a@, b@), added, v0, v0);
     }
-
-    pub proof fn lemma_pair_split_cost(x: nat, y: nat, c: nat)
-        requires x >= 2, y >= 1, c <= 2 * pair_cost((x - 1) as nat, y) + 1 + clean_cost(x * (y + 1)),
-        ensures c < pair_cost(x, y),
-    {}
-
-    pub proof fn lemma_pair_split_cost_right(x: nat, y: nat, c: nat)
-        requires x >= 1, y >= 2, c <= 2 * pair_cost(x, (y - 1) as nat) + 1 + clean_cost(y * (x + 1)),
-        ensures c < pair_cost(x, y),
-    {}
 
     pub proof fn machine_pair_both(
         g0: model::Graph, g1: model::Graph, pending: Seq<ActionShape>, a: TransitionId, b: TransitionId,
@@ -13304,13 +13188,6 @@ pub mod verify {
         }
     }
 
-    pub proof fn collect_lemma_extends(a: model::Graph, b: model::Graph, ids: Seq<TransitionId>, intersect: bool)
-        requires model::graph_extends(a, b), transition_ids_valid(a, ids),
-        ensures collect_weight(a, ids, intersect) == collect_weight(b, ids, intersect),
-    {
-        value_depths_lemma_extends(a, b, ids);
-    }
-
     /// `t` is the constant transition built from the collected constants.
     pub proof fn collect_lemma_const_result(
         a: model::Graph, b: model::Graph, original: Seq<TransitionId>, flat: Seq<TransitionId>, t: TransitionId,
@@ -13322,8 +13199,8 @@ pub mod verify {
                 else { collect_weight(a, flat, false) + 2 <= collect_weight(a, original, false) },
         ensures collect_weight(b, if pushed { flat.push(t) } else { flat }, intersect) <= collect_weight(b, original, intersect),
     {
-        collect_lemma_extends(a, b, original, intersect);
-        collect_lemma_extends(a, b, flat, intersect);
+        value_depths_lemma_extends(a, b, original);
+        value_depths_lemma_extends(a, b, flat);
         collect_lemma_push(b, flat, t, intersect);
         tdepth_lemma_const(b, t@);
         let wf = collect_weight(b, flat, true);
@@ -13590,7 +13467,6 @@ pub mod verify {
         ensures transition_pending_work(g, pending.drop_last(), intersect) < transition_pending_work(g, pending, intersect),
     {
         transition_lemma_pending_work_push(g, pending.drop_last(), pending.last(), intersect);
-        transition_lemma_work_positive(g, pending.last()@, intersect);
         assert(pending.drop_last().push(pending.last()) =~= pending);
     }
 
@@ -13842,13 +13718,6 @@ pub mod verify {
         }
     }
 
-    pub proof fn transition_multiset_members(source: Seq<TransitionId>, target: Seq<TransitionId>)
-        requires source.to_multiset() == target.to_multiset(),
-        ensures forall|id: TransitionId| source.contains(id) == target.contains(id),
-    {
-        lemma_multiset_members(source, target);
-    }
-
     pub proof fn transition_dedup_strict(sorted: Seq<TransitionId>, result: Seq<TransitionId>)
         requires result == dedup_spec(sorted),
             forall|i: int, j: int| 0 <= i < j < sorted.len() ==> !(sorted[i].cmp_spec(&sorted[j]) is Greater),
@@ -13956,16 +13825,6 @@ pub mod verify {
                 assert(transition_lang(g, theta, grouped, event, word) == mode.intersect);
             }
         }
-    }
-
-    pub proof fn transition_lemma_set_result(g: model::Graph, ids: Seq<TransitionId>, original: Seq<TransitionId>, intersect: bool)
-        requires transition_equivalent(g, ids, original, intersect),
-        ensures forall|theta: Subst, event: EventView, word: Seq<EventView>| language::event_wf(theta, theta.len())
-            ==> (ids.len() == 0 ==> transition_combo(g, theta, original, event, word, intersect) == intersect)
-                && (ids.len() == 1 ==> transition_combo(g, theta, original, event, word, intersect)
-                    == transition_lang(g, theta, ids[0], event, word)),
-    {
-        if ids.len() == 1 { assert(ids =~= seq![ids[0]]); }
     }
 
     pub proof fn transition_equivalence_extends(
@@ -14289,7 +14148,7 @@ pub mod verify {
             assert(ctx == (TransitionContext { bindings: ctx.bindings }));
             assert forall|word: Seq<EventView>| guarded_language(transition_context_sem(), ctx, event, expected, word)
                 == guarded_language(transition_context_sem(), ctx, event, transition_known(g, id), word) by {
-                transition_lemma_known_language(g, id, ctx, event, word);
+                transition_lemma_context_sem(ctx);
                 assert(guarded_language(transition_context_sem(), ctx, event, expected, word)
                     == transition_lang(g, ctx.bindings, id, event, word));
             }
@@ -14388,7 +14247,7 @@ pub mod verify {
             implies #[trigger] guarded_language(transition_context_sem(), TransitionContext { bindings: theta }, event, expected, word)
                 == transition_lang(g, theta, id, event, word) by {
             let ctx = TransitionContext { bindings: theta };
-            transition_lemma_known_language(g, id, ctx, event, word);
+            transition_lemma_context_sem(ctx);
             assert(guarded_language(transition_context_sem(), ctx, event, expected, word)
                 == guarded_language(transition_context_sem(), ctx, event, transition_known(g, id), word));
         }
@@ -14402,12 +14261,6 @@ pub mod verify {
         let expected = transition_initial_value(g, task).unwrap();
         guarded_lemma_same_term(transition_context_sem(), transition_context_valid(), expected, transition_known(g, id));
         transition_lemma_refines_result(g, task, id);
-    }
-
-    pub proof fn transition_lemma_clean_identity(g: model::Graph, id: TransitionId, path: TestId)
-        ensures transition_result(g, ActionShape::Clean(id@, path@), id),
-    {
-        transition_lemma_result_same_term(g, ActionShape::Clean(id@, path@), id);
     }
 
 
@@ -14526,16 +14379,6 @@ pub mod verify {
         assert(model::lift_test(g, g.constants.test_false) == model::Test::False);
     }
 
-    pub open spec fn transition_path_tests(g: model::Graph, path: TestId, test: TestId, yes: TestId, no: TestId) -> bool {
-        forall|theta: Subst, event: EventView| language::event_wf(theta, theta.len()) ==>
-            (model::test_holds(theta, model::lift_test(g, yes@), event)
-                == (model::test_holds(theta, model::lift_test(g, path@), event)
-                    && model::test_holds(theta, model::lift_test(g, test@), event)))
-            && (model::test_holds(theta, model::lift_test(g, no@), event)
-                == (model::test_holds(theta, model::lift_test(g, path@), event)
-                    && !model::test_holds(theta, model::lift_test(g, test@), event)))
-    }
-
     pub open spec fn transition_clean_if_tasks(
         g: model::Graph, test: TestId, left: TransitionId, right: TransitionId, yes: TestId, no: TestId, base: Seq<ActionShape>,
     ) -> Seq<ActionShape> {
@@ -14550,7 +14393,13 @@ pub mod verify {
     )
         requires model::graph_wf(g), id@ < g.transitions.len(),
             g.transitions[id@ as int] == model::TransitionNode::If(test@, left@, right@),
-            transition_path_tests(g, path, test, yes, no),
+            forall|theta: Subst, event: EventView| language::event_wf(theta, theta.len()) ==>
+                (model::test_holds(theta, model::lift_test(g, yes@), event)
+                    == (model::test_holds(theta, model::lift_test(g, path@), event)
+                        && model::test_holds(theta, model::lift_test(g, test@), event)))
+                && (model::test_holds(theta, model::lift_test(g, no@), event)
+                    == (model::test_holds(theta, model::lift_test(g, path@), event)
+                        && !model::test_holds(theta, model::lift_test(g, test@), event))),
         ensures forall|prior: Seq<TransitionId>| #[trigger] transition_effect(g, ActionShape::Clean(id@, path@), base, prior,
             transition_clean_if_tasks(g, test, left, right, yes, no, base), prior),
     {
@@ -15944,7 +15793,7 @@ pub mod verify {
                     assert(language::numeric_lang(model::gsem(ctx.bindings),
                         language::interp_transition(model::gsem(ctx.bindings), event, terms[i]), word));
                 }
-                transition_lemma_known_language(g, out, ctx, event, word);
+                transition_lemma_context_sem(ctx);
                 assert(transition_lang(g, ctx.bindings, out, event, word)
                     == transition_combo(g, ctx.bindings, ids, event, word, false));
             }
@@ -16376,52 +16225,6 @@ pub mod verify {
         assert(a.regexes == b.regexes.subrange(0, a.regexes.len() as int));
         assert(b.regexes[o as int] == a.regexes[o as int]);
         test_connective_result_extends(before, a, b, ts, intersect, t);
-    }
-
-    /// (N0) for complements: `N(¬p) = ¬p` whenever `¬p` is a state.
-    pub proof fn regex_not_fixpoint(g: model::Graph, x: nat, p: nat, r: nat)
-        requires model::graph_wf(g), x < g.regexes.len(), p < g.regexes.len(),
-            g.regexes[x as int].kind == model::RegexKindNode::Not(p),
-            !(g.regexes[p as int].kind is Empty || g.regexes[p as int].kind is All || g.regexes[p as int].kind is Not),
-            regex_not_result(g, p, r),
-        ensures r == x,
-    {
-        regex_kind_unique(g, r, x);
-    }
-
-    /// (N3) involution: `N(¬N(¬x)) = x` for every node `x` that is not the complement of `∅`,
-    /// `Univ`, or a complement; in particular for every state.
-    pub proof fn regex_not_involution(g: model::Graph, x: nat, r: nat, r2: nat)
-        requires model::graph_wf(g), x < g.regexes.len(),
-            forall|p: nat| #[trigger] g.regexes[x as int].kind == model::RegexKindNode::Not(p)
-                ==> !(g.regexes[p as int].kind is Empty || g.regexes[p as int].kind is All || g.regexes[p as int].kind is Not),
-            regex_not_result(g, x, r), regex_not_result(g, r, r2),
-        ensures r2 == x,
-    {
-        regex_constants(g);
-        regex_unfold(g, g.constants.empty);
-        regex_unfold(g, g.constants.all);
-        regex_unfold(g, x);
-        match g.regexes[x as int].kind {
-            model::RegexKindNode::Empty => {
-                assert(g.regexes[g.constants.all as int].kind is All);
-                assert(g.regexes[g.constants.empty as int].kind is Empty);
-                regex_kind_unique(g, x, g.constants.empty);
-            },
-            model::RegexKindNode::All => {
-                assert(g.regexes[g.constants.empty as int].kind is Empty);
-                assert(g.regexes[g.constants.all as int].kind is All);
-                regex_kind_unique(g, x, g.constants.all);
-            },
-            model::RegexKindNode::Not(p) => {
-                assert(r == p);
-                assert(p < g.regexes.len());
-                regex_not_fixpoint(g, x, p, r2);
-            },
-            _ => {
-                assert(g.regexes[r as int].kind == model::RegexKindNode::Not(x));
-            },
-        }
     }
 
     /// Factors that are neither `∅`, `ε`, nor concatenations flatten to themselves.

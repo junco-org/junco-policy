@@ -290,30 +290,12 @@ impl PolicyAnalyzer {
             forall|i:int| 0<=i<self.registry_view().len() ==> (#[trigger] self.registry_view()[i]).1 is Some,
     {}
 
-    /// Even a failed registration cannot add an untyped or conflicting known value.
-    pub proof fn lemma_known_registry(&self)
-        requires self.wf(),
-        ensures self@.known.dom()==registry_names(self.registry_view()),
-            forall|k:FieldView,v:ValueView| self@.known.contains_key(k) && #[trigger] self@.known[k].contains(v)
-                ==> registry_ty(self.registry_view()).contains_key(k) && registry_ty(self.registry_view())[k]==value_ty(v),
-    {
-        let c=self.constants; let fs=self.registry_view();
-        assert forall|k:FieldView,v:ValueView| self@.known.contains_key(k) && #[trigger] self@.known[k].contains(v)
-            implies registry_ty(fs).contains_key(k) && registry_ty(fs)[k]==value_ty(v) by {
-            lemma_known_member(c,k,v);
-            let j=choose|j:int| 0<=j<c.values@.len() && fs[(#[trigger] c.values@[j]).0.0 as int].0==k && c.values@[j].1@==v;
-            let f=c.values@[j].0; assert(tagged(c,f,c.values@[j].1));
-            lemma_registry_at(fs,MAX_ARITY as nat,f.0 as int);
-        }
-    }
-
     fn lower_parts(&mut self,mode:RuleMode,head:&Head,tail:&RegexExpr) -> (result:Result<(FlatPair<u64>,FlatRule<Value>,Ghost<FlatPair<u64>>),CompileError>)
         requires old(self).wf(),
         ensures ({ let r=Rule{mode,head:*head,tail:*tail,last:None}; let a=*old(self); let b=*final(self);
             &&& b.wf() && b.rules==a.rules && b.flats==a.flats && b.universes==a.universes && b.declared==a.declared && b.owner==a.owner
             &&& b@.rules==a@.rules && b@.domains==a@.domains && b.owner()==a.owner()
             &&& constants_frame(a.constants,b.constants) && b.constants.registry==a.constants.registry
-            &&& fl::registry_from(a.registry_view(),b.registry_view(),r@)
             &&& spec::known_le(a@.known,b@.known) && spec::known_le(b@.known,spec::known_with(a@.known,spec::rule_known(r@)))
             &&& b.constants.values@.len()<=a.constants.values@.len()+MAX_ARITY+fl::regex_cost(tail@)
             &&& junco_core::verify::history_specs::no_invariant_compile_failure(result)
@@ -332,7 +314,13 @@ impl PolicyAnalyzer {
         // Rules typecheck against the frozen record type: flatten against a copy, reject growth.
         let mut probe=self.constants.registry.copy();
         let declared=self.constants.registry.entries().len();
-        proof { lemma_registry_from_self(self.registry_view(),r@); lemma_registry_growth(before.constants,self.constants,r); }
+        proof {
+            let k=self@.known; let w=spec::known_with(k,spec::rule_known(r@));
+            assert forall|f:FieldView| #[trigger] k.contains_key(f) implies k[f].subset_of(w[f]) by {
+                assert(spec::known_at(k,f)==k[f]);
+            }
+            assert(spec::known_le(k,k) && spec::known_le(k,w));
+        }
         let flat=match flatten_rule_parts(mode,head,tail,&mut probe,&mut Unmetered,&mut ObservationWorld) {
             Ok(flat)=>flat,
             Err(CompileError::FieldCapacity{field,..})=>return Err(CompileError::FieldCapacity{field,capacity:declared}),

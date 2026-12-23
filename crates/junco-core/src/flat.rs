@@ -334,39 +334,6 @@ pub mod verify {
         }
     }
 
-    pub proof fn lemma_empty_operators<C>(empty: Vec<u32>, candidate: Seq<C>, word: Seq<Seq<C>>,
-        eq: spec_fn(Component, C, C) -> bool, gt: spec_fn(Component, C, C) -> bool, absent: Option<C>)
-        requires empty@.len() == 0,
-            forall|i: int| 0 <= i < word.len() ==> event_wf(#[trigger] word[i], candidate.len()),
-        ensures
-            test_sem(seq![FlatTest::And(empty)], 0, candidate, candidate, eq, gt, absent),
-            !test_sem(seq![FlatTest::Or(empty)], 0, candidate, candidate, eq, gt, absent),
-            !flat_lang(Seq::<FlatTest<C>>::empty(), seq![FlatRegex::Union(empty)], 0, candidate, word, eq, gt, absent),
-            flat_lang(Seq::<FlatTest<C>>::empty(), seq![FlatRegex::Intersect(empty)], 0, candidate, word, eq, gt, absent),
-            flat_lang(Seq::<FlatTest<C>>::empty(), seq![FlatRegex::Concat(empty)], 0, candidate, word, eq, gt, absent)
-                <==> word.len() == 0,
-    {
-        if flat_lang(Seq::<FlatTest<C>>::empty(), seq![FlatRegex::Concat(empty)], 0, candidate, word, eq, gt, absent) {
-            let parts = choose|parts: Seq<Seq<Seq<C>>>| parts.len() == 0 && word == parts.flatten();
-            assert(parts =~= Seq::empty());
-        }
-        if word.len() == 0 {
-            let parts: Seq<Seq<Seq<C>>> = Seq::empty();
-            assert(parts.flatten() =~= word);
-            assert(flat_lang(Seq::<FlatTest<C>>::empty(), seq![FlatRegex::Concat(empty)], 0, candidate, word, eq, gt, absent));
-        }
-    }
-
-    pub proof fn lemma_complement_is_whole_word<C>(
-        tests: Seq<FlatTest<C>>, regexes: Seq<FlatRegex>, id: nat, child: u32,
-        candidate: Seq<C>, word: Seq<Seq<C>>, eq: spec_fn(Component, C, C) -> bool, gt: spec_fn(Component, C, C) -> bool, absent: Option<C>,
-    )
-        requires id < regexes.len(), regexes[id as int] == FlatRegex::Complement(child),
-            child < id,
-            forall|i: int| 0 <= i < word.len() ==> event_wf(#[trigger] word[i], candidate.len()),
-        ensures flat_lang(tests, regexes, id, candidate, word, eq, gt, absent)
-            <==> !flat_lang(tests, regexes, child as nat, candidate, word, eq, gt, absent),
-    {}
     }
 }
 

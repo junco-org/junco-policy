@@ -1303,10 +1303,6 @@ pub open spec fn sim_valid(d: Sim) -> bool decreases d {
     }
 }
 
-pub open spec fn test_similar(a: SrcTest, b: SrcTest) -> bool {
-    exists|d: TestSim| #[trigger] test_sim_valid(d) && test_sim_lhs(d) == a && test_sim_rhs(d) == b
-}
-
 pub open spec fn similar(r: Regex<SrcTest>, s: Regex<SrcTest>) -> bool {
     exists|d: Sim| #[trigger] sim_valid(d) && sim_lhs(d) == r && sim_rhs(d) == s
 }
@@ -1529,14 +1525,6 @@ pub proof fn theorem_similar_tails_same_decision()
         similar(r, s) implies language::pair_lang(head, r, request, history) == language::pair_lang(head, s, request, history) by {
         lemma_similar_tails_same_decision(head, r, s, request, history);
     }
-}
-
-/// Mandatory coordinates make Eq and Neq exact complements.
-pub proof fn lemma_eq_or_neq_is_true(theta: Subst, field: Component, term: Term, event: EventView)
-    ensures language::src_test_holds(theta,
-        SrcTest::Or(seq![SrcTest::Eq(field, term), SrcTest::Neq(field, term)]), event),
-{
-    lemma_test_binary(theta, SrcTest::Eq(field, term), SrcTest::Neq(field, term), event);
 }
 
 /// Test polarity complements the same fixed typed primitive.

@@ -42,7 +42,7 @@ impl PolicyAnalyzer {
     {
         proof {
             assert(numeric::source_dag_wf(difference)) by { reveal(views::table::dag); }
-            facade::lemma_aligned_compile_budget(GRAPH_BYTES);
+            history_store::graph::verify::lemma_aligned_budget_layout(GRAPH_BYTES);
         }
         let mut language = match SymbolicLanguage::compile(&difference, GRAPH_BYTES) {
             Ok(language) => language,
@@ -83,8 +83,7 @@ impl PolicyAnalyzer {
         proof {
             lemma_result_outcome(views::ndomains(self.universes), start, exec::outcome_view(outcome));
             lemma_refutation_input(*self, start, outcome, vocabulary);
-            lemma_outcome_difference(views::ndomains(self.universes), start,
-                input, exec::outcome_view(outcome));
+            reveal(exec::search_result);
         }
         match outcome {
             SearchOutcome::Holds => {

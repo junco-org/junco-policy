@@ -19,20 +19,10 @@ verus! {
 
 broadcast use junco_core::kernel::verify::group_kernel_views;
 
-pub open spec fn tests_nf(g: model::Graph, ts: Seq<TestId>) -> bool {
-    forall|k: int| #![trigger ts[k]] 0 <= k < ts.len() ==> ts[k]@ < g.tests.len() && test_nf(model::lift_test(g, ts[k]@))
-}
-
 /// The tests and regexes built so far by `compile` are normal forms.
 #[verifier::opaque]
 pub open spec fn compiled_nf(g: model::Graph, ts: Seq<TestId>, rs: Seq<RegexId>) -> bool {
-    tests_nf(g, ts) && norm::regex_ids_valid(g, rs) && ids_nf(g, rs)
-}
-
-pub proof fn lemma_compiled_empty(g: model::Graph)
-    ensures compiled_nf(g, Seq::empty(), Seq::empty()),
-{
-    reveal(compiled_nf);
+    (forall|k: int| #![trigger ts[k]] 0 <= k < ts.len() ==> ts[k]@ < g.tests.len() && test_nf(model::lift_test(g, ts[k]@))) && norm::regex_ids_valid(g, rs) && ids_nf(g, rs)
 }
 
 pub proof fn lemma_compiled_stable(a: model::Graph, b: model::Graph, ts: Seq<TestId>, rs: Seq<RegexId>)
@@ -55,13 +45,6 @@ pub proof fn lemma_compiled_stable(a: model::Graph, b: model::Graph, ts: Seq<Tes
 pub proof fn lemma_compiled_regex(g: model::Graph, ts: Seq<TestId>, rs: Seq<RegexId>, k: int)
     requires compiled_nf(g, ts, rs), 0 <= k < rs.len(),
     ensures rs[k]@ < g.regexes.len(), regex_nf(model::lift_regex(g, rs[k]@)),
-{
-    reveal(compiled_nf);
-}
-
-pub proof fn lemma_compiled_test(g: model::Graph, ts: Seq<TestId>, rs: Seq<RegexId>, k: int)
-    requires compiled_nf(g, ts, rs), 0 <= k < ts.len(),
-    ensures ts[k]@ < g.tests.len(), test_nf(model::lift_test(g, ts[k]@)),
 {
     reveal(compiled_nf);
 }
@@ -140,13 +123,6 @@ pub proof fn lemma_connective_nf(before: model::Graph, after: model::Graph, ts: 
 
 // ===== regexes =====
 
-pub proof fn lemma_regex_const_nf(g: model::Graph, id: nat)
-    requires model::graph_wf(g), id == g.constants.empty || id == g.constants.all || id == g.constants.epsilon,
-    ensures id < g.regexes.len(), regex_nf(model::lift_regex(g, id)),
-{
-    norm::regex_constants(g);
-}
-
 /// `RegexId::from_test` on a compiled test.
 pub proof fn lemma_from_test_nf(before: model::Graph, after: model::Graph, ts: Seq<TestId>, rs: Seq<RegexId>, k: int, id: nat)
     requires model::graph_wf(before), model::graph_wf(after), model::graph_extends(before, after), compiled_nf(before, ts, rs),
@@ -155,7 +131,7 @@ pub proof fn lemma_from_test_nf(before: model::Graph, after: model::Graph, ts: S
             else { after.regexes[id as int].kind == model::RegexKindNode::Test(ts[k]@) },
     ensures regex_nf(model::lift_regex(after, id)),
 {
-    lemma_compiled_test(before, ts, rs, k);
+    reveal(compiled_nf);
     norm::regex_constants(after);
     model::lemma_graph_wf_elim(before);
     if ts[k]@ != after.constants.test_false {

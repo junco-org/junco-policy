@@ -46,19 +46,15 @@ pub proof fn lemma_regex_lift(g: model::Graph, id: nat)
     ensures
         model::lift_regex(g, id) == norm::regex_unbounded_kind(g, g.regexes[id as int].kind),
         model::regex_kind_wf_at(g, g.regexes[id as int].kind, id),
-        r_kind(model::lift_regex(g, id)) == node_kind(g.regexes[id as int].kind),
+        r_kind(model::lift_regex(g, id)) == (match g.regexes[id as int].kind {
+            model::RegexKindNode::Empty => Kind::Empty, model::RegexKindNode::Epsilon => Kind::Epsilon,
+            model::RegexKindNode::All => Kind::Universal, model::RegexKindNode::Test(_) => Kind::Test,
+            model::RegexKindNode::Union(_) => Kind::Union, model::RegexKindNode::Intersect(_) => Kind::Intersect,
+            model::RegexKindNode::Not(_) => Kind::Not, model::RegexKindNode::Star(_) => Kind::Star,
+            model::RegexKindNode::Concat(_) => Kind::List,
+        }),
 {
     norm::regex_unfold(g, id);
-}
-
-pub open spec fn node_kind(k: model::RegexKindNode) -> Kind {
-    match k {
-        model::RegexKindNode::Empty => Kind::Empty, model::RegexKindNode::Epsilon => Kind::Epsilon,
-        model::RegexKindNode::All => Kind::Universal, model::RegexKindNode::Test(_) => Kind::Test,
-        model::RegexKindNode::Union(_) => Kind::Union, model::RegexKindNode::Intersect(_) => Kind::Intersect,
-        model::RegexKindNode::Not(_) => Kind::Not, model::RegexKindNode::Star(_) => Kind::Star,
-        model::RegexKindNode::Concat(_) => Kind::List,
-    }
 }
 
 /// The lift of a test node, read off the node.
@@ -522,7 +518,7 @@ pub proof fn lemma_set_node_link(before: model::Graph, after: model::Graph, chil
         norm::regex_ids_valid(before, children), ids_nf(before, children), r < after.regexes.len(),
         norm::regex_set_shape(before, after, children, inter, r),
         !(r == before.constants.empty || r == before.constants.all || r == before.constants.epsilon),
-        after.regexes[r as int].kind == set_kind_node(inter, cs),
+        after.regexes[r as int].kind == (if inter { model::RegexKindNode::Intersect(cs) } else { model::RegexKindNode::Union(cs) }),
     ensures (core().nset)(inter, lift_set(before, children), model::lift_regex(after, r)),
         regex_nf(model::lift_regex(after, r)),
 {
@@ -563,10 +559,6 @@ pub proof fn lemma_set_node_link(before: model::Graph, after: model::Graph, chil
         let j = choose|j: int| 0 <= j < ls.len() && ls[j] == o;
     }
     assert(pre().nset_shape(inter, xs, u));
-}
-
-pub open spec fn set_kind_node(inter: bool, cs: Seq<nat>) -> model::RegexKindNode {
-    if inter { model::RegexKindNode::Intersect(cs) } else { model::RegexKindNode::Union(cs) }
 }
 
 } // verus!

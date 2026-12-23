@@ -21,7 +21,7 @@
 //! The implemented constructors establish (N1)–(N4) and the shape of (N5) in their postconditions
 //! (`regex_set_shape`, `regex_not_result`, `regex_concat_result`, `test_connective_result` in
 //! `normalize::verify`), and interning gives the (N0) fixpoints (`regex_kind_unique`,
-//! `regex_not_fixpoint`, `regex_concat_fixpoint`).
+//! `regex_concat_fixpoint`).
 use vstd::iset_lib::lemma_iset_subset_finite;
 use vstd::prelude::*;
 use vstd::set_lib::{lemma_int_range, lemma_set_empty_equivalency_len, set_int_range};
@@ -60,10 +60,6 @@ pub struct Model<S> {
     pub prod: spec_fn(S, S) -> bool,
 }
 
-pub open spec fn set_kind(inter: bool) -> Kind {
-    if inter { Kind::Intersect } else { Kind::Union }
-}
-
 impl<S> Model<S> {
     pub open spec fn st(self, x: S) -> bool { (self.state)(x) }
 
@@ -72,7 +68,7 @@ impl<S> Model<S> {
     /// `N(x y)`.
     pub open spec fn cat2(self, x: S, y: S) -> S { (self.ncat)(seq![x, y]) }
 
-    pub open spec fn is_set(self, inter: bool, x: S) -> bool { self.k(x) == set_kind(inter) }
+    pub open spec fn is_set(self, inter: bool, x: S) -> bool { self.k(x) == (if inter { Kind::Intersect } else { Kind::Union }) }
 
     pub open spec fn is_const(self, x: S) -> bool {
         x == self.empty || x == self.epsilon || x == self.universal
@@ -428,11 +424,6 @@ impl<S> Model<S> {
     pub open spec fn list_terms(self, c: Seq<S>) -> ISet<S> {
         ISet::new(|y: S| exists|j: int, x: S| 0 <= j < c.len() && self.rset(c[j]).contains(x)
             && y == #[trigger] (self.ncat)(c.take(j).push(x)))
-    }
-
-    /// `T` in the star case.
-    pub open spec fn star_terms(self, q: S) -> ISet<S> {
-        self.rset((self.body)(q)).map(|x: S| self.cat2(q, x))
     }
 
     /// `Y = ⋃ᵢ C(oᵢ)` in the union and intersection cases.
@@ -1424,7 +1415,7 @@ pub proof fn lemma_good_star<S>(m: Model<S>, q: S)
     let rp = m.rset(p);
     let cq = |x: S| m.cat2(q, x);
     rp.lemma_map_finite(cq);
-    let t = m.star_terms(q);
+    let t = m.rset((m.body)(q)).map(|x: S| m.cat2(q, x));
     let w = seq![q];
     assert(m.constants_ok());
     assert(m.atom(q));
@@ -1802,10 +1793,6 @@ pub open spec fn toy_state(x: Toy) -> bool {
     match x { Toy::Lst(s) => s.len() >= 2 && toy_univs(s), _ => true }
 }
 
-pub open spec fn toy_kind(x: Toy) -> Kind {
-    match x { Toy::Emp => Kind::Empty, Toy::Eps => Kind::Epsilon, Toy::Univ => Kind::Universal, Toy::Lst(_) => Kind::List }
-}
-
 pub open spec fn toy_elems(x: Toy) -> Seq<Toy> {
     match x { Toy::Lst(s) => s, _ => seq![] }
 }
@@ -1818,7 +1805,7 @@ pub open spec fn toy_succ(p: Toy, v: Toy) -> bool {
 pub open spec fn toy_base() -> Model<Toy> {
     Model {
         state: |x: Toy| toy_state(x),
-        kind: |x: Toy| toy_kind(x),
+        kind: |x: Toy| (match x { Toy::Emp => Kind::Empty, Toy::Eps => Kind::Epsilon, Toy::Univ => Kind::Universal, Toy::Lst(_) => Kind::List }),
         ops: |x: Toy| Set::<Toy>::empty(),
         body: |x: Toy| Toy::Emp,
         elems: |x: Toy| toy_elems(x),
@@ -1836,14 +1823,9 @@ pub open spec fn toy_base() -> Model<Toy> {
     }
 }
 
-/// `N(x₁⋯xₖ)` of the small model, defined by (N4).
-pub open spec fn toy_cat(xs: Seq<Toy>) -> Toy {
-    let f = toy_base().flat(xs);
-    if toy_base().has_empty(xs) { Toy::Emp } else if f.len() == 0 { Toy::Eps } else if f.len() == 1 { f[0] } else { Toy::Lst(f) }
-}
-
 pub open spec fn toy() -> Model<Toy> {
-    Model { ncat: |xs: Seq<Toy>| toy_cat(xs), ..toy_base() }
+    Model { ncat: |xs: Seq<Toy>| { let f = toy_base().flat(xs);
+    if toy_base().has_empty(xs) { Toy::Emp } else if f.len() == 0 { Toy::Eps } else if f.len() == 1 { f[0] } else { Toy::Lst(f) } }, ..toy_base() }
 }
 
 pub proof fn lemma_toy_flat(xs: Seq<Toy>)

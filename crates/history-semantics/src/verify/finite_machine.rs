@@ -265,11 +265,6 @@ pub proof fn lemma_prepend_mono(a: AV, b: AV, s: R)
     }
 }
 
-pub proof fn lemma_if_mono(a: AV, b: AV, c: AV, d: AV)
-    requires av_le(a, c), av_le(b, d),
-    ensures av_le(av_if(a, b), av_if(c, d)),
-{}
-
 pub proof fn lemma_aapply_mono(g: model::Graph, action: ActionShape, s1: Seq<AV>, s2: Seq<AV>)
     requires stack_le(s1, s2),
     ensures aref(aapply(g, action, s2), aapply(g, action, s1)),
@@ -382,7 +377,6 @@ pub proof fn lemma_aapply_if(s1: Seq<AV>, s2: Seq<AV>)
         assert(s2.take(n - 2) == s2.subrange(0, n - 2));
         assert(av_le(s1[n - 1], s2[n - 1]));
         assert(av_le(s1[n - 2], s2[n - 2]));
-        lemma_if_mono(s1[n - 2], s1.last(), s2[n - 2], s2.last());
         lemma_stack_le_push(s1.take(n - 2), s2.take(n - 2), av_if(s1[n - 2], s1.last()), av_if(s2[n - 2], s2.last()));
     }
 }

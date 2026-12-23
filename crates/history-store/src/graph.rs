@@ -211,17 +211,14 @@ vstd::prelude::verus! {
             Term::Absent => hashconsius::spec_mix(field_key(field), (base + 2) as u64),
         }
     }
-    pub(crate) open spec fn primitive_key_hash(p: Primitive) -> u64 {
-        match p {
-            Primitive::Eq { field, term } => term_key_hash(field, term, 0),
-            Primitive::Gt { field, term } => term_key_hash(field, term, 3),
-        }
-    }
     impl hashconsius::HashKey for TestNode {
         open(in crate::graph) spec fn spec_hash(v: Self::V) -> u64 { match v {
                 TestNode::True => 0,
                 TestNode::False => 1,
-                TestNode::Atom { primitive, positive } => hashconsius::spec_mix(hashconsius::spec_mix(2, primitive_key_hash(primitive)), positive as u64),
+                TestNode::Atom { primitive, positive } => hashconsius::spec_mix(hashconsius::spec_mix(2, match primitive {
+                    Primitive::Eq { field, term } => term_key_hash(field, term, 0),
+                    Primitive::Gt { field, term } => term_key_hash(field, term, 3),
+                }), positive as u64),
                 TestNode::And(s) => hashconsius::spec_mix(3, s as u64),
                 TestNode::Or(s) => hashconsius::spec_mix(4, s as u64),
             } }
@@ -1457,39 +1454,6 @@ impl CanonicalStore {
             verify::lemma_transitions_weight_count(self.graph().transitions);
         }
 
-        /// Every native constant payload is a `u64`, including after graph extension.
-        pub proof fn lemma_constant_bounds(&self)
-            ensures forall|i: int| #![trigger self.graph().tests[i]]
-                0 <= i < self.graph().tests.len() ==> match self.graph().tests[i] {
-                model::TestNode::Atom(model::Primitive::Eq(_, model::GTerm::Constant(v)), _)
-                | model::TestNode::Atom(model::Primitive::Gt(_, model::GTerm::Constant(v)), _) => v <= u64::MAX,
-                _ => true,
-            },
-        {
-            match self.storage.tables {
-                Some(t) => {
-                    assert forall|i: int| #![trigger self.graph().tests[i]]
-                        0 <= i < self.graph().tests.len() implies
-                        match self.graph().tests[i] {
-                            model::TestNode::Atom(model::Primitive::Eq(_, model::GTerm::Constant(v)), _)
-                            | model::TestNode::Atom(model::Primitive::Gt(_, model::GTerm::Constant(v)), _) => v <= u64::MAX,
-                            _ => true,
-                        } by {
-                        match t.tests@[i] {
-                            TestNode::Atom { primitive, .. } => {
-                                match primitive {
-                                    Primitive::Eq { term: Term::Constant(value), .. }
-                                    | Primitive::Gt { term: Term::Constant(value), .. } => {},
-                                    _ => {},
-                                }
-                            },
-                            _ => {},
-                        }
-                    }
-                },
-                None => {},
-            }
-        }
     }
 
     /// Creates the canonical graph with the runtime's budget, [`MAX_GRAPH_BYTES`], and its
@@ -1609,7 +1573,7 @@ impl CanonicalStore {
             assert(model::unique_nodes(self.graph())) by {
                 reveal(CanonicalStore::valid_store);
             }
-            model::lemma_graph_wf_intro(self.graph());
+            reveal(model::graph_wf);
         }
         Ok(())
     }

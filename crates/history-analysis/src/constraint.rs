@@ -1239,11 +1239,6 @@ pub(crate) mod equality {
         open(crate) spec fn hash_spec(&self) -> u64 { constraint_hash(constraint_key(*self)) }
     }
 
-    /// `eq_spec` is `constraint_key` equality and `hash_spec` a function of it (`key_laws`).
-    pub(crate) proof fn lemma_key_laws_constraint()
-        ensures junco_core::spec::hypotheses::key_laws::<Constraint>(),
-    {
-    }
     }
 
     #[verus_verify]

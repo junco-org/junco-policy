@@ -461,42 +461,6 @@ pub(crate) open spec fn run_work(work: Seq<Work<'_>>, tests: Seq<(TestView, bool
     }
 }
 
-/// A successful continuation fixes the next frame's operands and successor stacks.
-pub(crate) proof fn lemma_run_work_step(work: Seq<Work<'_>>,
-    tests: Seq<(TestView, bool)>, regexes: Seq<RegexView>)
-    requires work.len() > 0, run_work(work, tests, regexes) is Some,
-    ensures match work.last() {
-        Work::Regex(source) => run_work(work.drop_last(), tests, regexes.push(source@))
-            == run_work(work, tests, regexes),
-        Work::Test(source, negated) => run_work(work.drop_last(), tests.push(norm(source@, negated)), regexes)
-            == run_work(work, tests, regexes),
-        Work::FinishTest(source, start, negated) => match source@ {
-            TestView::And(children) | TestView::Or(children) => start <= tests.len()
-                && tests.subrange(start as int, tests.len() as int) == polar_views(children, negated)
-                && run_work(work.drop_last(), tests.take(start as int).push((source@, negated)), regexes)
-                    == run_work(work, tests, regexes),
-            _ => false,
-        },
-        Work::FinishRegex(source, start) => match source@ {
-            RegexView::Test(child) => tests.len() == start + 1 && tests[start as int] == norm(child, false)
-                && run_work(work.drop_last(), tests.take(start as int), regexes.push(source@))
-                    == run_work(work, tests, regexes),
-            RegexView::Star(child) | RegexView::Not(child) => regexes.len() == start + 1
-                && regexes[start as int] == *child
-                && run_work(work.drop_last(), tests, regexes.take(start as int).push(source@))
-                    == run_work(work, tests, regexes),
-            RegexView::Concat(children) | RegexView::Union(children) | RegexView::Intersect(children) =>
-                start <= regexes.len()
-                && regexes.subrange(start as int, regexes.len() as int) == children
-                && run_work(work.drop_last(), tests, regexes.take(start as int).push(source@))
-                    == run_work(work, tests, regexes),
-            _ => false,
-        },
-    },
-{
-    reveal_with_fuel(run_work, 1);
-}
-
 pub(crate) proof fn lemma_finish_test<'a>(work: Seq<Work<'a>>, source: &'a TestExpr, start: usize, negated: bool,
     tests: Seq<(TestView, bool)>, regexes: Seq<RegexView>, children: Seq<TestView>, head: HeadView,
     tail: RegexView)

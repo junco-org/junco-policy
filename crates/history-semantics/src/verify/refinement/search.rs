@@ -34,11 +34,6 @@ pub open spec fn witnesses_within(d: NDomains, j: Item, i: Item) -> bool {
     forall|theta: Subst, w: Seq<EventView>| #[trigger] witness(d, j, theta, w) ==> witness(d, i, theta, w)
 }
 
-/// `W(I)` has a member of length `n` (used for the minimality argument).
-pub open spec fn has_witness_of_length(d: NDomains, item: Item, n: nat) -> bool {
-    exists|theta: Subst, w: Seq<EventView>| w.len() == n && #[trigger] witness(d, item, theta, w)
-}
-
 // ----- atoms, assignments, successor cases (`def:atoms`, `def:realize`, `def:successors`, `alg:succ`) -----
 
 /// An atom assignment; its domain is the atom set.
@@ -933,36 +928,6 @@ pub proof fn lemma_node_language(d: NDomains, g0: Constraint, q0: Regex<model::T
         }
         lemma_node_language(d, g0, q0, cases_of, t, p as int, theta, after, w.push(e));
         assert(w.push(e) + after =~= w + u);
-    }
-}
-
-pub proof fn lemma_node_semantics(d: NDomains, g0: Constraint, q0: Regex<model::Test>,
-    cases_of: spec_fn(Item) -> Set<Case>, t: Trace, j: int)
-    requires satisfiable(d, g0), trace_steps_ok(d, cases_of, t),
-        trace_wf(d, g0, q0, cases_of, t), 0 <= j < t.nodes.len(),
-    ensures entails(d, t.nodes[j].item.constraint, g0),
-        satisfiable(d, t.nodes[j].item.constraint),
-        forall|theta: Subst| n_theta_ok(d, theta) && sat_by(theta, t.nodes[j].item.constraint)
-            ==> exists|u: Seq<EventView>| #[trigger] follows(d,
-                chain(t.nodes, j, t.nodes[j].depth), theta, u),
-        forall|theta: Subst, u: Seq<EventView>, w: Seq<EventView>|
-            n_theta_ok(d, theta) && sat_by(theta, t.nodes[j].item.constraint)
-            && #[trigger] follows(d, chain(t.nodes, j, t.nodes[j].depth), theta, u)
-            ==> #[trigger] n_lang(theta, t.nodes[j].item.state, w) == n_lang(theta, q0, w + u),
-{
-    hide(language::numeric_lang);
-    hide(follows);
-    hide(n_theta_ok);
-    hide(sat_by);
-    hide(entails);
-    hide(satisfiable);
-    hide(successor_ok);
-    lemma_node_realizable(d, g0, q0, cases_of, t, j);
-    assert forall|theta: Subst, u: Seq<EventView>, w: Seq<EventView>|
-        n_theta_ok(d, theta) && sat_by(theta, t.nodes[j].item.constraint)
-        && #[trigger] follows(d, chain(t.nodes, j, t.nodes[j].depth), theta, u)
-        implies #[trigger] n_lang(theta, t.nodes[j].item.state, w) == n_lang(theta, q0, w + u) by {
-        lemma_node_language(d, g0, q0, cases_of, t, j, theta, u, w);
     }
 }
 

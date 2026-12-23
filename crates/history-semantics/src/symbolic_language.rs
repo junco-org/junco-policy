@@ -389,14 +389,6 @@ pub mod verify {
             || history_store::graph::verify::construction_layout(budget)
     }
 
-    #[cfg(target_pointer_width = "64")]
-    pub proof fn lemma_aligned_compile_budget(budget: usize)
-        requires budget as int % 16 == 0,
-        ensures compile_budget_valid(budget),
-    {
-        history_store::graph::verify::lemma_aligned_budget_layout(budget);
-    }
-
     pub open(crate) spec fn language_wf(l: SymbolicLanguage) -> bool { reach::pair_wf(l.pair) }
     pub open(crate) spec fn graph(l: SymbolicLanguage) -> model::Graph { l.pair.store.graph() }
     pub open(crate) spec fn root(l: SymbolicLanguage) -> nat { l.pair.root@ }
@@ -434,33 +426,6 @@ pub mod verify {
 
     pub open spec fn residual_search_safe(l: SymbolicLanguage, q: RegexId) -> bool {
         primitives_search_safe(residual_primitives(l, q))
-    }
-
-    pub proof fn lemma_compiled_search_safe(template: FlatPair<u64>, l: SymbolicLanguage, q: RegexId)
-        requires q@ == root(l),
-            residual_primitives(l, q).subset_of(numeric::source_primitives(template)),
-            forall|i: int| #![trigger template.tests@[i]] 0 <= i < template.tests@.len()
-                ==> match template.tests@[i] {
-                    junco_core::flat::FlatTest::Atom { field, term, .. }
-                    | junco_core::flat::FlatTest::Gt { field, term, .. } => match term {
-                        junco_core::flat::FlatTerm::Constant(code) => code <= u32::MAX,
-                        junco_core::flat::FlatTerm::Variable(variable) => field == variable,
-                        junco_core::flat::FlatTerm::Absent => true,
-                    },
-                    _ => true,
-                },
-        ensures residual_search_safe(l, q),
-    {
-        assert forall|p: model::Primitive| residual_primitives(l, q).contains(p)
-            implies match enc::atom_term(p) {
-                model::GTerm::Constant(code) => code <= u32::MAX,
-                model::GTerm::Variable(variable) => enc::atom_field(p) == variable,
-                model::GTerm::Absent => false,
-            } by {
-            numeric::lemma_source_primitive_prefix(template, template.tests@.len(), p);
-            let i = choose|i: int| #![trigger template.tests@[i]] 0 <= i < template.tests@.len()
-                && numeric::flat_primitive(template.tests@[i]) == Some(p);
-        }
     }
 
     pub open spec fn primitive_codes(ps: Set<model::Primitive>, c: Component) -> Set<nat> {
@@ -510,20 +475,6 @@ pub mod verify {
                 lemma_primitive_codes_contains(b, c, v);
             }
         }
-    }
-
-    pub proof fn lemma_compiled_source_codes(l: SymbolicLanguage, q: RegexId, template: FlatPair<u64>)
-        requires residual_primitives(l, q).subset_of(numeric::source_primitives(template)),
-        ensures forall|c: Component| residual_codes(l, q, c).subset_of(numeric::source_codes(template, c)),
-    {
-        lemma_primitive_codes_mono(residual_primitives(l, q), numeric::source_primitives(template));
-    }
-
-    pub proof fn lemma_residual_code_mentions(l: SymbolicLanguage, q: RegexId, c: Component, v: nat)
-        ensures residual_codes(l, q, c).contains(v) == enc::regex_mentions(abs(l, q), c, v),
-    {
-        lemma_primitive_codes_contains(residual_primitives(l, q), c, v);
-        symbolic::lemma_regex_primitive_code(abs(l, q), c, v);
     }
 
     pub proof fn lemma_successor_vocabulary(before: SymbolicLanguage, after: SymbolicLanguage,

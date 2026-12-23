@@ -241,30 +241,9 @@ proof fn lemma_known_frame(a: Constants, b: Constants)
     }
 }
 
-pub(crate) proof fn lemma_registry_growth(before: Constants, after: Constants, rule: Rule)
-    requires constants_wf(before), constants_wf(after), constants_frame(before,after), before.values@ == after.values@,
-        fl::registry_from(before.registry.fields(), after.registry.fields(), rule@),
-    ensures known_le(known_values(before), known_values(after)),
-        known_le(known_values(after), known_with(known_values(before),rule_known(rule@))),
-{
-    lemma_known_frame(before,after);
-    let a = known_values(before); let b = known_values(after); let both = known_with(a,rule_known(rule@));
-    assert forall|k: FieldView| #[trigger] b.contains_key(k) implies b[k].subset_of(both[k]) by {
-        assert(both.contains_key(k));
-        assert forall|v: ValueView| b[k].contains(v) implies both[k].contains(v) by {
-            let j = lemma_value_index(after,k,v);
-            let f = before.values@[j].0.0 as int;
-            assert(0 <= f < before.registry.fields().len());
-            assert(after.registry.fields()[f].0 == before.registry.fields()[f].0);
-            lemma_known_member(before,k,v);
-            assert(known_at(a,k).contains(v));
-        }
-    }
-}
-
 pub(crate) proof fn lemma_growth_bound(before: Constants, after: Constants, rule: Rule, flat: FlatRule<Value>)
     requires constants_wf(before), constants_wf(after), constants_frame(before,after),
-        fl::registry_from(before.registry.fields(),after.registry.fields(),rule@), fl::flattened(rule,flat,after.registry.fields()),
+        before.registry==after.registry, fl::flattened(rule,flat,after.registry.fields()),
         enc::grows_by(constant_book(before),constant_book(after),enc::source_constants(flat.source)),
     ensures known_le(known_values(before),known_values(after)),
         known_le(known_values(after),known_with(known_values(before),rule_known(rule@))),
@@ -320,7 +299,7 @@ pub(crate) proof fn lemma_stored_known(c: Constants, rule: Rule, flat: FlatRule<
 pub(crate) proof fn lemma_rule_evidence(before: Constants, after: Constants, rule: Rule,
     flat: FlatRule<Value>, target: FlatPair<u64>)
     requires constants_wf(before), constants_wf(after), constants_frame(before,after),
-        fl::registry_from(before.registry.fields(),after.registry.fields(),rule@), fl::flattened(rule,flat,after.registry.fields()),
+        before.registry==after.registry, fl::flattened(rule,flat,after.registry.fields()),
         enc::lowering(flat.source,target,constant_book(after),record::value_equality()),
         enc::grows_by(constant_book(before),constant_book(after),enc::source_constants(flat.source)),
     ensures known_values(after) == known_with(known_values(before),rule_known(rule@)),

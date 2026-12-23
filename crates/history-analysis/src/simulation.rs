@@ -26,7 +26,7 @@ use crate::native::representatives;
 use crate::verify::simulation_exec::*;
 use history_semantics::SymbolicLanguage;
 #[cfg(verus_keep_ghost)]
-use history_semantics::symbolic_language_verify as facade;
+use history_semantics::{normalize_verify as norm, symbolic_language_verify as facade};
 #[cfg(verus_keep_ghost)]
 use history_semantics::verify::refinement::pruning as paper;
 use junco_core::HistoryError;
@@ -75,7 +75,7 @@ impl Simulation {
     pub(crate) fn covered(&mut self, language: &mut SymbolicLanguage,
         xs: &[RegexId], ys: &[RegexId]) -> (result: Result<bool, HistoryError>)
         requires facade::language_wf(*old(language)), memo_wf(*old(self), *old(language)),
-            memo_obligations(), ids_valid(*old(language), xs@), ids_valid(*old(language), ys@),
+            memo_obligations(), norm::regex_ids_valid(facade::graph(*old(language)), xs@), norm::regex_ids_valid(facade::graph(*old(language)), ys@),
             model::strictly_increasing(model::regex_ids(ys@)),
         ensures
         *final(language) == *old(language), memo_wf(*final(self), *final(language)),
@@ -97,7 +97,7 @@ impl Simulation {
                 entry == *old(self), initial == *old(language),
                 bound == 2 * facade::graph(initial).regexes.len(),
                 facade::language_wf(*language), memo_wf(*self, *language), memo_obligations(),
-                ids_valid(*language, xs@), ids_valid(*language, ys@),
+                norm::regex_ids_valid(facade::graph(*language), xs@), norm::regex_ids_valid(facade::graph(*language), ys@),
                 model::strictly_increasing(model::regex_ids(ys@)),
                 memo_grows(entry, *self, bound),
                 witnesses.len() == index,
@@ -327,7 +327,7 @@ impl Simulation {
         ys: &[RegexId], Ghost(bound): Ghost<nat>) -> (result: Result<bool, HistoryError>)
         requires facade::language_wf(*old(language)), memo_wf(*old(self), *old(language)),
             memo_obligations(), node_wf(*old(language), x, *left),
-            ids_valid(*old(language), ys@),
+            norm::regex_ids_valid(facade::graph(*old(language)), ys@),
             forall|i: int| 0 <= i < ys@.len() ==> x@ + ys@[i]@ < bound,
         ensures
         *final(language) == *old(language), memo_wf(*final(self), *final(language)),
@@ -361,8 +361,8 @@ impl Simulation {
             invariant leading <= extra, extra + xs@.len() == ys@.len(), *language == initial,
                 entry == *old(self), initial == *old(language), *self == entry,
                 memo_wf(*self, *language), memo_grows(entry, *self, bound),
-                node_wf(*language, x, *left), ids_valid(*language, xs@),
-                ids_valid(*language, ys@),
+                node_wf(*language, x, *left), norm::regex_ids_valid(facade::graph(*language), xs@),
+                norm::regex_ids_valid(facade::graph(*language), ys@),
                 forall|i: int| 0 <= i < xs@.len() ==> xs@[i]@ <= x@,
                 forall|i: int| 0 <= i < ys@.len() ==> x@ + ys@[i]@ < bound,
                 lifts(*language, xs@) == match facade::abs(*language, x) {
@@ -378,8 +378,8 @@ impl Simulation {
             invariant trailing <= extra, extra + xs@.len() == ys@.len(), *language == initial,
                 entry == *old(self), initial == *old(language), *self == entry,
                 memo_wf(*self, *language), memo_grows(entry, *self, bound),
-                node_wf(*language, x, *left), ids_valid(*language, xs@),
-                ids_valid(*language, ys@), leading <= extra,
+                node_wf(*language, x, *left), norm::regex_ids_valid(facade::graph(*language), xs@),
+                norm::regex_ids_valid(facade::graph(*language), ys@), leading <= extra,
                 forall|i: int| 0 <= i < xs@.len() ==> xs@[i]@ <= x@,
                 forall|i: int| 0 <= i < ys@.len() ==> x@ + ys@[i]@ < bound,
                 forall|i: int| 0 <= i < leading ==> lifts(*language, ys@)[i] is All,
@@ -398,7 +398,7 @@ impl Simulation {
                 entry == *old(self), initial == *old(language),
                 extra + xs@.len() == ys@.len(), *language == initial,
                 facade::language_wf(*language), memo_wf(*self, *language), memo_obligations(),
-                node_wf(*language, x, *left), ids_valid(*language, xs@), ids_valid(*language, ys@),
+                node_wf(*language, x, *left), norm::regex_ids_valid(facade::graph(*language), xs@), norm::regex_ids_valid(facade::graph(*language), ys@),
                 memo_grows(entry, *self, bound),
                 forall|i: int| 0 <= i < xs@.len() ==> xs@[i]@ <= x@,
                 forall|i: int| 0 <= i < ys@.len() ==> x@ + ys@[i]@ < bound,
@@ -440,7 +440,7 @@ impl Simulation {
     fn pointwise(&mut self, language: &mut SymbolicLanguage, xs: &[RegexId], ys: &[RegexId],
         Ghost(bound): Ghost<nat>) -> (result: Result<bool, HistoryError>)
         requires facade::language_wf(*old(language)), memo_wf(*old(self), *old(language)),
-            memo_obligations(), ids_valid(*old(language), xs@), ids_valid(*old(language), ys@), xs@.len() == ys@.len(),
+            memo_obligations(), norm::regex_ids_valid(facade::graph(*old(language)), xs@), norm::regex_ids_valid(facade::graph(*old(language)), ys@), xs@.len() == ys@.len(),
             forall|i: int| 0 <= i < xs@.len() ==> xs@[i]@ + ys@[i]@ < bound,
         ensures
         *final(language) == *old(language), memo_wf(*final(self), *final(language)),
@@ -457,7 +457,7 @@ impl Simulation {
             invariant index <= xs@.len(), *language == initial,
                 entry == *old(self), initial == *old(language),
                 facade::language_wf(*language), memo_wf(*self, *language), memo_obligations(),
-                ids_valid(*language, xs@), ids_valid(*language, ys@), xs@.len() == ys@.len(),
+                norm::regex_ids_valid(facade::graph(*language), xs@), norm::regex_ids_valid(facade::graph(*language), ys@), xs@.len() == ys@.len(),
                 memo_grows(entry, *self, bound),
                 forall|i: int| 0 <= i < xs@.len() ==> xs@[i]@ + ys@[i]@ < bound,
                 forall|i: int| 0 <= i < index ==> regex_le(*language, xs@[i], ys@[i]),
@@ -477,7 +477,7 @@ impl Simulation {
     fn each_below(&mut self, language: &mut SymbolicLanguage, xs: &[RegexId], y: RegexId,
         Ghost(bound): Ghost<nat>) -> (result: Result<bool, HistoryError>)
         requires facade::language_wf(*old(language)), memo_wf(*old(self), *old(language)),
-            memo_obligations(), ids_valid(*old(language), xs@), y@ < facade::graph(*old(language)).regexes.len(),
+            memo_obligations(), norm::regex_ids_valid(facade::graph(*old(language)), xs@), y@ < facade::graph(*old(language)).regexes.len(),
             forall|i: int| 0 <= i < xs@.len() ==> xs@[i]@ + y@ < bound,
         ensures
         *final(language) == *old(language), memo_wf(*final(self), *final(language)),
@@ -494,7 +494,7 @@ impl Simulation {
             invariant index <= xs@.len(), *language == initial,
                 entry == *old(self), initial == *old(language),
                 facade::language_wf(*language), memo_wf(*self, *language), memo_obligations(),
-                ids_valid(*language, xs@), y@ < facade::graph(*language).regexes.len(),
+                norm::regex_ids_valid(facade::graph(*language), xs@), y@ < facade::graph(*language).regexes.len(),
                 memo_grows(entry, *self, bound),
                 forall|i: int| 0 <= i < xs@.len() ==> xs@[i]@ + y@ < bound,
                 forall|i: int| 0 <= i < index ==> regex_le(*language, xs@[i], y),
@@ -514,7 +514,7 @@ impl Simulation {
     fn below_each(&mut self, language: &mut SymbolicLanguage, x: RegexId, ys: &[RegexId],
         Ghost(bound): Ghost<nat>) -> (result: Result<bool, HistoryError>)
         requires facade::language_wf(*old(language)), memo_wf(*old(self), *old(language)),
-            memo_obligations(), x@ < facade::graph(*old(language)).regexes.len(), ids_valid(*old(language), ys@),
+            memo_obligations(), x@ < facade::graph(*old(language)).regexes.len(), norm::regex_ids_valid(facade::graph(*old(language)), ys@),
             forall|i: int| 0 <= i < ys@.len() ==> x@ + ys@[i]@ < bound,
         ensures
         *final(language) == *old(language), memo_wf(*final(self), *final(language)),
@@ -531,7 +531,7 @@ impl Simulation {
             invariant index <= ys@.len(), *language == initial,
                 entry == *old(self), initial == *old(language),
                 facade::language_wf(*language), memo_wf(*self, *language), memo_obligations(),
-                x@ < facade::graph(*language).regexes.len(), ids_valid(*language, ys@),
+                x@ < facade::graph(*language).regexes.len(), norm::regex_ids_valid(facade::graph(*language), ys@),
                 memo_grows(entry, *self, bound),
                 forall|i: int| 0 <= i < ys@.len() ==> x@ + ys@[i]@ < bound,
                 forall|i: int| 0 <= i < index ==> regex_le(*language, x, ys@[i]),
@@ -551,7 +551,7 @@ impl Simulation {
     fn some_below(&mut self, language: &mut SymbolicLanguage, xs: &[RegexId], y: RegexId,
         Ghost(bound): Ghost<nat>) -> (result: Result<bool, HistoryError>)
         requires facade::language_wf(*old(language)), memo_wf(*old(self), *old(language)),
-            memo_obligations(), ids_valid(*old(language), xs@), y@ < facade::graph(*old(language)).regexes.len(),
+            memo_obligations(), norm::regex_ids_valid(facade::graph(*old(language)), xs@), y@ < facade::graph(*old(language)).regexes.len(),
             forall|i: int| 0 <= i < xs@.len() ==> xs@[i]@ + y@ < bound,
         ensures
         *final(language) == *old(language), memo_wf(*final(self), *final(language)),
@@ -568,7 +568,7 @@ impl Simulation {
             invariant index <= xs@.len(), *language == initial,
                 entry == *old(self), initial == *old(language),
                 facade::language_wf(*language), memo_wf(*self, *language), memo_obligations(),
-                ids_valid(*language, xs@), y@ < facade::graph(*language).regexes.len(),
+                norm::regex_ids_valid(facade::graph(*language), xs@), y@ < facade::graph(*language).regexes.len(),
                 memo_grows(entry, *self, bound),
                 forall|i: int| 0 <= i < xs@.len() ==> xs@[i]@ + y@ < bound,
 
@@ -588,7 +588,7 @@ impl Simulation {
     fn below_some(&mut self, language: &mut SymbolicLanguage, x: RegexId, ys: &[RegexId],
         Ghost(bound): Ghost<nat>) -> (result: Result<bool, HistoryError>)
         requires facade::language_wf(*old(language)), memo_wf(*old(self), *old(language)),
-            memo_obligations(), x@ < facade::graph(*old(language)).regexes.len(), ids_valid(*old(language), ys@),
+            memo_obligations(), x@ < facade::graph(*old(language)).regexes.len(), norm::regex_ids_valid(facade::graph(*old(language)), ys@),
             forall|i: int| 0 <= i < ys@.len() ==> x@ + ys@[i]@ < bound,
         ensures
         *final(language) == *old(language), memo_wf(*final(self), *final(language)),
@@ -605,7 +605,7 @@ impl Simulation {
             invariant index <= ys@.len(), *language == initial,
                 entry == *old(self), initial == *old(language),
                 facade::language_wf(*language), memo_wf(*self, *language), memo_obligations(),
-                x@ < facade::graph(*language).regexes.len(), ids_valid(*language, ys@),
+                x@ < facade::graph(*language).regexes.len(), norm::regex_ids_valid(facade::graph(*language), ys@),
                 memo_grows(entry, *self, bound),
                 forall|i: int| 0 <= i < ys@.len() ==> x@ + ys@[i]@ < bound,
 
@@ -752,7 +752,7 @@ impl Simulation {
     fn each_test_below(&mut self, language: &mut SymbolicLanguage, phis: &[TestId], psi: TestId,
         Ghost(bound): Ghost<nat>) -> (result: Result<bool, HistoryError>)
         requires facade::language_wf(*old(language)), memo_wf(*old(self), *old(language)),
-            memo_obligations(), test_ids_valid(*old(language), phis@), psi@ < facade::graph(*old(language)).tests.len(),
+            memo_obligations(), norm::test_ids_valid(facade::graph(*old(language)), phis@), psi@ < facade::graph(*old(language)).tests.len(),
             forall|i: int| 0 <= i < phis@.len() ==> phis@[i]@ + psi@ < bound,
         ensures
         *final(language) == *old(language), memo_wf(*final(self), *final(language)),
@@ -769,7 +769,7 @@ impl Simulation {
             invariant index <= phis@.len(), *language == initial,
                 entry == *old(self), initial == *old(language),
                 facade::language_wf(*language), memo_wf(*self, *language), memo_obligations(),
-                test_ids_valid(*language, phis@), psi@ < facade::graph(*language).tests.len(), tests_grow(entry, *self, bound),
+                norm::test_ids_valid(facade::graph(*language), phis@), psi@ < facade::graph(*language).tests.len(), tests_grow(entry, *self, bound),
                 forall|i: int| 0 <= i < phis@.len() ==> phis@[i]@ + psi@ < bound,
                 forall|i: int| 0 <= i < index ==> test_le(*language, phis@[i], psi),
             decreases phis@.len() - index,
@@ -788,7 +788,7 @@ impl Simulation {
     fn below_each_test(&mut self, language: &mut SymbolicLanguage, phi: TestId, psis: &[TestId],
         Ghost(bound): Ghost<nat>) -> (result: Result<bool, HistoryError>)
         requires facade::language_wf(*old(language)), memo_wf(*old(self), *old(language)),
-            memo_obligations(), phi@ < facade::graph(*old(language)).tests.len(), test_ids_valid(*old(language), psis@),
+            memo_obligations(), phi@ < facade::graph(*old(language)).tests.len(), norm::test_ids_valid(facade::graph(*old(language)), psis@),
             forall|i: int| 0 <= i < psis@.len() ==> phi@ + psis@[i]@ < bound,
         ensures
         *final(language) == *old(language), memo_wf(*final(self), *final(language)),
@@ -805,7 +805,7 @@ impl Simulation {
             invariant index <= psis@.len(), *language == initial,
                 entry == *old(self), initial == *old(language),
                 facade::language_wf(*language), memo_wf(*self, *language), memo_obligations(),
-                phi@ < facade::graph(*language).tests.len(), test_ids_valid(*language, psis@), tests_grow(entry, *self, bound),
+                phi@ < facade::graph(*language).tests.len(), norm::test_ids_valid(facade::graph(*language), psis@), tests_grow(entry, *self, bound),
                 forall|i: int| 0 <= i < psis@.len() ==> phi@ + psis@[i]@ < bound,
                 forall|i: int| 0 <= i < index ==> test_le(*language, phi, psis@[i]),
             decreases psis@.len() - index,
@@ -824,7 +824,7 @@ impl Simulation {
     fn some_test_below(&mut self, language: &mut SymbolicLanguage, phis: &[TestId], psi: TestId,
         Ghost(bound): Ghost<nat>) -> (result: Result<bool, HistoryError>)
         requires facade::language_wf(*old(language)), memo_wf(*old(self), *old(language)),
-            memo_obligations(), test_ids_valid(*old(language), phis@), psi@ < facade::graph(*old(language)).tests.len(),
+            memo_obligations(), norm::test_ids_valid(facade::graph(*old(language)), phis@), psi@ < facade::graph(*old(language)).tests.len(),
             forall|i: int| 0 <= i < phis@.len() ==> phis@[i]@ + psi@ < bound,
         ensures
         *final(language) == *old(language), memo_wf(*final(self), *final(language)),
@@ -841,7 +841,7 @@ impl Simulation {
             invariant index <= phis@.len(), *language == initial,
                 entry == *old(self), initial == *old(language),
                 facade::language_wf(*language), memo_wf(*self, *language), memo_obligations(),
-                test_ids_valid(*language, phis@), psi@ < facade::graph(*language).tests.len(), tests_grow(entry, *self, bound),
+                norm::test_ids_valid(facade::graph(*language), phis@), psi@ < facade::graph(*language).tests.len(), tests_grow(entry, *self, bound),
                 forall|i: int| 0 <= i < phis@.len() ==> phis@[i]@ + psi@ < bound,
 
             decreases phis@.len() - index,
@@ -860,7 +860,7 @@ impl Simulation {
     fn below_some_test(&mut self, language: &mut SymbolicLanguage, phi: TestId, psis: &[TestId],
         Ghost(bound): Ghost<nat>) -> (result: Result<bool, HistoryError>)
         requires facade::language_wf(*old(language)), memo_wf(*old(self), *old(language)),
-            memo_obligations(), phi@ < facade::graph(*old(language)).tests.len(), test_ids_valid(*old(language), psis@),
+            memo_obligations(), phi@ < facade::graph(*old(language)).tests.len(), norm::test_ids_valid(facade::graph(*old(language)), psis@),
             forall|i: int| 0 <= i < psis@.len() ==> phi@ + psis@[i]@ < bound,
         ensures
         *final(language) == *old(language), memo_wf(*final(self), *final(language)),
@@ -877,7 +877,7 @@ impl Simulation {
             invariant index <= psis@.len(), *language == initial,
                 entry == *old(self), initial == *old(language),
                 facade::language_wf(*language), memo_wf(*self, *language), memo_obligations(),
-                phi@ < facade::graph(*language).tests.len(), test_ids_valid(*language, psis@), tests_grow(entry, *self, bound),
+                phi@ < facade::graph(*language).tests.len(), norm::test_ids_valid(facade::graph(*language), psis@), tests_grow(entry, *self, bound),
                 forall|i: int| 0 <= i < psis@.len() ==> phi@ + psis@[i]@ < bound,
 
             decreases psis@.len() - index,

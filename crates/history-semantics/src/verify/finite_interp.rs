@@ -669,7 +669,6 @@ pub proof fn lemma_istep_prepend(b: model::Graph, a: model::Graph, this: Transit
     assert(prior[n - 1] == head);
     lemma_concat_link(b, a, xs, out@);
     interp_prepend_ids(b, xs, head, rs);
-    assert(lifts(b, xs) =~= crate::symbolic::verify::lifted_values(b, xs));
     model::lemma_lift_regex_stable(b, a, head@);
     assert(model::lift_regexes(b, rs) =~= model::lift_regexes(a, rs)) by {
         assert forall|i: int| 0 <= i < rs.len() implies model::lift_regexes(b, rs)[i] == model::lift_regexes(a, rs)[i] by {
@@ -901,13 +900,6 @@ pub proof fn lemma_entry_val_stable(a: model::Graph, b: model::Graph, t: nat, r:
     model::lemma_graph_wf_elim(a);
     lemma_trans_stable(a, b, t);
     model::lemma_lift_regex_stable(a, b, r);
-}
-
-pub proof fn lemma_entry_val_elim(g: model::Graph, t: nat, r: nat)
-    requires entry_val(g, t, r), nf_sum(g, t),
-    ensures tval(g, t, model::lift_regex(g, r)),
-{
-    reveal(entry_val);
 }
 
 } // verus!

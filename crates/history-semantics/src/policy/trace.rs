@@ -91,15 +91,6 @@ pub mod verify {
         super::super::evaluate::verify::policy_callbacks_frame(before.compiled, after.compiled)
     }
 
-    /// Exposes constructor readiness without exposing the compiled policy field.
-    pub proof fn lemma_trace_wf(policy: TracePolicy)
-        requires trace_wf(policy),
-        ensures history_store::record::verify::store_wf(*trace_store(policy)),
-            trace_sources(policy).len() == trace_diagnostic_ids(policy).len(),
-            trace_context_calls(policy) == trace_diagnostic_calls(policy),
-    {
-        super::super::evaluate::verify::lemma_policy_wf(policy.compiled);
-    }
     pub open(super) spec fn trace_input(policy: TracePolicy) -> Option<history_store::record::verify::Transaction> {
         super::super::evaluate::verify::policy_input(policy.compiled)
     }
@@ -145,18 +136,6 @@ pub mod verify {
                 diagnostic_output(super::super::evaluate::verify::policy_trace(after.compiled).calls.last().diagnostic_id,
                     candidate, failed_precondition@, allowed_fixes.deep_view()),
         ensures trace_decision_result(before, after, history, candidate, result),
-    {
-        super::super::evaluate::verify::lemma_policy_decision_result_facts(
-            before.compiled, after.compiled, history, candidate, result);
-    }
-
-    /// Valid input cannot produce a field error against the registry actually acquired by `decide`.
-    pub proof fn lemma_trace_input_complete(before: TracePolicy, after: TracePolicy, history: History,
-        candidate: Record, result: Result<PolicyDecision, HistoryError>)
-        requires trace_decision_result(before, after, history, candidate, result),
-            trace_input(after) matches Some(tx) ==> history_syntax::spec::records::record_wf(candidate)
-                && junco_core::compile::record_typed(tx.before.fields, candidate@),
-        ensures !(result matches Err(e) && sem::input_error(e)),
     {
         super::super::evaluate::verify::lemma_policy_decision_result_facts(
             before.compiled, after.compiled, history, candidate, result);
@@ -343,12 +322,12 @@ pub struct TracePolicy {
 #[verus_verify]
 impl TracePolicy {
     /// Compiles the streaming input in order and drains its remaining rules on failure.
-    /// Exact source and diagnostic order require the input's `into_iter_yields` law.
+    /// Exact source and diagnostic order require the input's `field_input` law.
     #[verus_spec(result => requires history_store::record::verify::store_wf(*store),
         ensures no_invariant_compile_failure(result),
             result matches Ok(policy) ==> trace_wf(policy) && trace_store(policy) == store
             && trace_context_calls(policy) == 0 && trace_diagnostic_calls(policy) == 0
-            && forall|items: Seq<TraceRule>| junco_core::verify::history_specs::into_iter_yields(rules, items) ==>
+            && forall|items: Seq<TraceRule>| history_syntax::spec::records::field_input(rules, items) ==>
                 trace_sources(policy) == items.map(|i: int, item: TraceRule| trace_rule_source(item))
                     && trace_diagnostic_ids(policy) == items.map(|i: int, item: TraceRule| trace_rule_diagnostic_id(item)))]
     pub fn new<I: IntoIterator<Item = TraceRule>>(
@@ -372,7 +351,7 @@ impl TracePolicy {
         let compiled = CompiledPolicy::from_rules(store, mapped)?;
         proof! {
             assert forall|items: Seq<TraceRule>|
-                junco_core::verify::history_specs::into_iter_yields(input, items) implies
+                history_syntax::spec::records::field_input(input, items) implies
                     super::evaluate::verify::policy_sources(compiled)
                         == items.map(|i: int, item: TraceRule| trace_rule_source(item))
                     && super::evaluate::verify::policy_diagnostic_ids(compiled)

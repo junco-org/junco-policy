@@ -338,11 +338,6 @@ pub proof fn lemma_head_pairs(p: Seq<NRule>)
     assert(head_pairs(p) == Set::new(f).unwrap());
 }
 
-/// Both literals of every pair of `Π`.
-pub open spec fn pair_literals(pi: Pairs) -> Set<Literal> {
-    pi.map(|p: (Component, nat)| eq_literal(p.0, p.1)).union(pi.map(|p: (Component, nat)| ne_literal(p.0, p.1)))
-}
-
 /// Membership in the paper's `Split` (the defining set is finite).
 pub proof fn lemma_paper_split_members(d: NDomains, g: Constraint, pi: Pairs)
     ensures
@@ -350,7 +345,7 @@ pub proof fn lemma_paper_split_members(d: NDomains, g: Constraint, pi: Pairs)
             <==> exists|delta: Constraint| #[trigger] split_delta(d, g, pi, delta) && g1 == g.union(delta)
                 && satisfiable(d, g1),
 {
-    let lits = pair_literals(pi);
+    let lits = pi.map(|p: (Component, nat)| eq_literal(p.0, p.1)).union(pi.map(|p: (Component, nat)| ne_literal(p.0, p.1)));
     lemma_powerset_finite(lits);
     let pw = ISet::new(|s: Set<Literal>| s.subset_of(lits));
     let un = |delta: Set<Literal>| g.union(delta);

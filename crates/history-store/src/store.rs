@@ -321,8 +321,6 @@ impl Domain {
         self.ids.insert(id);
         proof_decl! { let tracked binding; }
         proof! {
-            junco_core::verify::history_specs::lemma_interner_raise_frontier(self@.paths,
-                id as nat + 1, u64::MAX as nat);
             assert forall|known_id: u64| self.ids@.contains(known_id)
                 <==> self@.paths.values().contains(known_id as nat) by {
                 let key = path@;
@@ -1069,12 +1067,6 @@ pub mod verify {
         }
     }
 
-    pub proof fn lemma_byte_validation_observed(store: &HistoryStore, index: int, id: u64, known: bool)
-        requires byte_validation_observed(store, index, id, known),
-        ensures exists|view: DomainView| byte_domain_transaction(store, index, view, view)
-            && domain_wf(view) && known == view.ids.contains(id),
-    { reveal(byte_validation_observed); }
-
     pub proof fn lemma_event_validation_result_facts(store: &HistoryStore, event: Event,
         result: Result<(), HistoryError>)
         requires event_validation_result(store, event, result),
@@ -1141,25 +1133,6 @@ pub mod verify {
         }
     }
 
-    pub proof fn lemma_history_created(history: HistoryHandle)
-        requires handle_wf(history), history_created(history),
-        ensures exists|stored: StoredHistory| stored.spec_id() == handle_index(history)
-            && stored@.events == Seq::<language::EventView>::empty() && stored@.revision == 0,
-    {
-        reveal(history_created);
-        let stored = choose|stored: StoredHistory| record_installed(history.record, stored)
-            && stored.spec_id() == handle_index(history)
-            && crate::history::verify::stored_events(&stored) == Seq::<Event>::empty()
-            && stored.spec_revision() == 0;
-        crate::history::lemma_stored_history_view(stored);
-    }
-
-    pub proof fn lemma_record_transaction_ids(history: HistoryHandle,
-        before: StoredHistory, after: StoredHistory)
-        requires handle_wf(history), record_transaction(history, before, after),
-        ensures before.spec_id() == handle_index(history), after.spec_id() == handle_index(history),
-    {}
-
     pub proof fn lemma_record_append_observed(history: HistoryHandle, events: Seq<Event>,
         result: Result<(), HistoryError>)
         requires handle_wf(history), record_append_observed(history, events, result),
@@ -1201,28 +1174,6 @@ pub mod verify {
                 ==> record_truncate_observed(history, len, result),
     {}
 
-    pub proof fn lemma_len_result_facts(store: &HistoryStore, history: HistoryHandle,
-        result: Result<usize, HistoryError>)
-        requires handle_wf(history), len_result(store, history, result),
-        ensures (result is Ok) == (reference_identity(store) == handle_owner_identity(history)),
-            result is Err ==> result == Err(HistoryError::WrongHistoryOwner),
-            result is Ok ==> exists|guard: HistoryRecordReadGuard| guard.valid()
-                && guard.record_id() == handle_index(history)
-                && guard.lifecycle_id() == handle_lifecycle_id(history)
-                && guard.snapshot_view().id() == handle_lifecycle_id(history)
-                && guard.snapshot_view().value() == guard.stored_view()@
-                && result == Ok(guard.stored_view()@.events.len() as usize),
-    {
-        reveal(handle_lifecycle_id);
-        reveal(HistoryRecord::record_id);
-        reveal(HistoryRecord::lifecycle_id);
-        if result is Ok {
-            let (record, guard) = choose|record: HistoryRecord, guard: HistoryRecordReadGuard|
-                record_view(record) == history.record && record_read_observed(record, guard)
-                    && result == Ok(guard.stored_view()@.events.len() as usize);
-            guard.lemma_observation();
-        }
-    }
     pub open(super) spec fn handle_clone_frame(before: HistoryHandle, after: HistoryHandle) -> bool {
         before.owner == after.owner && handle_owner_identity(before) == handle_owner_identity(after)
             && before.index == after.index && before.record == after.record
@@ -1798,12 +1749,6 @@ impl HistoryRecordReadGuard<'_> {
             && self.snapshot@.id() == self.lifecycle_id()
             && self.snapshot@.value() == self.stored_view()@
     }
-
-    pub proof fn snapshot_ref(tracked &self) -> (tracked result: &crate::history::verify::Snapshot)
-        requires self.valid(),
-        ensures *result == self.snapshot_view(), result.id() == self.lifecycle_id(),
-            result.value() == self.stored_view()@,
-    { self.snapshot.borrow() }
 
     /// Retain evidence after releasing the guard, without copying any native events.
     pub proof fn snapshot(tracked &self) -> (tracked result: crate::history::verify::Snapshot)

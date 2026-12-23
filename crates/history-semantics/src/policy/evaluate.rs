@@ -329,21 +329,6 @@ pub mod verify {
         }
     }
 
-    /// Retains the actual context/output observation separately from the five-argument result API.
-    pub proof fn lemma_policy_context_result_facts<C, F: FnOnce() -> C>(
-        after: CompiledPolicy<C>, context: F, result: Result<PolicyDecision, HistoryError>)
-        requires policy_context_result(after, context, result),
-        ensures result matches Ok(PolicyDecision::Deny { failed_precondition, allowed_fixes }) ==>
-            exists|value: C| call_ensures(context, (), value)
-                && diagnostic_output(policy_selected_diagnostic_id(after), value,
-                    failed_precondition@, allowed_fixes.deep_view()),
-    {
-        reveal(policy_context_result);
-        reveal(policy_selected_diagnostic_id);
-        if let Ok(PolicyDecision::Deny { .. }) = result {
-            assert(policy_selected_diagnostic_id(after) == after.callback_trace@.calls.last().diagnostic_id);
-        }
-    }
     // Iterator identity conversion lets the map caller observe actual constructor completion.
     pub(crate) proof fn lemma_completed_iterator_conversion<I: Iterator>(iterator: I)
         requires iterator.obeys_prophetic_iter_laws(),
@@ -366,7 +351,7 @@ impl<C> CompiledPolicy<C> {
             result matches Ok(policy) ==> policy_wf(policy) && policy_store(policy) == store
             && policy_trace_empty(policy)
             && forall|items: Seq<PolicyRule<C>>|
-                junco_core::verify::history_specs::into_iter_yields(rules, items) ==>
+                history_syntax::spec::records::field_input(rules, items) ==>
                     policy_sources(policy) == items.map(|i: int, item: PolicyRule<C>| policy_rule_source(item))
                     && policy_diagnostic_ids(policy) == items.map(|i: int, item: PolicyRule<C>| policy_rule_diagnostic(item)),
             result is Ok ==> exists|converted: I::IntoIter|
@@ -387,7 +372,7 @@ impl<C> CompiledPolicy<C> {
                 assert(exists|actual: I::IntoIter| call_ensures(I::into_iter, (input,), actual)
                     && (actual.obeys_prophetic_iter_laws() ==> actual.will_return_none()));
                 assert forall|items: Seq<PolicyRule<C>>|
-                    junco_core::verify::history_specs::into_iter_yields(input, items) implies
+                    history_syntax::spec::records::field_input(input, items) implies
                         policy_sources(*policy) == items.map(|i: int, item: PolicyRule<C>| policy_rule_source(item))
                         && policy_diagnostic_ids(*policy) == items.map(|i: int, item: PolicyRule<C>| policy_rule_diagnostic(item)) by {
                     assert(converted.obeys_prophetic_iter_laws());

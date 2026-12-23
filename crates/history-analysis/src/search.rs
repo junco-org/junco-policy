@@ -263,7 +263,6 @@ impl Search<'_> {
         proof! {
             reveal(refutation_ready);
             lemma_running_limits(*self,next as nat,start,vocabulary);
-            lemma_trace_holds(*self,next as nat);
             lemma_search_result(*self,next as nat,start,vocabulary,paper_search::Outcome::Holds);
             assert(start == initial.start@ && vocabulary == initial.vocabulary@ && universes == *initial.universes);
             assert(search_result(crate::verify::ndomains(*initial.universes),initial.start@,paper_search::Outcome::Holds));
@@ -631,7 +630,7 @@ impl Search<'_> {
                     entry.seen_records@.to_set().contains(record) && (record.0,record.1) == key;
                 let j = choose|j: int| 0 <= j < entry.seen_records@.len()
                     && entry.seen_records@[j] == record;
-                lemma_seen_discard(crate::verify::ndomains(*self.universes),nodes,candidate,record.2,level);
+                lemma_discard_later(crate::verify::ndomains(*self.universes), nodes, candidate, record.2, level);
                 lemma_edges_insert(entry,*self,Item {constraint,residual,parent});
             }
             return Ok(());

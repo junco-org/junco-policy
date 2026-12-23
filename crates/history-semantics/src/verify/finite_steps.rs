@@ -376,12 +376,6 @@ pub proof fn lemma_aapply_push(g: model::Graph, task: ActionShape, s: Seq<AV>)
     ensures aapply(g, task, s) == Some(s.push(push_av(g, task))),
 {}
 
-pub proof fn lemma_aref_refl(s: Seq<AV>)
-    ensures aref(Some(s), Some(s)),
-{
-    lemma_stack_le_refl(s);
-}
-
 pub proof fn lemma_aref_push(s: Seq<AV>, x: AV, y: AV)
     requires av_le(y, x),
     ensures aref(Some(s.push(x)), Some(s.push(y))),
@@ -453,10 +447,6 @@ pub proof fn lemma_arun_push(g: model::Graph, p: Seq<ActionShape>, t: ActionShap
 }
 
 // ===== classes of nodes =====
-
-pub proof fn lemma_tc(g: model::Graph, t: nat, v: R)
-    ensures (tc(g))(t, v) == tcls(g, t, v), (yc(g))(t, v) == ycls(g, t, v),
-{}
 
 /// A conditional's abstract value is the join of its branches'.
 pub proof fn lemma_if_cls(g: model::Graph, t: nat, test: nat, a: nat, b: nat)
@@ -657,16 +647,6 @@ pub proof fn lemma_cls_nf(g: model::Graph, t: nat, v: R)
     ensures regex_nf(v),
 {
     lemma_tcls_nf(g, t, v);
-}
-
-pub proof fn lemma_not_not(v: R)
-    requires regex_nf(v),
-    ensures r_not(r_not(v)) == v,
-{
-    match v {
-        Regex::Not(b) => {},
-        _ => {},
-    }
 }
 
 // ===== (N4′) =====

@@ -1,6 +1,6 @@
 //! The global constant id is its one-based append position; only the named field sees that id.
 pub(crate) use super::registration::{
-    lemma_growth_bound, lemma_registry_growth, lemma_rule_evidence,
+    lemma_growth_bound, lemma_rule_evidence,
 };
 use super::*;
 use crate::analyzer::{Domains, PolicyAnalyzer, RuleId, StoredRule};
@@ -182,10 +182,6 @@ pub(crate) proof fn lemma_constants_extend(a:Constants,b:Constants)
         lemma_encoded_code(a,f,v,id); lemma_stored_encoded(b,f,v,id as u32);
     }
 }
-
-pub(crate) proof fn lemma_registry_from_self(x:RegistryView,r:RuleView)
-    ensures fl::registry_from(x,x,r),
-{ assert(registry_names(x).subset_of(registry_names(x)+junco_core::spec::semantics::rule_fields(r))); }
 
 /// A typed registry extended to the same length is unchanged.
 pub(crate) proof fn lemma_frozen(a:RegistryView,b:RegistryView)
@@ -395,7 +391,6 @@ pub(crate) proof fn lemma_known_types(c:Constants)
     }
 }
 
-pub(crate) open spec fn rule_ids(ids:Seq<RuleId>) -> Seq<nat> { crate::spec::analyzer::ids_of(ids) }
 pub(crate) open spec fn valid_ids(a:PolicyAnalyzer,ids:Seq<RuleId>) -> bool {
     forall|i:int| 0<=i<ids.len() ==> ids[i].0<a.rules@.len()
 }

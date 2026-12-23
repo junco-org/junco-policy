@@ -37,12 +37,6 @@ pub open spec fn untimed(rule: RuleView) -> bool {
         ==> (#[trigger] rule_occurrences(rule)[i]).0 != timestamp()
 }
 
-proof fn lemma_rebase_recent(seconds: u32, c: RecordView, e: RecordView, now: i64)
-    requires c.contains_key(timestamp()), c[timestamp()] == ValueView::Int(now),
-    ensures recent(seconds, rename_record(rebase(now), c), rename_record(rebase(now), e))
-        == recent(seconds, c, e),
-{}
-
 proof fn lemma_rebase_window_start(seconds: u32, c: RecordView, h: Seq<RecordView>, now: i64)
     requires c.contains_key(timestamp()), c[timestamp()] == ValueView::Int(now),
     ensures window_start(seconds, rename_record(rebase(now), c), rename_history(rebase(now), h))
@@ -54,7 +48,6 @@ proof fn lemma_rebase_window_start(seconds: u32, c: RecordView, h: Seq<RecordVie
     let h0 = rename_history(f, h);
     if h.len() > 0 {
         assert(h0.last() == rename_record(f, h.last()));
-        lemma_rebase_recent(seconds, c, h.last(), now);
         if recent(seconds, c, h.last()) {
             assert(h0.drop_last() =~= rename_history(f, h.drop_last()));
             lemma_rebase_window_start(seconds, c, h.drop_last(), now);

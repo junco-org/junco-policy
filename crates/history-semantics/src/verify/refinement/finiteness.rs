@@ -358,10 +358,6 @@ pub proof fn lemma_domain_values_finite(d: NDomains)
     lemma_iset_subset_finite(domain_values_fold(d), domain_values(d));
 }
 
-pub open spec fn literal_maker(codes: ISet<nat>) -> spec_fn((Component, bool)) -> ISet<Literal> {
-    |cb: (Component, bool)| codes.map(|v: nat| Literal { component: cb.0, value: v, equal: cb.1 })
-}
-
 pub proof fn lemma_item_literals_finite(d: NDomains, atoms_of: spec_fn(Regex<model::Test>) -> Set<model::Primitive>,
     f: Set<Regex<model::Test>>)
     ensures item_literals(d, atoms_of, f).finite(),
@@ -385,7 +381,7 @@ pub proof fn lemma_item_literals_finite(d: NDomains, atoms_of: spec_fn(Regex<mod
         }
     }
     lemma_iset_subset_finite(ac.union(dv), codes);
-    let mk = literal_maker(codes);
+    let mk = |cb: (Component, bool)| codes.map(|v: nat| Literal { component: cb.0, value: v, equal: cb.1 });
     // Components are byte-sized indices. Bounding all representable indices also bounds
     // malformed literals, so termination needs no extra well-formedness assumption.
     let coordinates = Seq::new((u8::MAX as nat) + 1, |i: int| Component(i as u8));
@@ -441,10 +437,6 @@ pub proof fn lemma_reachable_item_shape(d: NDomains, cases_of: spec_fn(Item) -> 
     }
 }
 
-pub open spec fn item_maker(pw: ISet<Set<Literal>>) -> spec_fn(Regex<model::Test>) -> ISet<Item> {
-    |s: Regex<model::Test>| pw.map(|g: Set<Literal>| Item { constraint: g, state: s })
-}
-
 /// The items over the states `f`: constraints are `Γ₀` plus literals over the atoms of `f` or
 /// over the declared domains. The set does not depend on `cases_of`, so it bounds every search
 /// whose cases add only such literals and whose states stay within `f`.
@@ -461,7 +453,7 @@ pub proof fn lemma_items_bound(d: NDomains, atoms_of: spec_fn(Regex<model::Test>
     assert(lits.to_iset() == lits_i);
     lemma_powerset_finite(lits);
     let pw = ISet::new(|s: Set<Literal>| s.subset_of(lits));
-    let mk = item_maker(pw);
+    let mk = |s: Regex<model::Test>| pw.map(|g: Set<Literal>| Item { constraint: g, state: s });
     assert forall|s: Regex<model::Test>| f.contains(s) implies #[trigger] mk(s).finite() by {
         pw.lemma_map_finite(|g: Set<Literal>| Item { constraint: g, state: s });
     }
@@ -664,7 +656,7 @@ pub proof fn lemma_impl_successor_abstracts(before: model::Graph, q: nat, t: nat
     let p = abs_state(before, q);
     assert(crate::verify::finite_trans::nf_sum(before, t));
     crate::verify::finite_trans::lemma_trans_stable(before, after, t);
-    crate::verify::finite_interp::lemma_entry_val_elim(after, t, v);
+    reveal(crate::verify::finite_interp::entry_val);
     lemma_impl_step_abstracts(before, q, t, after, v);
 }
 

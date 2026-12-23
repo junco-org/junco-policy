@@ -16,30 +16,6 @@ pub broadcast proof fn lemma_rule_views_index(rules: Seq<Rule>, i: int)
     ensures #![trigger rule_views(rules)[i]] #![trigger rules[i]@] rule_views(rules)[i] == rules[i]@,
 {}
 
-/// Empty operators retain their different Boolean and language identities.
-pub proof fn lemma_empty_operators(
-    head: HeadView, candidate: RecordView, word: Seq<RecordView>,
-)
-    ensures
-        test_sem(TestView::And(Seq::empty()), head, candidate, candidate),
-        !test_sem(TestView::Or(Seq::empty()), head, candidate, candidate),
-        !lang(RegexView::Union(Seq::empty()), head, candidate, word),
-        lang(RegexView::Intersect(Seq::empty()), head, candidate, word),
-        lang(RegexView::Concat(Seq::empty()), head, candidate, word) <==> word.len() == 0,
-{
-    if lang(RegexView::Concat(Seq::empty()), head, candidate, word) {
-        let parts = choose|parts: Seq<Seq<RecordView>>|
-            parts.len() == 0 && word == parts.flatten()
-            && forall|i: int| 0 <= i < 0 ==> lang(RegexView::Empty, head, candidate, parts[i]);
-        assert(parts =~= Seq::empty());
-    }
-    if word.len() == 0 {
-        let parts: Seq<Seq<RecordView>> = Seq::empty();
-        assert(word =~= parts.flatten());
-        assert(lang(RegexView::Concat(Seq::empty()), head, candidate, word));
-    }
-}
-
 pub(crate) proof fn lemma_star_test_lang(
     test: TestView, head: HeadView, candidate: RecordView, word: Seq<RecordView>,
 )
@@ -193,13 +169,6 @@ pub proof fn lemma_last_state_change_lang(
         assert(lang(regex, head, candidate, word));
     }
 }
-
-pub proof fn lemma_complement_is_whole_word(
-    regex: RegexView, head: HeadView, candidate: RecordView, word: Seq<RecordView>,
-)
-    ensures lang(RegexView::Not(Box::new(regex)), head, candidate, word)
-        <==> !lang(regex, head, candidate, word),
-{}
 
 
 pub proof fn lemma_head_pattern_lookup(head: HeadView, f: FieldView)
@@ -406,14 +375,6 @@ pub proof fn lemma_occurrence_type(rule: RuleView, i: int)
         lemma_constant_type(rule, f, v);
         lemma_type_row(rule, rule_types(rule).index_of((f, value_ty(v))));
     }
-}
-
-pub proof fn lemma_order_type(rule: RuleView, f: FieldView)
-    requires rule_consistently_typed(rule), rule_orders(rule).contains(f),
-    ensures rule_ty(rule).contains_key(f), rule_ty(rule)[f] == Ty::Int,
-{
-    lemma_order_row(rule, f);
-    lemma_type_row(rule, rule_types(rule).index_of((f, Ty::Int)));
 }
 
 pub proof fn lemma_rule_types(rule: RuleView, g: TyMap)

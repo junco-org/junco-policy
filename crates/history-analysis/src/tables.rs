@@ -109,7 +109,7 @@ impl Tables {
             self.tests.push(copied);
             proof! {
                 assert forall|j: int| 0 <= j < self.tests@.len()
-                    implies test_dag(self.tests@[j], j as nat) by {
+                    implies numeric::source_test_dag(self.tests@[j], j as nat) by {
                     if j < previous.len() { assert(self.tests@[j] == previous[j]); }
                     else { assert(j == previous.len()); }
                 }
@@ -247,12 +247,11 @@ impl Tables {
         proof! {
             reveal(dag); reveal(<Tables as View>::view);
             assert(dag(self@));
-            lemma_dag_elim(self@);
             assert(self@.tests@ == previous_tests);
             assert(self@.regexes@ == previous);
             assert(flat::regex_wf(regex, self.regexes@.len(), self.tests@.len()));
             assert forall|i: int| 0 <= i < previous_tests.len() implies
-                test_dag(previous_tests[i], i as nat) by {}
+                numeric::source_test_dag(previous_tests[i], i as nat) by {}
             assert forall|i: int| 0 <= i < previous.len() implies
                 flat::regex_wf(previous[i], i as nat, previous_tests.len()) by {}
         }
@@ -260,7 +259,7 @@ impl Tables {
         proof! {
             reveal(dag); reveal(<Tables as View>::view);
             assert forall|i: int| 0 <= i < self.tests@.len() implies
-                test_dag(self.tests@[i], i as nat) by {
+                numeric::source_test_dag(self.tests@[i], i as nat) by {
                 assert(self.tests@[i] == previous_tests[i]);
             }
             assert forall|i: int| 0 <= i < self.regexes@.len() implies

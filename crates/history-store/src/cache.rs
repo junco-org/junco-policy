@@ -183,7 +183,8 @@ impl CursorCache {
     )]
     #[verus_spec(
         requires cursor_cache_wf(old(self)@),
-        ensures final(self)@ == published_cursors(old(self)@, cursor),
+        ensures final(self)@ == (if longer_cached_suffix(old(self)@, cursor) { old(self)@ }
+        else { seq![cursor] + kept_cursors(old(self)@, cursor) }),
             cursor_cache_wf(final(self)@),
             longer_cached_suffix(old(self)@, cursor) ==> final(self)@ == old(self)@,
             !longer_cached_suffix(old(self)@, cursor) ==> final(self)@.len() > 0 && final(self)@[0] == cursor,
@@ -289,10 +290,6 @@ pub mod verify {
                 cursors.remove(index)
             } else if cursors.len() >= HISTORY_CACHE_CAPACITY { cursors.drop_last() }
             else { cursors }
-        }
-        pub open spec fn published_cursors(cursors: Seq<HistoryCursor>, cursor: HistoryCursor) -> Seq<HistoryCursor> {
-            if longer_cached_suffix(cursors, cursor) { cursors }
-            else { seq![cursor] + kept_cursors(cursors, cursor) }
         }
         pub proof fn lemma_kept_cursors(cursors: Seq<HistoryCursor>, cursor: HistoryCursor)
             requires cursor_cache_wf(cursors),

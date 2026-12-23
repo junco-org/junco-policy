@@ -766,7 +766,10 @@ impl AtomSet {
                 old(store).errors_are_non_owner() ==> state != Err(HistoryError::WrongHistoryOwner),
                 index <= ids.len(),
                 match state {
-                    Ok(previous) => atom_prefix_wf(store.graph(), ids@, index as nat)
+                    Ok(previous) => index <= ids@.len()
+                        && (forall|i: int| 0 <= i < index ==> ids@[i]@ < store.graph().tests.len()
+                            && #[trigger] store.graph().tests[ids@[i]@ as int] matches TestNode::Atom(_, true))
+                        && (forall|i: int, j: int| 0 <= i < j < index ==> #[trigger] ids@[i]@ < #[trigger] ids@[j]@)
                         && previous == if index == 0 { None } else { Some(ids@[index as int - 1]) },
                     Err(_) => true,
                 },
@@ -852,7 +855,13 @@ impl RegexId {
         store.errors_are_resource() && store.valid_store() && self@ < store.graph().regexes.len()
             ==> result is Ok && (result matches Err(error) ==> crate::spec::semantics::resource_error(error)),
         match result {
-        Ok(head) => self@ < store.graph().regexes.len() && head@ == regex_node_head(store.graph().regexes[self@ as int].kind),
+        Ok(head) => self@ < store.graph().regexes.len() && head@ == (match store.graph().regexes[self@ as int].kind {
+            RegexKindNode::Empty => RegexHeadNode::Empty, RegexKindNode::All => RegexHeadNode::All,
+            RegexKindNode::Epsilon => RegexHeadNode::Epsilon, RegexKindNode::Test(t) => RegexHeadNode::Test(t),
+            RegexKindNode::Union(cs) => RegexHeadNode::Union(cs.len()), RegexKindNode::Concat(cs) => RegexHeadNode::Concat(cs.len()),
+            RegexKindNode::Star(r) => RegexHeadNode::Star(r), RegexKindNode::Intersect(cs) => RegexHeadNode::Intersect(cs.len()),
+            RegexKindNode::Not(r) => RegexHeadNode::Not(r),
+        }),
         Err(_) => true,
     })]
     pub fn head<G: KernelStore>(self, store: &G) -> KernelResult<RegexHead> {
@@ -1313,15 +1322,6 @@ pub mod verify {
             TestNode::Atom(p, b) => TestHeadNode::Atom(p, b), TestNode::And(cs) => TestHeadNode::And(cs.len()), TestNode::Or(cs) => TestHeadNode::Or(cs.len()),
         }
     }
-    pub open spec fn regex_node_head(node: RegexKindNode) -> RegexHeadNode {
-        match node {
-            RegexKindNode::Empty => RegexHeadNode::Empty, RegexKindNode::All => RegexHeadNode::All,
-            RegexKindNode::Epsilon => RegexHeadNode::Epsilon, RegexKindNode::Test(t) => RegexHeadNode::Test(t),
-            RegexKindNode::Union(cs) => RegexHeadNode::Union(cs.len()), RegexKindNode::Concat(cs) => RegexHeadNode::Concat(cs.len()),
-            RegexKindNode::Star(r) => RegexHeadNode::Star(r), RegexKindNode::Intersect(cs) => RegexHeadNode::Intersect(cs.len()),
-            RegexKindNode::Not(r) => RegexHeadNode::Not(r),
-        }
-    }
     pub open spec fn transition_node_head(node: TransitionNode) -> TransitionHeadNode {
         match node {
             TransitionNode::Const(r) => TransitionHeadNode::Const(r), TransitionNode::If(t, a, b) => TransitionHeadNode::If(t, a, b),
@@ -1475,11 +1475,6 @@ pub mod verify {
         ensures tables_wf(g), constants_wf(g), unique_nodes(g),
     { reveal(graph_wf); }
 
-    pub proof fn lemma_graph_wf_intro(g: Graph)
-        requires tables_wf(g), constants_wf(g), unique_nodes(g),
-        ensures graph_wf(g),
-    { reveal(graph_wf); }
-
     pub proof fn lemma_graph_test_wf(g: Graph, id: nat)
         requires graph_wf(g), id < g.tests.len(),
         ensures test_node_wf_at(g, g.tests[id as int], id),
@@ -1534,19 +1529,6 @@ pub mod verify {
         && forall|i: int| 0 <= i < ids.len() ==> ids[i]@ < g.tests.len()
             && #[trigger] g.tests[ids[i]@ as int] matches TestNode::Atom(_, true)
     }
-
-    pub open spec fn atom_prefix_wf(g: Graph, ids: Seq<TestId>, n: nat) -> bool {
-        n <= ids.len()
-        && (forall|i: int| 0 <= i < n ==> ids[i]@ < g.tests.len()
-            && #[trigger] g.tests[ids[i]@ as int] matches TestNode::Atom(_, true))
-        && (forall|i: int, j: int| 0 <= i < j < n ==> #[trigger] ids[i]@ < #[trigger] ids[j]@)
-    }
-
-    pub proof fn lemma_constant_atoms_disjoint(theta: Subst, field: Component, a: nat, b: nat, event: EventView)
-        requires a != b,
-        ensures !(primitive_holds(theta, Primitive::Eq(field, GTerm::Constant(a)), event)
-            && primitive_holds(theta, Primitive::Eq(field, GTerm::Constant(b)), event)),
-    {}
 
     pub proof fn lemma_lift_test_stable(a: Graph, b: Graph, i: nat)
         requires tables_extend(a, b), i < a.tests.len(),

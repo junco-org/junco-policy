@@ -6,7 +6,7 @@ use super::{
 };
 use crate::analyzer::{Inclusion, NumericDecision, PolicyAnalyzer, RuleId, StoredRule};
 use crate::constraint::{Constraint, Letter};
-use crate::spec::analyzer::{counterexample_spec, rules_of, uncovered};
+use crate::spec::analyzer::{counterexample_spec, ids_of, rules_of, uncovered};
 use history_semantics::verify::refinement::{encoding, implementation, inclusion, search};
 use history_syntax::Rule;
 use junco_core::flat::FlatPair;
@@ -26,7 +26,7 @@ pub(crate) open spec fn selected_ids(ids: Seq<RuleId>, exclude: Option<RuleId>) 
 }
 
 pub(crate) open spec fn selected_rule_ids(ids: Seq<RuleId>, exclude: Option<RuleId>) -> Seq<nat> {
-    rule_ids(selected_ids(ids, exclude))
+    ids_of(selected_ids(ids, exclude))
 }
 
 pub(crate) open spec fn records(a: PolicyAnalyzer, ids: Seq<RuleId>, exclude: Option<RuleId>) -> Seq<StoredRule> {
@@ -114,14 +114,14 @@ pub(crate) proof fn lemma_selected_ids(a: PolicyAnalyzer, ids: Seq<RuleId>, excl
     requires valid_ids(a, ids),
     ensures valid_ids(a, selected_ids(ids, exclude)),
         selected_rule_ids(ids, exclude) == match exclude {
-            Some(excluded) => rule_ids(ids).filter(|id: nat| id != excluded@),
-            None => rule_ids(ids),
+            Some(excluded) => ids_of(ids).filter(|id: nat| id != excluded@),
+            None => ids_of(ids),
         },
 {
     if let Some(excluded) = exclude {
         vstd::seq_lib::lemma_filter_view_commute(ids, |id: RuleId| id.0 != excluded.0,
             |id: nat| id != excluded@);
-        assert(ids.map_values(|id: RuleId| id@) =~= rule_ids(ids));
+        assert(ids.map_values(|id: RuleId| id@) =~= ids_of(ids));
         assert(selected_ids(ids, exclude).map_values(|id: RuleId| id@)
             =~= selected_rule_ids(ids, exclude));
         assert forall|i: int| 0 <= i < selected_ids(ids, exclude).len()
@@ -143,7 +143,7 @@ pub(crate) proof fn lemma_stored_rule(a: PolicyAnalyzer, id: RuleId)
     let r = a.rules@[id.0 as int];
     assert(stored_rule_wf(a.constants, a.universes, r));
     table::lemma_structural_dag(r.numeric);
-    source::lemma_numeric_rule(r.numeric, r.mode);
+    source::lemma_source_model(r.numeric);
 }
 
 pub(crate) proof fn lemma_stored_policy(a: PolicyAnalyzer, ids: Seq<RuleId>, exclude: Option<RuleId>)

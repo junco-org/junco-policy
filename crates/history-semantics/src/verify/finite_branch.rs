@@ -18,10 +18,6 @@ broadcast use junco_core::kernel::verify::group_kernel_views;
 
 // ===== abstract operations =====
 
-pub proof fn lemma_if_le(a: AV, b: AV, c: AV)
-    requires av_le(a, c), av_le(b, c),
-    ensures av_le(av_if(a, b), c),
-{}
 /// `av_le` between node values, stated on classes.
 pub proof fn lemma_av_le_cls(g: model::Graph, s: nat, t: nat)
     requires av_le(av_of(g, s), av_of(g, t)),
@@ -219,7 +215,6 @@ pub proof fn lemma_cond_effect(e: model::Graph, g: model::Graph, task: ActionSha
     lemma_arun_cond(g, c, t2, t1, vavs(g, v0));
     lemma_xnf3(g, c, t2, t1);
     lemma_xpre_stable(e, g, task, p0, v0);
-    lemma_if_le(push_av(g, t1), push_av(g, t2), push_av(g, task));
     lemma_effect(e, g, task, p0, v0, exp, v0, av_if(push_av(g, t1), push_av(g, t2)));
     assert(p0 + exp =~= p0.push(c).push(t2).push(t1));
 }
@@ -455,7 +450,6 @@ pub proof fn lemma_not_double(e: model::Graph, g: model::Graph, p0: Seq<ActionSh
     let nb = |w: R| neg_of(av_of(g, inner@), w);
     assert forall|v: R| #[trigger] tcls(g, inner@, v) implies cl(true, base, v) by {
         lemma_cls_nf(g, inner@, v);
-        lemma_not_not(v);
         assert(nb(r_not(v)));
         lemma_cl_base(true, nb, r_not(v));
         assert((av_neg(av_of(g, inner@)).x)(r_not(v)));
@@ -1170,7 +1164,7 @@ pub proof fn lemma_fold_noop(e: model::Graph, g: model::Graph, p0: Seq<ActionSha
     reveal(xpre); reveal(xeffect); reveal(xrun); reveal(xcfg); reveal(xstep);
     let task = ActionShape::Fold(terms, index);
     lemma_xpre_stable(e, g, task, p0, v0);
-    lemma_aref_refl(vavs(g, v0));
+    lemma_stack_le_refl(vavs(g, v0));
     assert(xnf_tasks(g, Seq::<ActionShape>::empty()));
     lemma_effect_raw(e, g, task, p0, v0, Seq::empty(), v0);
     assert(p0 + Seq::<ActionShape>::empty() =~= p0);
@@ -1222,7 +1216,7 @@ pub proof fn lemma_step_intersect(e: model::Graph, g: model::Graph, p0: Seq<Acti
     let cs = model::transition_ids(v0.subrange(start, v0.len() as int));
     let t = ActionShape::Fold(cs, 0);
     lemma_arun_one(g, t, s.take(start));
-    lemma_aref_refl(s.take(start).push(av_meet(avs(g, cs))));
+    lemma_stack_le_refl(s.take(start).push(av_meet(avs(g, cs))));
     lemma_xnf_values_sub(g, v0, start, v0.len() as int);
     lemma_xnf_values_sub(g, v0, 0, start);
     lemma_xnf1(g, t);
@@ -1302,7 +1296,7 @@ pub proof fn lemma_step_result(e: model::Graph, g: model::Graph, p0: Seq<ActionS
     assert(s.drop_last() =~= s.take(n - 1));
     let t = match prefix { Some(r) => ActionShape::Prepend(v0.last()@, r), None => ActionShape::Not(v0.last()@) };
     lemma_arun_one(g, t, s.take(n - 1));
-    lemma_aref_refl(s.take(n - 1).push(push_av(g, t)));
+    lemma_stack_le_refl(s.take(n - 1).push(push_av(g, t)));
     lemma_xnf_values_sub(g, v0, 0, n - 1);
     assert(nf_sum(g, v0.last()@)) by { assert(v0[n - 1] == v0.last()); }
     lemma_xnf1(g, t);
@@ -1325,7 +1319,7 @@ pub proof fn lemma_step_swap(e: model::Graph, g: model::Graph, p0: Seq<ActionSha
     lemma_vavs_take(g, v0, n - 2);
     lemma_vavs_push(g, v0.take(n - 2), v0[n - 1]);
     lemma_vavs_push(g, v0.take(n - 2).push(v0[n - 1]), v0[n - 2]);
-    lemma_aref_refl(vavs(g, v1));
+    lemma_stack_le_refl(vavs(g, v1));
     lemma_xnf_values_sub(g, v0, 0, n - 2);
     lemma_xnf_values_push(g, v0.take(n - 2), v0[n - 1]);
     lemma_xnf_values_push(g, v0.take(n - 2).push(v0[n - 1]), v0[n - 2]);
